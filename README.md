@@ -84,13 +84,41 @@ context = OnboardingEmailContext.from_settings(
 subject, html = render_onboarding_email("link", context)
 ```
 
-There are two variants:
+There are three variants. All three share the letter, the CIN/GSTIN box, the cards, the closing and the footer:
 
-- **link** (production): the letter, the question list with answer-type chips, and "Submit Airport Details"
-  buttons that link to `form_url`.
+- **link** (production): the question list with answer-type chips, and "Submit Airport Details" buttons that
+  link to `form_url`.
 - **form** (experimental): the full questionnaire as `<form method="post" enctype="multipart/form-data">`
   posting to `form_action_url`, with a link to `form_url` above and below it. Apple Mail and iOS Mail
   support it, Gmail warns on submit, and Outlook strips or disables it.
+- **reply**: recipients answer every question, including the bank details, by replying to the email. It
+  needs `reply_to_address` (see [The reply variant](#the-reply-variant)). "Reply with Your Answers" buttons
+  open a pre-filled draft. For people who just press Reply, each question has an answer box with a grey
+  placeholder (`answer_hint`), and the bank questions have one box per field. The boxes are plain table
+  cells: the variant has no `<form>`, `<input>` or `<textarea>` elements and no `contenteditable`.
+
+### The reply variant
+
+- **Reply address.** Each email gets its own Reply-To, made by plus addressing the sender:
+  `core.addressing.plus_address("postsmtp23@gmail.com", "onb-<token>")` gives
+  `postsmtp23+onb-<token>@gmail.com`. Gmail delivers `+anything` addresses to the plain inbox and keeps the
+  full address in the To line, so a later step can match a reply to its airport by the token. The token is
+  20 lowercase hex characters (`secrets.token_hex(10)`), because some mail systems lowercase addresses.
+  `From` stays the plain sender address, and the local part may be at most 64 characters.
+- **Pre-filled draft.** The buttons are `mailto:` links with the subject `Re: <subject>`. The body has a
+  greeting, then each question's `short_label` (from `questions.py`) followed by `: ` and a blank line, then
+  a line asking for attachments. Bank questions get one line per field: account holder name, bank name &
+  branch, account number, IFSC and billing email ID.
+- **2,000-character limit.** Outlook on Windows can truncate longer `mailto:` links, so
+  `emails.build_reply_mailto` keeps the whole URL at 2,000 characters or less. If it's too long, it shortens
+  the draft step by step (`DRAFT_LEVELS`): it drops the greeting, then the brackets in the labels, then lists
+  each bank question's fields on one line, then keeps only the question numbers. The full draft is about
+  1,820 characters today, so a much longer subject, airport name or sender address triggers shortening.
+- **Bank details come back by email.** The reply variant collects all answers, the bank details included,
+  in the reply. They arrive in the sender's mailbox like any other answer.
+- **Replies are not read automatically yet.** Check the sender's inbox (`postsmtp23@gmail.com`): replies
+  arrive there, and the `+onb-…` part shows in the To line. The token is also in
+  `PyServices/out/test-submissions/tokens.json` with the variant, recipients and `reply_to`.
 
 How the templates work:
 
@@ -99,7 +127,7 @@ How the templates work:
 - CSS is written as classes in `<style>`. `core.templates.render_email` inlines it with css-inline and
   keeps only the `@media` rules in `<style>`. The `:root { color-scheme }` block has
   `data-css-inline="keep"` and is kept as written.
-- The questionnaire exists only once, as data, in `modules/onboarding/questions.py`. Both variants render
+- The questionnaire exists only once, as data, in `modules/onboarding/questions.py`. All variants render
   from it.
 - `templates/email/base.html.j2` and `macros.html.j2` are brand-level and contain nothing
   onboarding-specific, so they can move to `pyservices/core/templates/email/` unchanged. `core/templates/`
@@ -191,8 +219,11 @@ curl -sS -X POST http://127.0.0.1:8080/api/v1/onboarding/test-email \
   -d '{"variant": "form", "to": ["a@example.com", "b@example.org"]}'
 ```
 
+To test the reply variant, send `"variant": "reply"` over SMTP to your own address, press Reply (or the
+button), and check the sender's inbox.
+
 **The request body:**
-- `variant` is `"link"` or `"form"`.
+- `variant` is `"link"`, `"form"` or `"reply"`.
 - `to` takes 1–5 unique addresses.
 - `airport_name`, `icao_code` (4 letters) and `recipient_name` are optional; any extra field is rejected.
 
@@ -204,11 +235,11 @@ sample URLs, because the hosted form doesn't exist yet. The CLI's `render` comma
 
 | Status | Body |
 |--------|------|
-| 200 | `message_id`, `backend`, `variant`, `recipients`, `subject`, `size_bytes`, `eml_path` (file backend only, otherwise `null`) |
+| 200 | `message_id`, `backend`, `variant`, `recipients`, `subject`, `size_bytes`, `eml_path` (file backend only, otherwise `null`), `token` (form and reply), `form_action_url` (form), `reply_to` (reply) |
 | 403 | `{"error": "invalid dev key"}` |
 | 422 | validation errors (FastAPI default) |
 | 502 | `{"error": "..."}`: sending failed (e.g. wrong app password) |
-| 503 | `{"error": "mail backend not configured: ..."}` |
+| 503 | `{"error": "mail backend not configured: ..."}`, also for the reply variant when there is no sender address |
 
 Responses and logs never contain the password or the HTML body.
 
@@ -228,7 +259,8 @@ When `test-email` sends the **form** variant, it issues a random test token (val
 {PUBLIC_BASE_URL}/api/v1/onboarding/test-email/submissions/{token}
 ```
 
-The response includes the `token` and `form_action_url`; both are `null` for the link variant. When the form
+The response includes the `token` and `form_action_url`; both are `null` for the link variant (the reply
+variant returns its own `token` and `reply_to` instead). When the form
 is submitted, PyServices records exactly what the email client sent:
 - every field as sent, with repeated names kept as a list;
 - the expected field names that were missing, and any unexpected ones;

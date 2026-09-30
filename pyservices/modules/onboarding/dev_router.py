@@ -4,12 +4,14 @@ Mounted only when ENVIRONMENT=development and DEV_API_KEY is set (see core/dev.p
 admin-authenticated send and submission endpoints come later with the data model.
 
 * ``POST /test-email`` (X-Dev-Key): render and send a [TEST] email. For the form variant it issues a
-  test token, and the form posts to the capture URL below.
+  test token, and the form posts to the capture URL below. For the reply variant it issues a hex token
+  and sets Reply-To to ``<sender>+onb-<token>@<domain>`` (replies are not read yet).
 * ``POST|GET /test-email/submissions/{token}`` (token only; an email form can't send headers): record
   what the email client submitted and show a confirmation page.
 * ``GET /test-email/submissions`` (X-Dev-Key): list tokens and their submission counts.
 """
 
+import secrets
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -17,10 +19,18 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.datastructures import UploadFile
 
+from pyservices.core.addressing import plus_address
 from pyservices.core.config import Settings
 from pyservices.core.dev import app_settings, require_dev_api_key
 from pyservices.core.errors import ApiError, ErrorBody, Utf8JSONResponse
-from pyservices.core.mailer import FileMailer, MailerError, MailerNotConfiguredError, OutgoingEmail, get_mailer
+from pyservices.core.mailer import (
+    FILE_BACKEND_FROM,
+    FileMailer,
+    MailerError,
+    MailerNotConfiguredError,
+    OutgoingEmail,
+    get_mailer,
+)
 from pyservices.core.module import API_PREFIX
 from pyservices.core.templates import get_environment, html_size_bytes
 from pyservices.core.validators import EmailAddress
@@ -35,6 +45,9 @@ MAX_TEST_RECIPIENTS = 5
 TEST_SUBJECT_PREFIX = "[TEST] "
 MAX_SUBMISSION_BYTES = 5 * 1024 * 1024
 SUBMISSIONS_PATH = "/test-email/submissions"
+# 20 lowercase hex characters: some mail systems lowercase addresses, so the reply token can't depend on case.
+REPLY_TOKEN_BYTES = 10
+REPLY_TAG_PREFIX = "onb-"
 _FORM_TYPES = ("multipart/form-data", "application/x-www-form-urlencoded")
 
 
@@ -50,6 +63,14 @@ def submission_store() -> SubmissionStore:
 
 def capture_url(settings: Settings, token: str) -> str:
     return f"{settings.public_base_url.rstrip('/')}{API_PREFIX}/onboarding{SUBMISSIONS_PATH}/{token}"
+
+
+def reply_address(settings: Settings, token: str) -> str:
+    """The per-email Reply-To: the sender address plus-tagged with the token. From stays the plain sender."""
+    base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
+    if base is None:
+        raise MailerNotConfiguredError("the reply variant needs MAIL_FROM_ADDRESS or SMTP_USERNAME")
+    return plus_address(base, REPLY_TAG_PREFIX + token)
 
 
 SettingsDep = Annotated[Settings, Depends(app_settings)]
@@ -90,9 +111,11 @@ class SendTestEmailResponse(BaseModel):
     subject: str
     size_bytes: int
     eml_path: str | None
-    # Form variant only: the test token and where the in-email form posts to.
+    # Form variant: the capture token and where the in-email form posts to.
+    # Reply variant: the reply token and the Reply-To address it is part of.
     token: str | None
     form_action_url: str | None
+    reply_to: str | None
 
 
 @dev_router.post(
@@ -116,16 +139,27 @@ def send_test_email(
     context = build_sample_context(
         company, recipient_name=body.recipient_name, airport_name=body.airport_name, icao_code=body.icao_code
     )
-    token = action_url = None
-    if body.variant == "form":
-        token = store.issue_token(variant=body.variant, recipients=list(body.to), airport_name=context.airport_name)
-        action_url = capture_url(settings, token)
-        context = context.model_copy(update={"form_action_url": action_url})
-
-    subject, html = render_onboarding_email(body.variant, context)
-    email = OutgoingEmail(to=list(body.to), subject=TEST_SUBJECT_PREFIX + subject, html=html)
-    mailer = get_mailer(settings)
+    token = action_url = reply_to = None
     try:
+        if body.variant == "form":
+            token = store.issue_token(variant=body.variant, recipients=list(body.to), airport_name=context.airport_name)
+            action_url = capture_url(settings, token)
+            context = context.model_copy(update={"form_action_url": action_url})
+        elif body.variant == "reply":
+            token = secrets.token_hex(REPLY_TOKEN_BYTES)
+            reply_to = reply_address(settings, token)
+            store.issue_token(
+                variant=body.variant,
+                recipients=list(body.to),
+                airport_name=context.airport_name,
+                token=token,
+                reply_to=reply_to,
+            )
+            context = context.model_copy(update={"reply_to_address": reply_to})
+
+        subject, html = render_onboarding_email(body.variant, context)
+        email = OutgoingEmail(to=list(body.to), subject=TEST_SUBJECT_PREFIX + subject, html=html, reply_to=reply_to)
+        mailer = get_mailer(settings)
         message_id = mailer.send(email)
     except MailerNotConfiguredError as exc:
         raise ApiError(503, f"mail backend not configured: {exc}") from exc
@@ -142,6 +176,7 @@ def send_test_email(
         eml_path=str(mailer.path_for(message_id)) if isinstance(mailer, FileMailer) else None,
         token=token,
         form_action_url=action_url,
+        reply_to=reply_to,
     )
 
 

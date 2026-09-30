@@ -1,4 +1,5 @@
-{#- Closing of the letter. Copy is verbatim from "Airport Letter v3.docx". Expects `cta_label`. -#}
+{#- Closing of the letter. Copy is verbatim from "Airport Letter v3.docx".
+    Expects `cta_label`; `cta_href` is optional and defaults to `form_url`. -#}
 {% import "email/macros.html.j2" as ui %}
 {% call ui.row("block-tight") %}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -13,7 +14,7 @@
             <p class="p">We respectfully, yet urgently, request that you do not set this aside. Your immediate response and support are the absolute cornerstones of our mission to create a unified system of communication between airport operators and aircraft operators. Thank you for your precious time, your vital contribution to the nation's economy, and for taking immediate action to help us make the Indian skies soar.</p>
 {% endcall %}
 {% call ui.row() %}
-{{ ui.button(form_url, cta_label) }}
+{{ ui.button(cta_href | default(form_url), cta_label) }}
 {% endcall %}
 {% call ui.row("block") %}
             <p class="signoff">Warmest regards,</p>

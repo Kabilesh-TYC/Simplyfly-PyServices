@@ -299,3 +299,19 @@ def test_capture_routes_not_key_protected_in_openapi(client):
     capture = paths[LIST_URL + "/{token}"]
     assert "security" not in capture["post"] and "security" not in capture["get"]
     assert paths[LIST_URL]["get"]["security"] == [{"DevKey": []}]
+
+
+def test_issue_token_with_given_token(store):
+    token = store.issue_token(
+        variant="reply",
+        recipients=["a@example.com"],
+        airport_name=None,
+        token="0123456789abcdef0123",
+        reply_to="r@x.test",
+    )
+    assert token == "0123456789abcdef0123"
+    assert store.get_token(token)["reply_to"] == "r@x.test"
+    with pytest.raises(ValueError, match="already issued"):
+        store.issue_token(variant="reply", recipients=["a@example.com"], airport_name=None, token=token)
+    with pytest.raises(ValueError, match="invalid token"):
+        store.issue_token(variant="reply", recipients=["a@example.com"], airport_name=None, token="../x")

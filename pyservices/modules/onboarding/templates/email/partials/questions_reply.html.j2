@@ -1,0 +1,30 @@
+{#- Answer section for replies (reply variant): full question labels, each with answer boxes. The boxes are plain
+    table cells with placeholder-style text (no inputs): people who press Reply type over them in their mail app.
+    Bank questions get one box per field. Expects `sections`, `banking_note`. -#}
+{% import "email/macros.html.j2" as ui %}
+{% macro answer_box(hint) -%}
+<table role="presentation" class="answer" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td class="answer-box" bgcolor="{{ colors.white }}" height="36" valign="top"><span class="answer-hint">{{ hint }}</span></td></tr>
+</table>
+{%- endmacro %}
+{% call ui.row("block-tight") %}
+            <h2 class="h2">Information Required</h2>
+            <p class="small">Reply to this email with your answers: type each one in the box under its question. You can attach documents, such as your slot application format, to your reply.</p>
+{% for section in sections %}
+{% call ui.section_card(section.number, section.title, section.intro) %}
+{% for q in section.questions %}
+<tr>
+  <td class="field{% if loop.last %} field-last{% endif %}">
+    <p class="field-question">{{ q.label }}</p>
+{% for hint in q.reply_fields or [q.answer_hint] %}
+    {{ answer_box(hint) }}
+{% endfor %}
+  </td>
+</tr>
+{% endfor %}
+{% endcall %}
+{% endfor %}
+{% endcall %}
+{% call ui.row() %}
+{% call ui.notice("success") %}&#128274;&nbsp; {{ banking_note }}{% endcall %}
+{% endcall %}

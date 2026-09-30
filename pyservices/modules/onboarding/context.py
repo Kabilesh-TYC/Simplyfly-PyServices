@@ -3,6 +3,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
+from pyservices.core.validators import EmailAddress
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
 # Word-document placeholders such as "[Insert CIN here]" must never reach an email.
@@ -39,6 +40,8 @@ class OnboardingEmailContext(BaseModel):
     form_url: Url
     # Where the in-email <form> posts to; only the "form" variant needs it.
     form_action_url: Url | None = None
+    # Per-airport Reply-To (plus address, see core.addressing); only the "reply" variant needs it.
+    reply_to_address: EmailAddress | None = None
     cin: Text
     gstin: Text
     sender_name: Text

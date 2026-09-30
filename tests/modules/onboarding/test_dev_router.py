@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 import smtplib
 from email import message_from_bytes
 from email.policy import default as default_policy
@@ -157,7 +159,7 @@ def test_invalid_body_is_422(client, body):
 # --- Sending ------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("variant", ["link", "form"])
+@pytest.mark.parametrize("variant", ["link", "form", "reply"])
 def test_file_backend_success(client, variant):
     response = post(
         client,
@@ -181,6 +183,7 @@ def test_file_backend_success(client, variant):
         "eml_path",
         "token",
         "form_action_url",
+        "reply_to",
     }
     assert data["backend"] == "file"
     assert data["variant"] == variant
@@ -197,7 +200,16 @@ def test_file_backend_success(client, variant):
     assert msg["To"] == "a@example.com, b@example.org"
     html = msg.get_content()
     assert "Test Airport (VABB)" in html and "Dear Ms. Director," in html
-    assert SAMPLE["form_url"] in html  # links point to the sample hosted-form URL
+    if variant != "reply":  # the reply variant links only to the reply address
+        assert SAMPLE["form_url"] in html  # links point to the sample hosted-form URL
+    assert msg["From"].addresses[0].addr_spec == "no-reply@localhost"
+    if variant == "reply":
+        assert re.fullmatch(r"[0-9a-f]{20}", data["token"])
+        assert data["reply_to"] == msg["Reply-To"] == f"no-reply+onb-{data['token']}@localhost"
+    else:
+        assert data["reply_to"] is None
+        assert msg["Reply-To"] is None
+        assert (data["token"] is None) == (variant == "link")  # form keeps its capture token
 
 
 def smtp_client(tmp_path, **settings) -> TestClient:
@@ -257,3 +269,54 @@ def test_smtp_without_credentials_is_503(tmp_path, fake_smtp):
     assert response.status_code == 503
     assert response.json()["error"].startswith("mail backend not configured: ")
     assert fake_smtp.instances == []
+
+
+# --- Reply variant ------------------------------------------------------------------------------
+
+
+def test_reply_variant_uses_plus_address_of_configured_sender(tmp_path):
+    client = make_client(tmp_path, mail_from_address="postsmtp23@gmail.com")
+    response = post(client, body={"variant": "reply", "to": ["a@example.com"], "airport_name": "Test Airport"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    token = data["token"]
+    assert re.fullmatch(r"[0-9a-f]{20}", token)
+    assert data["reply_to"] == f"postsmtp23+onb-{token}@gmail.com"
+    assert data["form_action_url"] is None
+
+    msg = message_from_bytes(Path(data["eml_path"]).read_bytes(), policy=default_policy)
+    assert msg["Reply-To"] == data["reply_to"]
+    assert msg["From"].addresses[0].addr_spec == "postsmtp23@gmail.com"  # From stays the plain sender
+    html = msg.get_content()
+    assert f"mailto:{data['reply_to']}?subject=Re%3A%20" in html
+    assert "<form" not in html and "<input" not in html
+
+    record = json.loads((tmp_path / "test-submissions" / "tokens.json").read_text(encoding="utf-8"))[token]
+    assert record["variant"] == "reply"
+    assert record["recipients"] == ["a@example.com"]
+    assert record["airport_name"] == "Test Airport"
+    assert record["reply_to"] == data["reply_to"]
+
+
+def test_reply_tokens_differ_per_email(tmp_path):
+    client = make_client(tmp_path, mail_from_address="postsmtp23@gmail.com")
+    first, second = (post(client, body={"variant": "reply", "to": ["a@example.com"]}).json() for _ in range(2))
+    assert first["token"] != second["token"] and first["reply_to"] != second["reply_to"]
+
+
+def test_reply_variant_over_smtp_sets_reply_to(tmp_path, fake_smtp):
+    response = post(smtp_client(tmp_path), body={"variant": "reply", "to": ["a@example.com"]})
+    assert response.status_code == 200, response.text
+    [conn] = fake_smtp.instances
+    [msg] = conn.sent
+    assert msg["From"].addresses[0].addr_spec == "sender@simplyfly.test"
+    assert msg["Reply-To"] == response.json()["reply_to"]
+    assert msg["Reply-To"].startswith("sender+onb-") and msg["Reply-To"].endswith("@simplyfly.test")
+
+
+def test_reply_variant_without_sender_is_503(tmp_path, fake_smtp):
+    client = make_client(tmp_path, mail_backend="smtp")
+    response = post(client, body={"variant": "reply", "to": ["a@example.com"]})
+    assert response.status_code == 503
+    assert "MAIL_FROM_ADDRESS or SMTP_USERNAME" in response.json()["error"]
+    assert not (tmp_path / "test-submissions" / "tokens.json").exists()

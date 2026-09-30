@@ -1,8 +1,10 @@
 """The onboarding questionnaire as data.
 
-Both email variants render from ``SECTIONS``:
+All email variants render from ``SECTIONS``:
 
 * the link variant shows each question's ``label`` with one chip per ``answer_types`` entry;
+* the reply variant shows each ``label`` with answer boxes holding ``answer_hint`` (one box per
+  ``reply_fields`` entry for bank questions), and lists the ``short_label`` values in the pre-filled reply draft;
 * the form variant renders ``form_rows`` as real inputs. Email clients run no JavaScript, so
   "add more" answers get a fixed number of rows. The ``name`` of every input is flat and stable
   (see the README's "Form field names" section) because the hosted form / POST handler will
@@ -48,6 +50,9 @@ _CHIPS = {
     AnswerType.ACCOUNT_VALIDATION: "Account validation",
 }
 
+# One answer box (and one draft line) per field for bank questions in the reply variant.
+BANK_REPLY_FIELDS = ("Account holder name", "Bank name & branch", "Account number", "IFSC", "Billing email ID")
+
 InputType = Literal["text", "email", "tel", "textarea", "yes_no", "file"]
 
 
@@ -70,9 +75,20 @@ FormRow = tuple[FormField, ...]
 class Question:
     key: str
     label: str
+    # Numbered summary of ``label`` ("1.2 Slot request email ID(s)"), used in the reply variant's pre-filled draft.
+    short_label: str
+    # Placeholder describing the expected answer, shown in the reply variant's answer box.
+    answer_hint: str
     answer_types: tuple[AnswerType, ...]
     form_rows: tuple[FormRow, ...]
     required: bool = False
+
+    @property
+    def reply_fields(self) -> tuple[str, ...]:
+        """Bank questions are answered field by field in the reply variant; other questions in one box."""
+        if {AnswerType.BANK_ACCOUNT, AnswerType.BANK_ACCOUNT_LIST} & set(self.answer_types):
+            return BANK_REPLY_FIELDS
+        return ()
 
 
 @dataclass(frozen=True)
@@ -159,6 +175,8 @@ SLOT_MANAGEMENT = Section(
     questions=(
         Question(
             key="slot_format",
+            short_label="1.1 Slot format (Yes/No, attach if specific)",
+            answer_hint="Yes / No — attach the format if specific",
             label="Is there a specific format required for applying for slots, or is the standard ICAO GCR "
             "format / readable HTML email accepted?",
             answer_types=(A.YES_NO, A.ATTACHMENT),
@@ -169,6 +187,8 @@ SLOT_MANAGEMENT = Section(
         ),
         Question(
             key="slot_request_emails",
+            short_label="1.2 Slot request email ID(s)",
+            answer_hint="Email ID(s)",
             label="Which specific email ID should slot requests be forwarded to?",
             answer_types=(A.EMAIL_LIST,),
             form_rows=(
@@ -178,6 +198,8 @@ SLOT_MANAGEMENT = Section(
         ),
         Question(
             key="slot_followup",
+            short_label="1.3 Slot approval follow-up (Yes/No, contact number)",
+            answer_hint="Yes / No — contact number(s)",
             label="Is a follow-up necessary for slot approval? If so, to which contact number can operators "
             "call for slot confirmations?",
             answer_types=(A.YES_NO, A.PHONE_LIST),
@@ -191,6 +213,8 @@ SLOT_MANAGEMENT = Section(
         ),
         Question(
             key="ppr_mandatory",
+            short_label="1.4 PPR mandatory (Yes/No)",
+            answer_hint="Yes / No",
             label="Is Prior Permission Required (PPR) mandatory for your airport?",
             answer_types=(A.YES_NO,),
             form_rows=(_yes_no("ppr_mandatory"),),
@@ -204,12 +228,16 @@ AIRPORT_OPERATIONS = Section(
     questions=(
         Question(
             key="aocc_contacts",
+            short_label="2.1 AOCC contact (email ID & phone)",
+            answer_hint="Email ID & phone number (one per line)",
             label="What is the official contact number for the Airport Operations Control Centre (AOCC)?",
             answer_types=(A.EMAIL_PHONE_LIST,),
             form_rows=_email_phone_rows("aocc", 2),
         ),
         Question(
             key="landing_parking_restrictions",
+            short_label="2.2 Landing or parking restrictions",
+            answer_hint="Restrictions — up to 500 characters",
             label="Are there any specific landing or parking restrictions (e.g., maximum parking time) we "
             "should notify operators about?",
             answer_types=(A.TEXT_500,),
@@ -217,6 +245,8 @@ AIRPORT_OPERATIONS = Section(
         ),
         Question(
             key="atc_satco_contacts",
+            short_label="2.3 ATC and SATCO email ID & phone",
+            answer_hint="ATC and SATCO email ID & phone number (one per line)",
             label="For defense-controlled establishments, please share the email ID and phone number of the "
             "ATC and SATCO for civil-military coordination.",
             answer_types=(A.EMAIL_PHONE_LIST,),
@@ -227,6 +257,8 @@ AIRPORT_OPERATIONS = Section(
         ),
         Question(
             key="security_team_required",
+            short_label="2.4 Approved security team required (Yes/No, organizations)",
+            answer_hint="Yes / No — organization name, email ID & phone (one per line)",
             label="Does the airport require operators to hire an approved airline security team for "
             "passenger baggage or cargo screening? If yes, please share the details of the approved "
             "organizations.",
@@ -243,18 +275,24 @@ GROUND_SUPPORT = Section(
     questions=(
         Question(
             key="gha_contacts",
+            short_label="3.1 Ground Handling Agencies (GHAs)",
+            answer_hint="Organization name, email ID & phone (one per line)",
             label="Approved Ground Handling Agencies (GHAs)",
             answer_types=(A.ORG_CONTACT_LIST,),
             form_rows=_org_contact_rows("gha"),
         ),
         Question(
             key="catering_contacts",
+            short_label="3.2 Catering Providers",
+            answer_hint="Organization name, email ID & phone (one per line)",
             label="Approved Catering Providers",
             answer_types=(A.ORG_CONTACT_LIST,),
             form_rows=_org_contact_rows("catering"),
         ),
         Question(
             key="mro_contacts",
+            short_label="3.3 MRO service providers",
+            answer_hint="Organization name, email ID & phone (one per line)",
             label="Approved MRO (Maintenance, Repair, and Overhaul) service providers, if available",
             answer_types=(A.ORG_CONTACT_LIST,),
             form_rows=_org_contact_rows("mro"),
@@ -270,18 +308,25 @@ FINANCIAL = Section(
     questions=(
         Question(
             key="bank_aai_ans",
+            short_label="4.1 Bank details for AAI & ANS charges",
+            answer_hint="Account holder name · Bank name & branch · Account number · IFSC · Billing email ID",
             label="Payment of AAI and ANS (Air Navigation Services) charges",
             answer_types=(A.BANK_ACCOUNT, A.BILLING_EMAIL, A.ACCOUNT_VALIDATION),
             form_rows=_bank_rows("bank_aai_ans"),
         ),
         Question(
             key="bank_landing_parking_housing",
+            short_label="4.2 Bank details for Landing, Parking & Housing charges",
+            answer_hint="Account holder name · Bank name & branch · Account number · IFSC · Billing email ID",
             label="Payment of Landing, Parking, and Housing charges",
             answer_types=(A.BANK_ACCOUNT, A.BILLING_EMAIL, A.ACCOUNT_VALIDATION),
             form_rows=_bank_rows("bank_landing_parking_housing"),
         ),
         Question(
             key="other_agency_fees",
+            short_label="4.3 Bank details for other agency fees",
+            answer_hint="Account holder name · Bank name & branch · Account number · IFSC · Billing email ID "
+            "(one set per account)",
             label="Any other agency fees that require payment by non-scheduled / business aviation operators "
             "for services at your airport",
             answer_types=(A.BANK_ACCOUNT_LIST, A.BILLING_EMAIL, A.ACCOUNT_VALIDATION),

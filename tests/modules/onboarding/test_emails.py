@@ -1,13 +1,26 @@
 import html
 import re
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 from pydantic import ValidationError
 
 from pyservices.core.templates import EMAIL_SIZE_BUDGET_BYTES, html_size_bytes
 from pyservices.modules.onboarding.context import OnboardingEmailContext
-from pyservices.modules.onboarding.emails import SUBJECT, VARIANTS, render_onboarding_email
-from pyservices.modules.onboarding.questions import BANKING_NOTE, QUESTIONNAIRE
+from pyservices.modules.onboarding.emails import (
+    ATTACHMENTS_LINE,
+    DRAFT_LEVELS,
+    MAILTO_MAX_CHARS,
+    SUBJECT,
+    VARIANTS,
+    build_reply_mailto,
+    render_onboarding_email,
+    reply_draft_body,
+)
+from pyservices.modules.onboarding.questions import BANK_REPLY_FIELDS, BANKING_NOTE, QUESTIONNAIRE
+from pyservices.modules.onboarding.samples import build_sample_context
+from pyservices.modules.onboarding.settings import OnboardingSettings
 
 FULL = {
     "recipient_name": "Airport Director",
@@ -15,6 +28,7 @@ FULL = {
     "icao_code": "vomm",
     "form_url": "https://simplyfly.test/onboarding/form?token=abc123&x=1",
     "form_action_url": "https://api.simplyfly.test/api/v1/onboarding/email-form/abc123",
+    "reply_to_address": "ops+onb-0123456789abcdef0123@simplyfly.test",
     "cin": "TEST-CIN-1",
     "gstin": "TEST-GSTIN-1",
     "sender_name": "Test Sender",
@@ -107,8 +121,9 @@ def test_every_input_is_labelled():
         assert f'for="{input_id}"' in body
 
 
-def test_form_url_in_both_ctas(rendered):
-    variant, _, body = rendered
+@pytest.mark.parametrize("variant", ["link", "form"])
+def test_form_url_in_both_ctas(variant):
+    _, body = render_onboarding_email(variant, ctx())
     href = f'href="{html.escape(FULL["form_url"])}"'
     assert body.count(href) >= 2, variant
 
@@ -124,8 +139,9 @@ def test_form_variant_action_and_fallback_links():
     assert href in body[form_end:]
 
 
-def test_link_variant_has_no_form():
-    _, body = render_onboarding_email("link", ctx())
+@pytest.mark.parametrize("variant", ["link", "reply"])
+def test_variant_has_no_form(variant):
+    _, body = render_onboarding_email(variant, ctx())
     assert "<form" not in body
     assert "<input" not in body
 
@@ -197,3 +213,195 @@ def test_rendered_size_within_budget(variant):
     _, body = render_onboarding_email(variant, context)
     size = html_size_bytes(body)
     assert size < EMAIL_SIZE_BUDGET_BYTES, f"{variant}: {size} bytes (budget {EMAIL_SIZE_BUDGET_BYTES})"
+
+
+# --- Reply variant ------------------------------------------------------------------------------
+
+BANK_QUESTIONS = [q for q in QUESTIONNAIRE.questions if q.reply_fields]
+
+
+def reply_mailtos(body: str) -> list[str]:
+    """The reply buttons' mailto: URLs (HTML-unescaped); the contact-email links have no query."""
+    urls = [html.unescape(u) for u in re.findall(r'href="(mailto:[^"]+)"', body)]
+    return [u for u in urls if "?" in u]
+
+
+def draft_of(url: str) -> str:
+    return parse_qs(urlsplit(url).query)["body"][0]
+
+
+def test_reply_variant_requires_reply_to_address():
+    with pytest.raises(ValueError, match="reply_to_address"):
+        render_onboarding_email("reply", ctx(reply_to_address=None))
+
+
+def test_reply_to_address_is_validated():
+    with pytest.raises(ValidationError):
+        ctx(reply_to_address="not an address")
+
+
+def test_reply_buttons_open_a_prefilled_draft():
+    _, body = render_onboarding_email("reply", ctx())
+    urls = reply_mailtos(body)
+    assert len(urls) == 2 and len(set(urls)) == 1  # the top button and the closing call-to-action
+    url = urls[0]
+    assert len(url) <= MAILTO_MAX_CHARS
+
+    parts = urlsplit(url)
+    assert parts.scheme == "mailto"
+    assert unquote(parts.path) == FULL["reply_to_address"]
+    assert parse_qs(parts.query)["subject"] == ["Re: " + SUBJECT]
+    assert "%0D%0A" in url  # CRLF line breaks
+    lines = draft_of(url).split("\r\n")
+    assert lines[0] == "Dear Simplyfly team, here are our answers for Chennai International Airport:"
+    assert lines[-1] == ATTACHMENTS_LINE
+    for q in QUESTIONNAIRE.questions:  # every question, the bank ones included
+        if q.reply_fields:
+            i = lines.index(f"{q.short_label}:")
+            assert lines[i + 1 : i + 1 + len(BANK_REPLY_FIELDS)] == [f"{name}: " for name in BANK_REPLY_FIELDS]
+        else:
+            i = lines.index(f"{q.short_label}: ")
+        assert lines[i + 1 + len(q.reply_fields)] == "", q.key  # a blank line after each answer
+    assert len(BANK_QUESTIONS) == 3
+
+
+def test_reply_hint_under_the_button():
+    _, body = render_onboarding_email("reply", ctx())
+    assert (
+        "Reply with Your Answers Or simply press Reply and type your answers in the boxes below each question."
+        in text_of(body)
+    )
+
+
+def answer_boxes(body: str) -> list[str]:
+    """The placeholder text of each answer box, in order."""
+    cells = re.findall(r'<td class="answer-box"[^>]*>(.*?)</td>', body, re.S)
+    return [html.unescape(re.sub(r"<[^>]+>", "", cell)).strip() for cell in cells]
+
+
+def test_reply_answer_boxes():
+    _, body = render_onboarding_email("reply", ctx())
+    expected = []
+    for q in QUESTIONNAIRE.questions:
+        expected += list(q.reply_fields) or [q.answer_hint]
+    assert answer_boxes(body) == expected
+
+    text = text_of(body)
+    for q in QUESTIONNAIRE.questions:  # each full label, followed by its boxes
+        assert f"{q.label} {' '.join(q.reply_fields) or q.answer_hint}" in text, q.key
+
+    # Placeholder-style, dark-mode-safe plain cells.
+    [cell] = set(re.findall(r'<td class="answer-box"[^>]*>', body))
+    assert 'bgcolor="#ffffff"' in cell and 'height="36"' in cell
+    for rule in ("border: 1px solid #b8c2d1", "border-radius: 5px", "padding: 9px 10px", "min-height: 36px"):
+        assert rule in cell, rule
+    [hint] = set(re.findall(r'<span class="answer-hint"[^>]*>', body))
+    for rule in ("color: #8a94a6", "font-style: italic", "font-size: 13px"):
+        assert rule in hint, rule
+
+
+def test_reply_variant_keeps_the_banking_section_and_note():
+    _, body = render_onboarding_email("reply", ctx())
+    text = text_of(body)
+    for section in QUESTIONNAIRE.sections:
+        assert section.title in text
+        assert section.intro is None or section.intro in text
+    assert BANKING_NOTE in text
+    assert "secure online form" not in text
+
+
+def test_reply_variant_has_no_inputs():
+    _, body = render_onboarding_email("reply", ctx())
+    for tag in ("<form", "<input", "<textarea", "contenteditable"):
+        assert tag not in body, tag
+
+
+def test_reply_mailto_escaped_in_html():
+    _, body = render_onboarding_email("reply", ctx())
+    assert "&body=" not in body and "&amp;body=" in body
+
+
+ADDRESS = "ops+onb-0123456789abcdef0123@simplyfly.test"
+
+
+def mailto_length(subject: str, airport_name: str, level: int) -> int:
+    prefix = f"mailto:{quote(ADDRESS, safe='@+')}?subject={quote('Re: ' + subject, safe='')}&body="
+    return len(prefix) + len(quote(reply_draft_body(airport_name, level), safe=""))
+
+
+def test_reply_mailto_full_draft_fits_with_long_names():
+    name = "Chhatrapati Shivaji Maharaj International Airport, Mumbai"
+    url = build_reply_mailto("postsmtp23+onb-0123456789abcdef0123@gmail.com", SUBJECT, name)
+    assert len(url) <= MAILTO_MAX_CHARS
+    assert draft_of(url) == reply_draft_body(name, 0)
+
+
+@pytest.mark.parametrize("level", range(1, len(DRAFT_LEVELS)))
+def test_reply_mailto_shortens_step_by_step(level):
+    # A subject just long enough that the previous level doesn't fit, but this one does.
+    base = mailto_length("", "Airport", level)
+    subject = "S" * (MAILTO_MAX_CHARS - base)
+    assert mailto_length(subject, "Airport", level - 1) > MAILTO_MAX_CHARS
+    url = build_reply_mailto(ADDRESS, subject, "Airport")
+    assert len(url) == MAILTO_MAX_CHARS
+    assert draft_of(url) == reply_draft_body("Airport", level)
+    assert build_reply_mailto(ADDRESS, subject, "Airport") == url  # deterministic
+
+
+def test_reply_draft_levels():
+    full, no_greeting, short, one_line, numbers = (reply_draft_body("Airport", level) for level in range(5))
+    assert full.startswith("Dear Simplyfly team") and not no_greeting.startswith("Dear")
+    assert "1.1 Slot format (Yes/No, attach if specific): " in no_greeting
+    assert "1.1 Slot format: " in short and "(Yes/No" not in short
+    assert "\r\nAccount holder name: \r\n" in short
+    assert (
+        "4.1 Bank details for AAI & ANS charges (Account holder name, Bank name & branch, Account number, IFSC, "
+        "Billing email ID): \r\n" in one_line
+    )
+    assert "\r\nAccount holder name: " not in one_line
+    assert numbers.startswith("1.1: \r\n") and "4.3 (Account holder name" in numbers
+    for draft in (full, no_greeting, short, one_line, numbers):
+        assert draft.endswith(ATTACHMENTS_LINE)
+
+
+def test_reply_mailto_refuses_when_nothing_fits():
+    with pytest.raises(ValueError, match=str(MAILTO_MAX_CHARS)):
+        build_reply_mailto(ADDRESS, "S" * MAILTO_MAX_CHARS, "Airport")
+
+
+def test_short_labels_and_answer_hints():
+    labels = [q.short_label for q in QUESTIONNAIRE.questions]
+    assert all(label.strip() for label in labels)
+    assert len(labels) == len(set(labels))
+    for section in QUESTIONNAIRE.sections:
+        for i, q in enumerate(section.questions, 1):
+            assert q.short_label.startswith(f"{section.number}.{i} "), q.key
+            assert q.answer_hint.strip(), q.key
+
+
+def test_bank_questions_answered_field_by_field():
+    assert [q.key for q in BANK_QUESTIONS] == ["bank_aai_ans", "bank_landing_parking_housing", "other_agency_fees"]
+    assert BANK_REPLY_FIELDS == (
+        "Account holder name",
+        "Bank name & branch",
+        "Account number",
+        "IFSC",
+        "Billing email ID",
+    )
+    for q in BANK_QUESTIONS:
+        assert q.answer_hint.startswith(" · ".join(BANK_REPLY_FIELDS)), q.key
+
+
+# --- Link and form output unchanged -------------------------------------------------------------
+
+GOLDEN = Path(__file__).parent / "golden"
+
+
+@pytest.mark.parametrize("variant", ["link", "form"])
+def test_link_and_form_output_unchanged(variant):
+    # Snapshots rendered from the sample context before the reply variant was added. After an intended
+    # template change, regenerate them (with no ONBOARDING_* settings set):
+    #   uv run python -m pyservices.modules.onboarding.cli render --variant <v> --out tests/modules/onboarding/golden
+    context = build_sample_context(OnboardingSettings(_env_file=None))
+    _, body = render_onboarding_email(variant, context)
+    assert body.encode("utf-8") == (GOLDEN / f"onboarding_{variant}.html").read_bytes()

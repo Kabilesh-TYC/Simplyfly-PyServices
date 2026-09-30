@@ -1,0 +1,2 @@
+# Byte-exact render snapshots: never convert line endings.
+* -text

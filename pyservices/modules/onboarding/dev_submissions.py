@@ -1,8 +1,11 @@
-"""TEMPORARY, development-only file storage for in-email form test submissions (no database).
+"""TEMPORARY, development-only file storage for test tokens and in-email form submissions (no database).
+
+Form-variant tokens identify the capture URL; reply-variant tokens are the ``+onb-<token>`` part of the
+Reply-To address (nothing reads replies yet).
 
 Layout under ``root`` (default ``PyServices/out/test-submissions/``)::
 
-    tokens.json                  {token: {created_at, expires_at, variant, recipients, airport_name}}
+    tokens.json                  {token: {created_at, expires_at, variant, recipients, airport_name[, reply_to]}}
     <token>/<timestamp>.json     one file per submission
 
 Files survive ``--reload`` restarts. It is written for a single developer, so there's no locking.
@@ -53,10 +56,22 @@ class SubmissionStore:
         except FileNotFoundError:
             return {}
 
-    def issue_token(self, *, variant: str, recipients: list[str], airport_name: str | None) -> str:
-        token = secrets.token_urlsafe(24)
+    def issue_token(
+        self,
+        *,
+        variant: str,
+        recipients: list[str],
+        airport_name: str | None,
+        token: str | None = None,
+        reply_to: str | None = None,
+    ) -> str:
+        """Record a new test token (a random URL-safe one unless ``token`` is given) and return it."""
+        token = token or secrets.token_urlsafe(24)
+        self._token_dir(token)  # validates it
         now = self.clock()
         tokens = self._load_tokens()
+        if token in tokens:
+            raise ValueError("token already issued")
         tokens[token] = {
             "created_at": _iso(now),
             "expires_at": _iso(now + TOKEN_TTL),
@@ -64,6 +79,8 @@ class SubmissionStore:
             "recipients": recipients,
             "airport_name": airport_name,
         }
+        if reply_to:
+            tokens[token]["reply_to"] = reply_to
         _write_json(self.tokens_file, tokens)
         return token
 
@@ -75,7 +92,7 @@ class SubmissionStore:
         return record
 
     def _token_dir(self, token: str) -> Path:
-        # Tokens come from token_urlsafe, but the path segment is user input: never let it escape root.
+        # Tokens come from token_urlsafe/token_hex, but the path segment is user input: never let it escape root.
         if not token or not all(c.isalnum() or c in "-_" for c in token):
             raise ValueError("invalid token")
         return self.root / token
