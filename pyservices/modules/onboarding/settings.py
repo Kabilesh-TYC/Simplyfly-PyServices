@@ -12,7 +12,8 @@ class OnboardingSettings(BaseSettings):
     missing values at render time.
     """
 
-    model_config = SettingsConfigDict(**BASE_SETTINGS_CONFIG, env_prefix="ONBOARDING_")
+    # env_ignore_empty: the blank `ONBOARDING_CIN=` lines copied from .env.example mean "not set".
+    model_config = SettingsConfigDict(**BASE_SETTINGS_CONFIG, env_prefix="ONBOARDING_", env_ignore_empty=True)
 
     cin: str | None = None
     gstin: str | None = None

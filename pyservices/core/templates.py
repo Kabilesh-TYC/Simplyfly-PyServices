@@ -5,6 +5,7 @@ css-inline so clients that strip ``<style>`` (Gmail app, Outlook) still get the 
 ``@media`` rules are kept in ``<style>`` for clients that support them.
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,13 @@ import css_inline
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 CORE_TEMPLATE_DIR = Path(__file__).parent / "templates"
+
+# Gmail clips messages whose HTML exceeds ~102 KB behind "[Message clipped]", hiding everything after
+# the cut (e.g. a form's Submit button). Templates should stay under the budget to leave headroom.
+GMAIL_CLIP_BYTES = 102_000
+EMAIL_SIZE_BUDGET_BYTES = 90_000
+
+logger = logging.getLogger(__name__)
 
 # Brand palette, exposed to templates as ``colors`` for the ``bgcolor`` attributes that
 # must mirror the CSS backgrounds (see base.html.j2).
@@ -58,7 +66,25 @@ def inline_css(html: str) -> str:
     return _inliner.inline(html)
 
 
+def html_size_bytes(html: str) -> int:
+    """Size of ``html`` as sent (UTF-8 bytes), which is what Gmail's clipping limit counts."""
+    return len(html.encode("utf-8"))
+
+
 def render_email(template: str, context: Mapping[str, Any], *, template_dirs: Sequence[Path] = ()) -> str:
-    """Render ``template`` with ``context`` and return HTML with CSS inlined."""
+    """Render ``template`` with ``context`` and return HTML with CSS inlined.
+
+    Logs a warning (but still returns the HTML) when the result is large enough for Gmail to clip.
+    """
     env = get_environment(*template_dirs)
-    return inline_css(env.get_template(template).render(**context))
+    html = inline_css(env.get_template(template).render(**context))
+    size = html_size_bytes(html)
+    if size > GMAIL_CLIP_BYTES:
+        logger.warning(
+            "rendered email %s is %d bytes, over the Gmail clip size of %d bytes",
+            template,
+            size,
+            GMAIL_CLIP_BYTES,
+            extra={"template": template, "size_bytes": size, "limit_bytes": GMAIL_CLIP_BYTES},
+        )
+    return html

@@ -39,7 +39,15 @@ uv run ruff check . && uv run ruff format --check .
 
 ### Settings
 
-Settings are read from the environment or `.env` (see `.env.example`).
+Settings come from real environment variables and from an env file (see `.env.example`). When a
+variable is set in both places, the environment variable wins.
+
+The env file is `PyServices/.env`. It is found from the package location, not the working directory,
+so `uv run --project PyServices ...` from the repo root reads the same file. To use a file somewhere
+else, as in a deployment, set `PYSERVICES_ENV_FILE=/path/to/file.env` as a real environment variable.
+It has no effect inside the env file itself. The default location assumes the editable/source install
+that `uv sync` creates. With a non-editable install (a built wheel), you must set
+`PYSERVICES_ENV_FILE`.
 
 | Variable          | Default                 | Notes                                          |
 |-------------------|-------------------------|------------------------------------------------|
@@ -108,7 +116,7 @@ Email clients run no JavaScript, so "add more" answers get fixed rows. Names are
 | `slot_request_emails`          | `slot_request_email_1` … `_3`                                            |
 | `slot_followup`                | `slot_followup` (radio), `slot_followup_phone_1`, `_2`                   |
 | `ppr_mandatory`                | `ppr_mandatory` (radio)                                                  |
-| `aocc_phone`                   | `aocc_N_email`, `aocc_N_phone` (N = 1–2)                                 |
+| `aocc_contacts`                | `aocc_N_email`, `aocc_N_phone` (N = 1–2)                                 |
 | `landing_parking_restrictions` | `landing_parking_restrictions` (textarea, max 500)                       |
 | `atc_satco_contacts`           | `atc_email`, `atc_phone`, `satco_email`, `satco_phone`                   |
 | `security_team_required`       | `security_team_required` (radio), `security_N_name`, `_email`, `_phone` (N = 1–2) |

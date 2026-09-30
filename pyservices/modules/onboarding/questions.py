@@ -203,7 +203,7 @@ AIRPORT_OPERATIONS = Section(
     title="Airport Operations & Security",
     questions=(
         Question(
-            key="aocc_phone",
+            key="aocc_contacts",
             label="What is the official contact number for the Airport Operations Control Centre (AOCC)?",
             answer_types=(A.EMAIL_PHONE_LIST,),
             form_rows=_email_phone_rows("aocc", 2),

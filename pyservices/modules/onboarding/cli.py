@@ -8,6 +8,7 @@ Company details come from ONBOARDING_* settings when set, otherwise from obvious
 import argparse
 from pathlib import Path
 
+from pyservices.core.templates import EMAIL_SIZE_BUDGET_BYTES
 from pyservices.modules.onboarding.context import OnboardingEmailContext
 from pyservices.modules.onboarding.emails import VARIANTS, render_onboarding_email
 from pyservices.modules.onboarding.settings import get_onboarding_settings
@@ -57,8 +58,11 @@ def main(argv: list[str] | None = None) -> None:
     for variant in VARIANTS if args.variant == "all" else (args.variant,):
         _, html = render_onboarding_email(variant, context)
         path = args.out / f"onboarding_{variant}.html"
-        path.write_text(html, encoding="utf-8")
-        print(f"wrote {path}")
+        data = html.encode("utf-8")  # bytes, so Windows doesn't add \r and the file matches what is sent
+        path.write_bytes(data)
+        size = len(data)
+        flag = f"  OVER BUDGET ({EMAIL_SIZE_BUDGET_BYTES / 1000:.0f} KB)" if size > EMAIL_SIZE_BUDGET_BYTES else ""
+        print(f"wrote {path} ({size / 1000:.1f} KB){flag}")
 
 
 if __name__ == "__main__":

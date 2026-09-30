@@ -10,7 +10,8 @@ from pyservices.main import create_app
 
 
 def _client(**settings) -> TestClient:
-    return TestClient(create_app(Settings(**settings)))
+    # _env_file=None: never read the developer's PyServices/.env in tests.
+    return TestClient(create_app(Settings(_env_file=None, **settings)))
 
 
 @pytest.fixture
@@ -44,4 +45,4 @@ def test_onboarding_absent_when_excluded(probe_route):
 
 def test_unknown_module_rejected():
     with pytest.raises(ValueError, match="Unknown module"):
-        create_app(Settings(enabled_modules="does_not_exist"))
+        create_app(Settings(_env_file=None, enabled_modules="does_not_exist"))

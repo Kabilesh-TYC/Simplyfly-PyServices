@@ -4,6 +4,7 @@ import re
 import pytest
 from pydantic import ValidationError
 
+from pyservices.core.templates import EMAIL_SIZE_BUDGET_BYTES, html_size_bytes
 from pyservices.modules.onboarding.context import OnboardingEmailContext
 from pyservices.modules.onboarding.emails import SUBJECT, VARIANTS, render_onboarding_email
 from pyservices.modules.onboarding.questions import BANKING_NOTE, QUESTIONNAIRE
@@ -161,3 +162,38 @@ def test_layout_tables_are_presentational(rendered):
     _, _, body = rendered
     tables = re.findall(r"<table\b[^>]*>", body)
     assert tables and all('role="presentation"' in t or 'role="radiogroup"' in t for t in tables)
+
+
+def test_question_keys_unique_and_named_for_their_content():
+    keys = [q.key for q in QUESTIONNAIRE.questions]
+    assert len(keys) == len(set(keys)), "question keys must be unique"
+    # A key suffix names what the question collects; keys become table/column names later.
+    suffix_types = {"_phone": "tel", "_email": "email"}
+    for q in QUESTIONNAIRE.questions:
+        assert re.fullmatch(r"[a-z][a-z0-9_]*", q.key), q.key
+        for suffix, input_type in suffix_types.items():
+            if q.key.endswith(suffix):
+                kinds = {f.input_type for row in q.form_rows for f in row}
+                assert kinds == {input_type}, f"{q.key} ends in {suffix} but collects {sorted(kinds)}"
+
+
+REALISTIC_TOKEN = "f3a9c1e07b5d4a2e8c6b0d9f1e3a5c7b9d0f2e4a6c8b1d3f5e7a9c0b2d4f6e8a"
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_rendered_size_within_budget(variant):
+    assert len(REALISTIC_TOKEN) == 64
+    context = ctx(
+        recipient_name="Airport Director / Terminal Manager",
+        airport_name="Chhatrapati Shivaji Maharaj International Airport, Mumbai",
+        icao_code="VABB",
+        form_url=f"https://portal.simplyfly.in/airport-onboarding/form?token={REALISTIC_TOKEN}",
+        form_action_url=f"https://api.simplyfly.in/api/v1/onboarding/email-form/{REALISTIC_TOKEN}",
+        sender_name="Simplyfly Airport Partnerships Desk",
+        contact_email="airport-partnerships@simplyfly.in",
+        contact_phone="+91 98765 43210",
+        website_url="https://www.simplyfly.in",
+    )
+    _, body = render_onboarding_email(variant, context)
+    size = html_size_bytes(body)
+    assert size < EMAIL_SIZE_BUDGET_BYTES, f"{variant}: {size} bytes (budget {EMAIL_SIZE_BUDGET_BYTES})"
