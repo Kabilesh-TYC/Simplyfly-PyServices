@@ -219,6 +219,45 @@ Responses and logs never contain the password or the HTML body.
   Their editors rewrite the HTML (they drop `<style>`, change tables and strip forms), so what arrives
   is not what the templates produce.
 
+## Testing the in-email form (development only)
+
+When `test-email` sends the **form** variant, it issues a random test token (valid for 7 days). The email's
+`<form>` then posts to:
+
+```
+{PUBLIC_BASE_URL}/api/v1/onboarding/test-email/submissions/{token}
+```
+
+The response includes the `token` and `form_action_url`; both are `null` for the link variant. When the form
+is submitted, PyServices records exactly what the email client sent:
+- every field as sent, with repeated names kept as a list;
+- the expected field names that were missing, and any unexpected ones;
+- the `Content-Type`, the `User-Agent` and the time received.
+
+It then shows a confirmation page. Uploaded files are recorded only as name, type and size, and are not
+stored. Bodies over 5 MB get 413.
+
+- **Same computer:** set `PUBLIC_BASE_URL=http://localhost:8080` (the port uvicorn listens on), send the form
+  variant, and open the email in webmail on the PC that runs PyServices. The browser can reach `localhost`.
+- **Phone or another device:** `localhost` would point at that device, so expose the server with a temporary
+  tunnel. For example, `cloudflared tunnel --url http://localhost:8080` (Cloudflare Tunnel) or
+  `ngrok http 8080`. Set `PUBLIC_BASE_URL` to the tunnel's `https://…` URL, **restart the server**, and send a
+  new test email: the URL is baked into each email when it is sent. Stop the tunnel when you're done.
+- **Where results go:** `PyServices/out/test-submissions/tokens.json` holds the issued tokens, and
+  `PyServices/out/test-submissions/<token>/<timestamp>.json` holds one file per submission. `out/` is
+  git-ignored. The files survive `--reload` restarts.
+- **Checking results:**
+  - `GET /api/v1/onboarding/test-email/submissions/{token}` (no key needed, e.g. in the browser) shows every
+    submission for that token, newest first. If a client turns the form into a GET, the query-string fields
+    are recorded as a submission.
+  - `GET /api/v1/onboarding/test-email/submissions` (with `X-Dev-Key`, e.g. from Swagger) lists all tokens
+    with their submission counts and latest time.
+
+The token is the only credential for the capture URL, because an email form can't send headers. These routes
+exist only when dev routes are mounted (`ENVIRONMENT=development` and `DEV_API_KEY` set). Otherwise they
+return 404, and there is no database behind them. The real submission endpoint comes later, with the data
+model.
+
 ## Add a module
 
 1. Create `pyservices/modules/<name>/__init__.py` that exports

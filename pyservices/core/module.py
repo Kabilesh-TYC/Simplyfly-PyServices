@@ -3,6 +3,9 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
+# Every module is mounted under f"{API_PREFIX}/{module.name}".
+API_PREFIX = "/api/v1"
+
 
 @dataclass(frozen=True)
 class Module:

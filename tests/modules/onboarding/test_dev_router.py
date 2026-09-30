@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from pyservices.core.config import Settings
 from pyservices.main import create_app
-from pyservices.modules.onboarding.dev_router import onboarding_settings
+from pyservices.modules.onboarding.dev_router import onboarding_settings, submission_store
+from pyservices.modules.onboarding.dev_submissions import SubmissionStore
 from pyservices.modules.onboarding.emails import SUBJECT
 from pyservices.modules.onboarding.samples import SAMPLE
 from pyservices.modules.onboarding.settings import OnboardingSettings
@@ -25,6 +26,8 @@ def make_client(tmp_path: Path, **settings) -> TestClient:
     # _env_file=None and the dependency override: never read the developer's .env in tests.
     app = create_app(Settings(_env_file=None, **values))
     app.dependency_overrides[onboarding_settings] = lambda: OnboardingSettings(_env_file=None)
+    # Never write tokens/submissions into the real PyServices/out/.
+    app.dependency_overrides[submission_store] = lambda: SubmissionStore(root=tmp_path / "test-submissions")
     return TestClient(app)
 
 
@@ -168,7 +171,17 @@ def test_file_backend_success(client, variant):
     )
     assert response.status_code == 200, response.text
     data = response.json()
-    assert set(data) == {"message_id", "backend", "variant", "recipients", "subject", "size_bytes", "eml_path"}
+    assert set(data) == {
+        "message_id",
+        "backend",
+        "variant",
+        "recipients",
+        "subject",
+        "size_bytes",
+        "eml_path",
+        "token",
+        "form_action_url",
+    }
     assert data["backend"] == "file"
     assert data["variant"] == variant
     assert data["recipients"] == ["a@example.com", "b@example.org"]

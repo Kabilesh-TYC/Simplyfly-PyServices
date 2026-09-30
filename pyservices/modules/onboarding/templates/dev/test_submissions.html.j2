@@ -1,0 +1,74 @@
+{#- DEVELOPMENT ONLY: shown after an in-email test form is submitted, or when its capture URL is opened.
+    Context: heading, airport_name (or none), submissions (newest first), empty_message. Autoescaped. -#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>{{ heading }}</title>
+<style>
+  body { margin: 0; padding: 24px 16px; background: #eef2f7; color: #1f2937; font: 15px/1.5 Arial, Helvetica, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; background: #ffffff; border-radius: 10px; padding: 24px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; background: #fff6ec; color: #9a4d00; font-size: 13px; font-weight: bold; }
+  h1 { margin: 12px 0 4px; font-size: 22px; color: #0b2a5b; }
+  h2 { margin: 28px 0 8px; font-size: 17px; color: #0b2a5b; }
+  h3 { margin: 16px 0 6px; font-size: 14px; color: #0b2a5b; }
+  .muted { color: #5b6472; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid #dde3ec; word-break: break-word; }
+  th { width: 38%; font-weight: bold; background: #f5f8fc; }
+  td.empty { color: #5b6472; font-style: italic; }
+  ul { margin: 4px 0 0; padding-left: 20px; }
+  code { font-family: Consolas, monospace; font-size: 13px; }
+  section + section { border-top: 2px solid #dde3ec; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">Development test</span>
+  <h1>{{ heading }}</h1>
+{% if airport_name %}
+  <p>Airport: <strong>{{ airport_name }}</strong></p>
+{% endif %}
+{% if not submissions %}
+  <p>{{ empty_message }}</p>
+{% endif %}
+{% for s in submissions %}
+  <section>
+    <h2>{% if submissions | length > 1 %}Submission {{ submissions | length - loop.index0 }} — {% endif %}received {{ s.received_at }}</h2>
+    <p class="muted">{{ s.method }} &middot; <code>{{ s.content_type or "no Content-Type" }}</code> &middot; {{ s.user_agent or "no User-Agent" }}</p>
+    <table>
+      <tr><th>Field</th><th>Value as sent</th></tr>
+{% for name, value in s.fields.items() %}
+      <tr>
+        <th scope="row"><code>{{ name }}</code></th>
+{% set values = value if value is sequence and value is not string and value is not mapping else [value] %}
+        <td{% if values == [""] %} class="empty"{% endif %}>
+{% for v in values %}
+{% if v is mapping %}file: {{ v.filename or "(no file chosen)" }} ({{ v.content_type or "unknown type" }}, {{ v.size }} bytes){% elif v == "" %}(empty){% else %}{{ v }}{% endif %}{% if not loop.last %}<br>{% endif %}
+{% endfor %}
+        </td>
+      </tr>
+{% else %}
+      <tr><td colspan="2" class="empty">No fields were sent.</td></tr>
+{% endfor %}
+    </table>
+    <h3>Missing expected fields ({{ s.missing | length }})</h3>
+{% if s.missing %}
+    <p class="muted">Not sent at all. Unchecked radio buttons are never sent, so they appear here.</p>
+    <ul>{% for name in s.missing %}<li><code>{{ name }}</code></li>{% endfor %}</ul>
+{% else %}
+    <p class="muted">None.</p>
+{% endif %}
+    <h3>Unexpected fields ({{ s.unexpected | length }})</h3>
+{% if s.unexpected %}
+    <ul>{% for name in s.unexpected %}<li><code>{{ name }}</code></li>{% endfor %}</ul>
+{% else %}
+    <p class="muted">None.</p>
+{% endif %}
+  </section>
+{% endfor %}
+</main>
+</body>
+</html>

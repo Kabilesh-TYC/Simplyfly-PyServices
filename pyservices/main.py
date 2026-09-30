@@ -9,9 +9,7 @@ from pyservices import __version__
 from pyservices.core.config import Settings, get_settings
 from pyservices.core.errors import install_error_handlers
 from pyservices.core.logging import setup_logging
-from pyservices.core.module import Module
-
-API_PREFIX = "/api/v1"
+from pyservices.core.module import API_PREFIX, Module
 
 logger = logging.getLogger(__name__)
 

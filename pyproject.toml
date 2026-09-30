@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings",
     "jinja2",
     "css-inline",
+    "python-multipart>=0.0.32",
 ]
 
 # Installed by default with `uv sync`; skip with `uv sync --no-dev`.
