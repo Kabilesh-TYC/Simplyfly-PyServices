@@ -23,6 +23,8 @@ def _http_url(value: str) -> str:
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_no_placeholder)]
 Url = Annotated[Text, AfterValidator(_http_url)]
+# Pattern is checked before to_upper, so accept either case; stored upper-case.
+IcaoCode = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{4}$")]
 
 
 class OnboardingEmailContext(BaseModel):
@@ -32,10 +34,7 @@ class OnboardingEmailContext(BaseModel):
 
     recipient_name: Text = "Airport Director"
     airport_name: Text
-    # Pattern is checked before to_upper, so accept either case.
-    icao_code: (
-        Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{4}$")] | None
-    ) = None
+    icao_code: IcaoCode | None = None
     # Hosted form link, including the per-airport token.
     form_url: Url
     # Where the in-email <form> posts to; only the "form" variant needs it.

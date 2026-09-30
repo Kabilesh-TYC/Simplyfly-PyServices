@@ -130,11 +130,103 @@ Email clients run no JavaScript, so "add more" answers get fixed rows. Names are
 `questions.QUESTIONNAIRE.form_field_names` is the authoritative list, and a test checks that the form
 renders exactly these names.
 
+## Sending test emails (development only)
+
+`POST /api/v1/onboarding/test-email` renders one variant and sends it as a `[TEST]` email. It is
+**temporary** and exists only for testing the templates in real inboxes. It will be replaced by an
+admin-authenticated send endpoint once the data model exists. Two locks protect it:
+
+1. **The route is registered only when `ENVIRONMENT=development` and `DEV_API_KEY` is set.** Otherwise it
+   doesn't exist: it returns 404 and is absent from the OpenAPI schema. Swagger UI (`/api/v1/docs`) and
+   `/api/v1/openapi.json` are also served only in development. The start-up log says whether dev routes are
+   mounted.
+2. **Every request needs the header `X-Dev-Key: <DEV_API_KEY>`.** A missing or wrong key returns 403
+   `{"error": "invalid dev key"}`. It is 403 rather than 401 so the frontend's token-refresh logic never
+   reacts to it.
+
+### What to set
+
+In `PyServices/.env` (never commit it), or as environment variables for one run:
+
+```sh
+ENVIRONMENT=development
+DEV_API_KEY=...        # python -c "import secrets; print(secrets.token_urlsafe(32))"
+MAIL_BACKEND=file      # default: writes .eml files to PyServices/out/mail/, nothing is sent
+# MAIL_BACKEND=smtp    # send for real through Gmail (smtp.gmail.com:587, STARTTLS)
+SMTP_USERNAME=the-gmail-address@gmail.com
+SMTP_PASSWORD=the 16-char app password
+# MAIL_FROM_ADDRESS=   # optional; defaults to SMTP_USERNAME. The sender name is MAIL_FROM_NAME (SIMPLYFLY.AERO)
+```
+
+Gmail needs an **app password**, not the normal account password. Create one under Google Account →
+Security → 2-Step Verification → App passwords (2-Step Verification must be on). The app starts without
+SMTP credentials; with `MAIL_BACKEND=smtp`, a missing username or password returns 503 when you send.
+
+### Start the app
+
+```sh
+uv run uvicorn pyservices.main:create_app --factory --port 8080
+```
+
+### Call it
+
+**Swagger UI:**
+1. Open `http://127.0.0.1:8080/api/v1/docs`.
+2. Click **Authorize**, paste the `DEV_API_KEY` value into `DevKey`, then click Authorize.
+3. Open **POST /api/v1/onboarding/test-email**, click **Try it out**, edit the body, and click **Execute**.
+
+**PowerShell:**
+
+```powershell
+$body = @{ variant = "link"; to = @("you@example.com"); airport_name = "Chennai International Airport"; icao_code = "VOMM" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/v1/onboarding/test-email `
+  -Headers @{ "X-Dev-Key" = $env:DEV_API_KEY } -ContentType "application/json" -Body $body
+```
+
+**curl:**
+
+```sh
+curl -sS -X POST http://127.0.0.1:8080/api/v1/onboarding/test-email \
+  -H "X-Dev-Key: $DEV_API_KEY" -H "Content-Type: application/json" \
+  -d '{"variant": "form", "to": ["a@example.com", "b@example.org"]}'
+```
+
+**The request body:**
+- `variant` is `"link"` or `"form"`.
+- `to` takes 1–5 unique addresses.
+- `airport_name`, `icao_code` (4 letters) and `recipient_name` are optional; any extra field is rejected.
+
+Company details come from `ONBOARDING_*`, falling back to sample values. The form links always point to
+sample URLs, because the hosted form doesn't exist yet. The CLI's `render` command uses the same values
+(`modules/onboarding/samples.py`).
+
+**Responses:**
+
+| Status | Body |
+|--------|------|
+| 200 | `message_id`, `backend`, `variant`, `recipients`, `subject`, `size_bytes`, `eml_path` (file backend only, otherwise `null`) |
+| 403 | `{"error": "invalid dev key"}` |
+| 422 | validation errors (FastAPI default) |
+| 502 | `{"error": "..."}`: sending failed (e.g. wrong app password) |
+| 503 | `{"error": "mail backend not configured: ..."}` |
+
+Responses and logs never contain the password or the HTML body.
+
+**Notes:**
+- **Daily limit:** Gmail allows about 500 messages a day per account, and that quota is shared with
+  everything the Node backend sends from the same account. Keep test sends small.
+- **Test-send only this way.** Never paste the rendered HTML into an Outlook or Gmail compose window.
+  Their editors rewrite the HTML (they drop `<style>`, change tables and strip forms), so what arrives
+  is not what the templates produce.
+
 ## Add a module
 
 1. Create `pyservices/modules/<name>/__init__.py` that exports
    `module = Module(name="<name>", router=router, template_dir=...)`. See `core/module.py`.
-2. Put routes on the module's `APIRouter`. They are served under `/api/v1/<name>`.
+2. Put routes on the module's `APIRouter`. They are served under `/api/v1/<name>`. Put
+   development-only tools on a separate `dev_router`, protected with
+   `Depends(core.dev.require_dev_api_key)` and passed as `Module(dev_router=...)`. It is mounted only
+   when `ENVIRONMENT=development` and `DEV_API_KEY` is set.
 3. For module settings, add a `BaseSettings` subclass with `env_prefix="<NAME>_"` that reuses
    `core.config.BASE_SETTINGS_CONFIG`, and document its variables in `.env.example`.
 4. For emails, call `core.templates.render_email(template, context, template_dirs=[module.template_dir])`.

@@ -1,0 +1,246 @@
+import logging
+import smtplib
+from email import message_from_bytes
+from email.policy import default as default_policy
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from pyservices.core.config import Settings
+from pyservices.main import create_app
+from pyservices.modules.onboarding.dev_router import onboarding_settings
+from pyservices.modules.onboarding.emails import SUBJECT
+from pyservices.modules.onboarding.samples import SAMPLE
+from pyservices.modules.onboarding.settings import OnboardingSettings
+
+URL = "/api/v1/onboarding/test-email"
+KEY = "test-dev-key-123"
+PASSWORD = "wxyz abcd efgh ijkl"
+BODY = {"variant": "link", "to": ["a@example.com"]}
+
+
+def make_client(tmp_path: Path, **settings) -> TestClient:
+    values = {"environment": "development", "dev_api_key": KEY, "mail_file_dir": tmp_path / "mail", **settings}
+    # _env_file=None and the dependency override: never read the developer's .env in tests.
+    app = create_app(Settings(_env_file=None, **values))
+    app.dependency_overrides[onboarding_settings] = lambda: OnboardingSettings(_env_file=None)
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _keep_caplog(monkeypatch):
+    # create_app's setup_logging() replaces the root handlers, which would detach caplog and make
+    # the "password never logged" assertions pass vacuously.
+    monkeypatch.setattr("pyservices.main.setup_logging", lambda: None)
+
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
+
+
+def post(client: TestClient, body=None, key: str | None = KEY):
+    headers = {"X-Dev-Key": key} if key is not None else {}
+    return client.post(URL, json=BODY if body is None else body, headers=headers)
+
+
+# --- Mounting -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"environment": "production"}, {"environment": "staging"}, {"dev_api_key": None}, {"dev_api_key": "  "}],
+    ids=["production", "staging", "no-key", "blank-key"],
+)
+def test_dev_route_absent_unless_development_with_key(tmp_path, settings):
+    client = make_client(tmp_path, **settings)
+    assert post(client).status_code == 404
+    assert URL not in client.app.openapi()["paths"]  # built directly; works even when /openapi.json is off
+
+
+@pytest.mark.parametrize("environment", ["production", "staging"])
+def test_docs_disabled_outside_development(tmp_path, environment):
+    client = make_client(tmp_path, environment=environment)
+    for path in ("/api/v1/docs", "/api/v1/openapi.json", "/docs", "/openapi.json", "/redoc"):
+        assert client.get(path).status_code == 404, path
+    assert client.get("/api/v1/health").status_code == 200
+
+
+def test_docs_and_schema_in_development(client):
+    assert client.get("/api/v1/docs").status_code == 200
+    schema = client.get("/api/v1/openapi.json").json()
+    assert URL in schema["paths"]
+    assert schema["components"]["securitySchemes"]["DevKey"] == {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Dev-Key",
+        "description": "Development-only key (DEV_API_KEY).",
+    }
+    assert {"DevKey": []} in schema["paths"][URL]["post"]["security"]
+    assert client.get("/redoc").status_code == 404
+
+
+def test_docs_in_development_without_key_hide_dev_route(tmp_path):
+    client = make_client(tmp_path, dev_api_key=None)
+    assert URL not in client.get("/api/v1/openapi.json").json()["paths"]
+
+
+def test_startup_logs_dev_route_state_without_key(tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="pyservices.main"):
+        make_client(tmp_path)
+        make_client(tmp_path, environment="production")
+    messages = [r.getMessage() for r in caplog.records if r.name == "pyservices.main"]
+    assert "dev routes mounted for: onboarding" in messages
+    assert "dev routes not mounted (ENVIRONMENT=production)" in messages
+    assert KEY not in caplog.text
+
+
+# --- Key check ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key", [None, "", "wrong", KEY + "x", KEY.upper()], ids=["missing", "empty", "wrong", "longer", "case"]
+)
+def test_bad_dev_key_is_403(client, key):
+    response = post(client, key=key)
+    assert response.status_code == 403
+    assert response.json() == {"error": "invalid dev key"}
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+
+
+def test_bad_key_checked_before_body_validation(client):
+    response = post(client, body={"variant": "nope"}, key="wrong")
+    assert response.status_code == 403
+
+
+# --- Validation ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"variant": "link", "to": []},
+        {"variant": "link"},
+        {"variant": "link", "to": [f"u{i}@example.com" for i in range(6)]},
+        {"variant": "link", "to": ["not-an-email"]},
+        {"variant": "link", "to": ["a@b"]},
+        {"variant": "link", "to": ["x@example.com,y@example.com"]},
+        {"variant": "link", "to": ["A@Example.com", "a@example.COM"]},
+        {"variant": "pdf", "to": ["a@example.com"]},
+        {"variant": "link", "to": ["a@example.com"], "cc": ["b@example.com"]},
+        {"variant": "link", "to": ["a@example.com"], "icao_code": "VO1"},
+        {"variant": "link", "to": ["a@example.com"], "airport_name": "  "},
+    ],
+    ids=[
+        "empty-to",
+        "no-to",
+        "six",
+        "invalid",
+        "no-tld",
+        "list-in-one",
+        "duplicate-case",
+        "variant",
+        "extra-field",
+        "icao",
+        "blank-airport",
+    ],
+)
+def test_invalid_body_is_422(client, body):
+    response = post(client, body=body)
+    assert response.status_code == 422, response.text
+
+
+# --- Sending ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("variant", ["link", "form"])
+def test_file_backend_success(client, variant):
+    response = post(
+        client,
+        body={
+            "variant": variant,
+            "to": ["a@example.com", "b@example.org"],
+            "airport_name": "Test Airport",
+            "icao_code": "vabb",
+            "recipient_name": "Ms. Director",
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert set(data) == {"message_id", "backend", "variant", "recipients", "subject", "size_bytes", "eml_path"}
+    assert data["backend"] == "file"
+    assert data["variant"] == variant
+    assert data["recipients"] == ["a@example.com", "b@example.org"]
+    assert data["subject"] == "[TEST] " + SUBJECT
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+    assert 10_000 < data["size_bytes"] < 90_000
+
+    path = Path(data["eml_path"])
+    assert path.is_file()
+    msg = message_from_bytes(path.read_bytes(), policy=default_policy)
+    assert msg["Message-ID"] == data["message_id"]
+    assert msg["Subject"] == data["subject"]
+    assert msg["To"] == "a@example.com, b@example.org"
+    html = msg.get_content()
+    assert "Test Airport (VABB)" in html and "Dear Ms. Director," in html
+    assert SAMPLE["form_url"] in html  # links point to the sample hosted-form URL
+
+
+def smtp_client(tmp_path, **settings) -> TestClient:
+    return make_client(
+        tmp_path, mail_backend="smtp", smtp_username="sender@simplyfly.test", smtp_password=PASSWORD, **settings
+    )
+
+
+def test_smtp_backend_success(tmp_path, fake_smtp, caplog):
+    client = smtp_client(tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        response = post(client)
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["backend"] == "smtp"
+    assert data["eml_path"] is None
+    [conn] = fake_smtp.instances
+    assert conn.login_args == ("sender@simplyfly.test", PASSWORD)
+    [msg] = conn.sent
+    assert msg["Message-ID"] == data["message_id"]
+    assert msg["Subject"].startswith("[TEST] ")
+    assert "sent email" in caplog.text  # logs were captured, so the checks below are meaningful
+    assert PASSWORD not in response.text
+    assert PASSWORD not in caplog.text
+    assert "<!DOCTYPE" not in caplog.text  # no HTML body in logs
+
+
+def test_smtp_failure_is_502(tmp_path, fake_smtp, monkeypatch, caplog):
+    monkeypatch.setattr("pyservices.core.mailer.time.sleep", lambda _: None)  # skip the retry pause
+    # 421 is transient: one retry, then 502.
+    fake_smtp.script = [smtplib.SMTPDataError(421, b"4.7.0 try later"), smtplib.SMTPDataError(421, b"4.7.0 try later")]
+    with caplog.at_level(logging.DEBUG):
+        response = post(smtp_client(tmp_path))
+
+    assert response.status_code == 502
+    assert "retrying once" in caplog.text  # logs were captured
+    body = response.json()
+    assert set(body) == {"error"}
+    assert "SMTPDataError" in body["error"]
+    assert "Traceback" not in response.text
+    assert PASSWORD not in response.text and PASSWORD not in caplog.text
+
+
+def test_smtp_auth_failure_is_502_with_app_password_hint(tmp_path, fake_smtp, caplog):
+    fake_smtp.login_error = smtplib.SMTPAuthenticationError(535, b"Username and Password not accepted")
+    with caplog.at_level(logging.DEBUG):
+        response = post(smtp_client(tmp_path))
+    assert response.status_code == 502
+    assert "app password" in response.json()["error"]
+    assert PASSWORD not in response.text and PASSWORD not in caplog.text
+
+
+def test_smtp_without_credentials_is_503(tmp_path, fake_smtp):
+    client = make_client(tmp_path, mail_backend="smtp")
+    response = post(client)
+    assert response.status_code == 503
+    assert response.json()["error"].startswith("mail backend not configured: ")
+    assert fake_smtp.instances == []

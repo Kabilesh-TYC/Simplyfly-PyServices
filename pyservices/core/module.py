@@ -13,3 +13,6 @@ class Module:
     template_dir: Path | None = None
     # Reserved: prefix for this module's database tables once persistence is added.
     table_prefix: str | None = None
+    # Development-only routes, also mounted at /api/v1/<name>, but only when ENVIRONMENT=development
+    # and DEV_API_KEY is set (see core/dev.py). Protect each route with `require_dev_api_key`.
+    dev_router: APIRouter | None = None

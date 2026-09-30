@@ -1,9 +1,11 @@
+from pathlib import Path
 from typing import Literal
 
 from pyservices.core.templates import render_email
-from pyservices.modules.onboarding import TEMPLATE_DIR
 from pyservices.modules.onboarding.context import OnboardingEmailContext
 from pyservices.modules.onboarding.questions import BANKING_NOTE, SECTIONS
+
+TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 Variant = Literal["link", "form"]
 VARIANTS: tuple[Variant, ...] = ("link", "form")
