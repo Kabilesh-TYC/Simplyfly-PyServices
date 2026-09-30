@@ -1,0 +1,54 @@
+import re
+from typing import Annotated, Self
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+
+from pyservices.modules.onboarding.settings import OnboardingSettings
+
+# Word-document placeholders such as "[Insert CIN here]" must never reach an email.
+_PLACEHOLDER = re.compile(r"\[[^\]]*\]")
+
+
+def _no_placeholder(value: str) -> str:
+    if _PLACEHOLDER.search(value):
+        raise ValueError(f"looks like an unfilled placeholder: {value!r}")
+    return value
+
+
+def _http_url(value: str) -> str:
+    if not re.match(r"^https?://\S+$", value):
+        raise ValueError("must be an absolute http(s) URL")
+    return value
+
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_no_placeholder)]
+Url = Annotated[Text, AfterValidator(_http_url)]
+
+
+class OnboardingEmailContext(BaseModel):
+    """Everything the onboarding email templates need. Missing/blank values fail validation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    recipient_name: Text = "Airport Director"
+    airport_name: Text
+    # Pattern is checked before to_upper, so accept either case.
+    icao_code: (
+        Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{4}$")] | None
+    ) = None
+    # Hosted form link, including the per-airport token.
+    form_url: Url
+    # Where the in-email <form> posts to; only the "form" variant needs it.
+    form_action_url: Url | None = None
+    cin: Text
+    gstin: Text
+    sender_name: Text
+    contact_email: Text
+    contact_phone: Text
+    website_url: Url
+
+    @classmethod
+    def from_settings(cls, settings: OnboardingSettings, **recipient: object) -> Self:
+        """Combine company details from settings with per-recipient values."""
+        company = settings.model_dump(exclude_none=True)
+        return cls(**{**company, **recipient})

@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyservices"
+version = "0.1.0"
+description = "SimplyFly Python services: one FastAPI app with a module per feature"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic>=2",
+    "pydantic-settings",
+    "jinja2",
+    "css-inline",
+]
+
+# Installed by default with `uv sync`; skip with `uv sync --no-dev`.
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+    "httpx",  # required by fastapi.testclient
+]
+
+[tool.setuptools.packages.find]
+include = ["pyservices*"]
+
+[tool.setuptools.package-data]
+"*" = ["templates/**/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = [".venv", "out"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

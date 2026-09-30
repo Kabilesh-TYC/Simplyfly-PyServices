@@ -1,0 +1,28 @@
+{#- Letter text up to the questionnaire. Copy is verbatim from "Airport Letter v3.docx". -#}
+{% import "email/macros.html.j2" as ui %}
+{% call ui.row("block-first") %}
+            <p class="p">Dear {{ recipient_name }},</p>
+            <p class="p"><strong>Greetings from Simplyfly!</strong></p>
+            <p class="p">As India experiences an unprecedented era of economic expansion, with billions of dollars in investment flowing into our emergent markets, we recognize the unsung heroes behind this success: our airport operators. Every seamless landing, every efficiently managed slot, and every aircraft you handle directly and indirectly fuels India's booming economy. The general and business aviation sector is a critical engine of this growth, and it relies entirely on your tireless efforts and exceptional leadership. Simply put, you are solely responsible for the monumental growth of business aviation in India today.</p>
+            <p class="p">Keeping in purview the "Viksit Bharat" vision of our Honorable Prime Minister, Shri Narendra Modi, and the Honorable Minister of Civil Aviation, Shri Kinjarapu Ram Mohan Naidu, we are proud to introduce Simplyfly. Officially registered as SIMPLYFLY LLP, we are a fully compliant Indian company incorporated by the Ministry of Corporate Affairs in India (CIN: {{ cin }} | GSTIN: {{ gstin }}). We earnestly seek the proactive encouragement and immediate support of your esteemed office so that we can successfully work in the exact lines and visionary mandates required by our Prime Minister and our Honorable Minister of Civil Aviation.</p>
+{% endcall %}
+{% call ui.row() %}
+{{ ui.key_values([("CIN", cin), ("GSTIN", gstin)]) }}
+{% endcall %}
+{% call ui.row("block-tight") %}
+            <h2 class="h2">About Simplyfly</h2>
+            <p class="p">Simplyfly is an Indian-founded, AI-backed technology platform designed to bring seamless ease of access to domestic and international business aviation operators. Our mission is to bridge the service gaps in the underserved general aviation market by listing all aviation services—from slot applications to ground handling and catering—under one unified, globally accessible portal. Furthermore, we are developing a seamless payment ecosystem, similar to UPI, enabling operators to pay airport charges instantly and across the counter. Our platform aims to eliminate language barriers for international operators and drastically reduce the repetitive administrative inquiries your office receives.</p>
+{% endcall %}
+{% call ui.row() %}
+{{ ui.cards([
+  ("One unified portal", "Slots, ground handling, catering and more — in one place."),
+  ("UPI-like payments", "Operators pay airport charges instantly and across the counter."),
+  ("Fewer inquiries", "No language barriers, fewer repetitive administrative inquiries."),
+]) }}
+{% endcall %}
+{% call ui.row("block-tight") %}
+            <p class="p">To successfully showcase your esteemed airport on this global platform, we absolutely depend on your immediate cooperation. We urgently implore your office to provide the critical operational details listed below. Without this essential data, your airport risks being entirely unrepresented to the world's premium business operators who are actively seeking to fly into your city. Supplying this information is not merely a request; it is a critical necessity to ensure your facility captures its rightful share of this booming international market and integrates seamlessly into the national grid.</p>
+{% endcall %}
+{% call ui.row() %}
+{% call ui.callout() %}We strongly compel you to direct this to the concerned Point of Contact and supply the following information without delay:{% endcall %}
+{% endcall %}

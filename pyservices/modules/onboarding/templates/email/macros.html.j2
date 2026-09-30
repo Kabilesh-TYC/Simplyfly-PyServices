@@ -1,0 +1,210 @@
+{#-
+  Generic email building blocks (not module-specific; intended to move to core/templates/).
+  Import with: {% import "email/macros.html.j2" as ui %}
+  Row macros (`row`) emit a full <tr> for the 640px container in base.html.j2.
+-#}
+
+{# One full-width content row of the container. #}
+{% macro row(cls="block") -%}
+        <tr>
+          <td class="px {{ cls }}">
+{{ caller() }}
+          </td>
+        </tr>
+{%- endmacro %}
+
+{# Bulletproof table button. #}
+{% macro button(href, label) -%}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-cell" align="center" bgcolor="{{ colors.saffron }}">
+      <a class="btn" href="{{ href }}" target="_blank">{{ label }}</a>
+    </td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro submit_button(label) -%}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-cell" align="center" bgcolor="{{ colors.saffron }}">
+      <button class="btn btn-submit" type="submit">{{ label }}</button>
+    </td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro chip(text) -%}
+<span class="chip">{{ text }}</span>
+{%- endmacro %}
+
+{# tone: "success" (green) or "info" (blue). #}
+{% macro notice(tone="info") -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+    <td class="notice notice-{{ tone }}" bgcolor="{{ colors['notice_' ~ tone] }}">{{ caller() }}</td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro callout() -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+    <td class="callout" bgcolor="{{ colors.callout }}">{{ caller() }}</td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{# Two labelled values side by side (stacks on mobile). items: [(label, value), ...] #}
+{% macro key_values(items) -%}
+<table role="presentation" class="kv" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+{% for label, value in items %}
+    <td class="kv-cell stack{% if not loop.last %} kv-divider{% endif %}" width="{{ (100 / items | length) | int }}%" valign="top">
+      <div class="kv-label">{{ label }}</div>
+      <div class="kv-value">{{ value }}</div>
+    </td>
+{% endfor %}
+  </tr>
+</table>
+{%- endmacro %}
+
+{# Equal-width cards in one row (stack on mobile). cards: [(title, text), ...]; style: "card" | "card-outline" #}
+{% macro cards(items, style="card", title_class="card-title") -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+{% for title, text in items %}
+    <td class="stack {{ 'col-card-last' if loop.last else 'col-card' }}" width="{{ (100 / items | length) | int }}%" valign="top">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          <td class="{{ style }}"{% if style == "card" %} bgcolor="{{ colors.panel }}"{% endif %} valign="top">
+            <div class="{{ title_class }}">{{ title }}</div>
+            <div class="card-text">{{ text }}</div>
+          </td>
+        </tr>
+      </table>
+    </td>
+{% endfor %}
+  </tr>
+</table>
+{%- endmacro %}
+
+{# Numbered section card; the caller supplies <tr> rows for the body table. #}
+{% macro section_card(number, title, intro=none) -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+    <td class="section-wrap">
+      <table role="presentation" class="section-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.panel }}">
+        <tr>
+          <td class="section-head">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="30" valign="top">
+                  <table role="presentation" width="30" cellpadding="0" cellspacing="0" border="0">
+                    <tr><td class="section-num" width="30" height="30" align="center" valign="middle" bgcolor="{{ colors.navy }}">{{ number }}</td></tr>
+                  </table>
+                </td>
+                <td class="section-title" valign="middle">{{ title }}</td>
+              </tr>
+            </table>
+{% if intro %}
+            <p class="section-intro">{{ intro }}</p>
+{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <td class="section-body">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{{ caller() }}
+            </table>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{# A read-only question row with answer-type chips. #}
+{% macro question_row(label, chips=(), last=false) -%}
+<tr>
+  <td class="question{% if last %} question-last{% endif %}">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+      <tr>
+        <td class="question-bullet" width="18" valign="top"><div class="question-dot">&nbsp;</div></td>
+        <td class="question-text" valign="top">
+          {{ label }}
+{% if chips %}
+          <div>{% for c in chips %}{{ chip(c) }}{% endfor %}</div>
+{% endif %}
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{%- endmacro %}
+
+{# ---- Form inputs --------------------------------------------------------------------------- #}
+
+{% macro input_label(name, label) -%}
+<label class="input-label" for="f-{{ name }}">{{ label }}</label>
+{%- endmacro %}
+
+{% macro text_input(name, label, type="text", required=false, maxlength=none, pattern=none) -%}
+{{ input_label(name, label) }}
+<input class="input" id="f-{{ name }}" type="{{ type }}" name="{{ name }}"
+  {%- if maxlength %} maxlength="{{ maxlength }}"{% endif %}
+  {%- if pattern %} pattern="{{ pattern }}"{% endif %}
+  {%- if required %} required{% endif %}>
+{%- endmacro %}
+
+{% macro textarea(name, label, required=false, maxlength=none, rows=4) -%}
+{{ input_label(name, label) }}
+<textarea class="input textarea" id="f-{{ name }}" name="{{ name }}" rows="{{ rows }}"
+  {%- if maxlength %} maxlength="{{ maxlength }}"{% endif %}
+  {%- if required %} required{% endif %}></textarea>
+{%- endmacro %}
+
+{% macro radio_yes_no(name, group_label, required=false) -%}
+<table role="radiogroup" aria-label="{{ group_label }}" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+    <td class="radio-cell"><label for="f-{{ name }}-yes"><input class="radio" id="f-{{ name }}-yes" type="radio" name="{{ name }}" value="yes"{% if required %} required{% endif %}>Yes</label></td>
+    <td class="radio-cell"><label for="f-{{ name }}-no"><input class="radio" id="f-{{ name }}-no" type="radio" name="{{ name }}" value="no">No</label></td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro file_input(name, label, accept=none, required=false) -%}
+{{ input_label(name, label) }}
+<input class="file" id="f-{{ name }}" type="file" name="{{ name }}"
+  {%- if accept %} accept="{{ accept }}"{% endif %}
+  {%- if required %} required{% endif %}>
+{%- endmacro %}
+
+{#
+  Render a field descriptor: any object with name, label, input_type
+  ("text" | "email" | "tel" | "textarea" | "yes_no" | "file"), required, maxlength, pattern, accept.
+  group_label names a yes/no radio group for assistive tech.
+#}
+{% macro form_field(f, group_label=none) -%}
+{% if f.input_type == "textarea" %}
+{{ textarea(f.name, f.label, f.required, f.maxlength) }}
+{% elif f.input_type == "yes_no" %}
+{{ radio_yes_no(f.name, group_label or f.label, f.required) }}
+{% elif f.input_type == "file" %}
+{{ file_input(f.name, f.label, f.accept, f.required) }}
+{% else %}
+{{ text_input(f.name, f.label, f.input_type, f.required, f.maxlength, f.pattern) }}
+{% endif %}
+{%- endmacro %}
+
+{# A row of field descriptors laid out as columns (stacks on mobile). #}
+{% macro form_row(fields, group_label=none) -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+{% for f in fields %}
+    <td class="stack {{ 'col-last' if loop.last else 'col' }}" width="{{ (100 / fields | length) | int }}%" valign="top">{{ form_field(f, group_label) }}</td>
+{% endfor %}
+  </tr>
+</table>
+{%- endmacro %}

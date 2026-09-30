@@ -1,0 +1,170 @@
+{#-
+  Shared email layout (brand-level, not module-specific; intended to move to core/templates/).
+
+  Required context: subject, cin, gstin, contact_email, contact_phone, website_url.
+  Blocks: preheader, hero_title, hero_subtitle, content, extra_styles.
+
+  CSS is authored as classes and inlined at render time by core.templates.render_email.
+  Every coloured table/cell also carries a bgcolor attribute for clients that drop CSS backgrounds.
+-#}
+<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<title>{{ subject }}</title>
+<style data-css-inline="keep">
+:root { color-scheme: light only; supported-color-schemes: light only; }
+</style>
+<style>
+body { margin: 0; padding: 0; background: {{ colors.page }}; font-family: Arial, Helvetica, sans-serif; -webkit-text-size-adjust: 100%; }
+table { border-collapse: collapse; }
+a { color: {{ colors.blue }}; }
+.preheader { display: none; max-height: 0; overflow: hidden; opacity: 0; color: transparent; font-size: 1px; line-height: 1px; }
+.page { background: {{ colors.page }}; }
+.page-cell { padding: 24px 12px; }
+.container { width: 640px; max-width: 640px; background: {{ colors.white }}; border-radius: 10px; overflow: hidden; }
+.strip { font-size: 0; line-height: 0; height: 5px; }
+
+.header { padding: 32px 40px; background: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.wordmark { font-size: 24px; line-height: 30px; font-weight: bold; color: {{ colors.white }}; letter-spacing: 0.5px; }
+.wordmark-sm { font-size: 16px; line-height: 22px; }
+.wordmark-accent { color: {{ colors.saffron }}; }
+.tagline { margin-top: 4px; font-size: 13px; line-height: 18px; color: #b9c6dd; letter-spacing: 1.5px; text-transform: uppercase; }
+.hero-title { margin: 24px 0 0 0; font-size: 26px; line-height: 34px; font-weight: bold; color: {{ colors.white }}; }
+.hero-subtitle { margin: 8px 0 0 0; font-size: 15px; line-height: 22px; color: #d6deeb; }
+.hero-strong { color: {{ colors.white }}; font-weight: bold; }
+
+.px { padding-left: 40px; padding-right: 40px; }
+.block { padding-top: 0; padding-bottom: 24px; }
+.block-tight { padding-top: 0; padding-bottom: 8px; }
+.block-first { padding-top: 36px; padding-bottom: 8px; }
+.p { margin: 0 0 16px 0; font-size: 15px; line-height: 24px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.h2 { margin: 0 0 12px 0; font-size: 18px; line-height: 24px; font-weight: bold; color: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.small { margin: 0 0 18px 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; font-family: Arial, Helvetica, sans-serif; }
+
+.kv { border: 1px solid {{ colors.border }}; }
+.kv-cell { padding: 14px 18px; font-family: Arial, Helvetica, sans-serif; }
+.kv-divider { border-right: 1px solid {{ colors.border }}; }
+.kv-label { font-size: 13px; line-height: 18px; color: {{ colors.muted }}; text-transform: uppercase; letter-spacing: 1px; }
+.kv-value { margin-top: 4px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.navy }}; }
+
+.col-card { padding: 0 10px 10px 0; }
+.col-card-last { padding: 0 0 10px 0; }
+.card { padding: 14px; background: {{ colors.panel }}; border-radius: 8px; font-family: Arial, Helvetica, sans-serif; }
+.card-outline { padding: 16px; border: 1px solid {{ colors.border }}; border-radius: 8px; font-family: Arial, Helvetica, sans-serif; }
+.card-title { font-size: 14px; line-height: 20px; font-weight: bold; color: {{ colors.navy }}; }
+.card-text { margin-top: 4px; font-size: 13px; line-height: 19px; color: {{ colors.muted }}; }
+.stat-value { font-size: 22px; line-height: 28px; font-weight: bold; color: {{ colors.blue }}; }
+
+.callout { padding: 16px 20px; background: {{ colors.callout }}; border-left: 4px solid {{ colors.saffron }}; border-radius: 4px; font-size: 15px; line-height: 23px; font-weight: bold; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+
+.notice { padding: 14px 18px; border-radius: 6px; font-size: 13px; line-height: 20px; font-family: Arial, Helvetica, sans-serif; }
+.notice-success { background: {{ colors.notice_success }}; border: 1px solid #cfe8cf; color: #1d4d1d; }
+.notice-info { background: {{ colors.notice_info }}; border: 1px solid #c9d8f5; color: {{ colors.navy }}; }
+.notice-link { color: {{ colors.blue }}; font-weight: bold; }
+
+.btn-cell { border-radius: 6px; background: {{ colors.saffron }}; }
+.btn { display: inline-block; padding: 14px 32px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.white }}; text-decoration: none; border-radius: 6px; font-family: Arial, Helvetica, sans-serif; }
+.btn-submit { border: 0; background: {{ colors.saffron }}; cursor: pointer; }
+
+.section-wrap { padding: 0 0 18px 0; }
+.section-card { border: 1px solid {{ colors.border }}; border-radius: 8px; background: {{ colors.panel }}; }
+.section-head { padding: 16px 20px 6px 20px; }
+.section-num { width: 30px; height: 30px; border-radius: 15px; background: {{ colors.navy }}; color: {{ colors.white }}; font-size: 14px; font-weight: bold; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.section-title { padding-left: 12px; font-size: 16px; line-height: 22px; font-weight: bold; color: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.section-intro { margin: 10px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; font-family: Arial, Helvetica, sans-serif; }
+.section-body { padding: 4px 20px 8px 20px; }
+
+.question { padding: 10px 0; border-bottom: 1px solid {{ colors.border }}; }
+.question-last { border-bottom: 0; }
+.question-bullet { width: 18px; padding-top: 7px; }
+.question-dot { width: 6px; height: 6px; border-radius: 3px; background: {{ colors.saffron }}; font-size: 0; line-height: 0; }
+.question-text { font-size: 14px; line-height: 21px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.chip { display: inline-block; margin: 6px 6px 0 0; padding: 3px 10px; border: 1px solid {{ colors.border }}; border-radius: 12px; background: {{ colors.white }}; font-size: 13px; line-height: 17px; font-weight: bold; color: {{ colors.blue }}; }
+
+.field { padding: 12px 0 14px 0; border-bottom: 1px solid {{ colors.border }}; }
+.field-last { border-bottom: 0; }
+.field-question { margin: 0 0 10px 0; font-size: 14px; line-height: 21px; font-weight: bold; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.field-required { color: #b42318; }
+.col { padding: 0 8px 8px 0; }
+.col-last { padding: 0 0 8px 0; }
+.input-label { display: block; margin: 0 0 4px 0; font-size: 13px; line-height: 18px; color: {{ colors.muted }}; font-family: Arial, Helvetica, sans-serif; }
+.input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid #b8c2d1; border-radius: 5px; background: {{ colors.white }}; font-size: 14px; line-height: 18px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.textarea { resize: vertical; }
+.file { font-size: 13px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.radio-cell { padding: 0 20px 0 0; font-size: 14px; line-height: 20px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.radio { margin: 0 6px 0 0; vertical-align: middle; }
+
+.signoff { margin: 0 0 4px 0; font-size: 15px; line-height: 22px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.signature-name { margin: 0; font-size: 16px; line-height: 22px; font-weight: bold; color: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.signature-meta { margin: 2px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; font-family: Arial, Helvetica, sans-serif; }
+
+.footer { padding: 22px 40px; background: {{ colors.navy }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.footer-links { margin-top: 8px; font-size: 13px; line-height: 20px; color: {{ colors.white }}; }
+.footer-link { color: {{ colors.white }}; text-decoration: underline; }
+.footer-legal { margin-top: 10px; font-size: 13px; line-height: 18px; color: #9fb0cc; }
+{% block extra_styles %}{% endblock %}
+
+@media only screen and (max-width: 620px) {
+  .container { width: 100% !important; max-width: 100% !important; }
+  .page-cell { padding: 0 !important; }
+  .px { padding-left: 20px !important; padding-right: 20px !important; }
+  .header { padding-left: 20px !important; padding-right: 20px !important; }
+  .footer { padding-left: 20px !important; padding-right: 20px !important; }
+  .hero-title { font-size: 22px !important; line-height: 30px !important; }
+  .section-head, .section-body { padding-left: 14px !important; padding-right: 14px !important; }
+  .stack { display: block !important; width: 100% !important; box-sizing: border-box !important; }
+  .col, .col-card { padding-right: 0 !important; }
+  .kv-divider { border-right: 0 !important; border-bottom: 1px solid {{ colors.border }} !important; }
+}
+</style>
+</head>
+<body bgcolor="{{ colors.page }}" class="body">
+<div class="preheader">{% block preheader %}{% endblock %}</div>
+<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.page }}">
+  <tr>
+    <td class="page-cell" align="center">
+      <table role="presentation" class="container" width="640" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.white }}">
+        <tr>
+          <td>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td class="strip" width="33%" height="5" bgcolor="{{ colors.saffron }}">&nbsp;</td>
+                <td class="strip" width="34%" height="5" bgcolor="{{ colors.white }}">&nbsp;</td>
+                <td class="strip" width="33%" height="5" bgcolor="{{ colors.green }}">&nbsp;</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td class="header" bgcolor="{{ colors.navy }}">
+            <div class="wordmark">Simply<span class="wordmark-accent">fly</span></div>
+            <div class="tagline">Global Business Aviation Portal</div>
+            <h1 class="hero-title">{% block hero_title %}{% endblock %}</h1>
+            <p class="hero-subtitle">{% block hero_subtitle %}{% endblock %}</p>
+          </td>
+        </tr>
+{% block content %}{% endblock %}
+        <tr>
+          <td class="footer" bgcolor="{{ colors.navy }}">
+            <div class="wordmark wordmark-sm">Simply<span class="wordmark-accent">fly</span></div>
+            <div class="footer-links">
+              <a class="footer-link" href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+              &nbsp;|&nbsp;
+              <a class="footer-link" href="tel:{{ contact_phone | replace(' ', '') }}">{{ contact_phone }}</a>
+              &nbsp;|&nbsp;
+              <a class="footer-link" href="{{ website_url }}" target="_blank">{{ website_url | replace('https://', '') | replace('http://', '') }}</a>
+            </div>
+            <div class="footer-legal">SIMPLYFLY LLP &middot; CIN: {{ cin }} &middot; GSTIN: {{ gstin }}</div>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{#-
+  EXPERIMENTAL variant: the full questionnaire as a real <form> inside the email.
+  Works in Apple Mail / iOS Mail; Gmail warns on submit; Outlook strips or disables forms.
+  A link to the hosted form is shown above and below the form as a fallback.
+-#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block preheader %}Showcase {{ airport_name }} to the world's premium business aviation operators — a one-time data submission for the Simplyfly Global Portal.{% endblock %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block content %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% include "email/partials/questions_form.html.j2" %}
+{% with cta_label = "Open the Online Form" %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

@@ -1,0 +1,35 @@
+{#- The questionnaire as an in-email <form> (form variant). Expects `sections`, `banking_note`,
+    `form_url`, `form_action_url`. Fixed rows replace "add more" because email clients run no JS. -#}
+{% import "email/macros.html.j2" as ui %}
+{% macro fallback(text) -%}
+{% call ui.notice("info") %}{{ text }} <a class="notice-link" href="{{ form_url }}" target="_blank">Open the secure online form &rarr;</a>{% endcall %}
+{%- endmacro %}
+{% call ui.row("block-tight") %}
+            <h2 class="h2">Information Required</h2>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr><td class="block">{{ fallback("Can't fill in the form below, or need to add more entries?") }}</td></tr>
+            </table>
+            <form action="{{ form_action_url }}" method="post" enctype="multipart/form-data" target="_blank">
+{% for section in sections %}
+{% call ui.section_card(section.number, section.title, section.intro) %}
+{% for q in section.questions %}
+<tr>
+  <td class="field{% if loop.last %} field-last{% endif %}">
+    <p class="field-question">{{ q.label }}{% if q.required %} <span class="field-required">*</span>{% endif %}</p>
+{% for fields in q.form_rows %}
+    {{ ui.form_row(fields, group_label=q.label) }}
+{% endfor %}
+  </td>
+</tr>
+{% endfor %}
+{% endcall %}
+{% endfor %}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr><td class="block">{% call ui.notice("success") %}&#128274;&nbsp; {{ banking_note }}{% endcall %}</td></tr>
+                <tr><td class="block">{{ ui.submit_button("Submit Airport Details") }}</td></tr>
+              </table>
+            </form>
+{% endcall %}
+{% call ui.row() %}
+{{ fallback("Submitting didn't work in your email app?") }}
+{% endcall %}

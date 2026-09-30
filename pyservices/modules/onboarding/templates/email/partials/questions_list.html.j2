@@ -1,0 +1,16 @@
+{#- Read-only questionnaire with answer-type chips (link variant). Expects `sections`, `banking_note`. -#}
+{% import "email/macros.html.j2" as ui %}
+{% call ui.row("block-tight") %}
+            <h2 class="h2">Information Required</h2>
+            <p class="small">Click <strong>Submit Airport Details</strong> to answer everything on one secure page. The tags show the type of response expected for each question.</p>
+{% for section in sections %}
+{% call ui.section_card(section.number, section.title, section.intro) %}
+{% for q in section.questions %}
+{{ ui.question_row(q.label, q.answer_types | map(attribute="chip") | list, last=loop.last) }}
+{% endfor %}
+{% endcall %}
+{% endfor %}
+{% endcall %}
+{% call ui.row() %}
+{% call ui.notice("success") %}&#128274;&nbsp; {{ banking_note }}{% endcall %}
+{% endcall %}
