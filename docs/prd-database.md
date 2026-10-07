@@ -2,11 +2,25 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21) |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.1** (DB4 review, decision B21; one DDL change, made in `0001_initial` with the B20 change):
+
+- `ck_oba_position` also caps every purpose at 10, so MySQL enforces the `other_agency_fees` limit (§8.13).
+- Engine: strict `sql_mode` in `init_command` (a too-long value is refused, never cut) and `hide_parameters=True`
+  (no value in a database error message) (§10.1).
+- History fails closed: an unknown module or entity type raises `ValueError` instead of being treated as
+  non-sensitive (§10.6 rule 4); labels are shortened to 255 characters, `field` must be ASCII ≤ 100 (rule 10);
+  `changed` compares type as well as value (rule 3); JSON refuses NaN / infinity (rule 5).
+- Locking loads the row with `populate_existing=True`, so a copy read earlier in the session is never trusted (§10.7).
+- Masking: `mask_email` without `@` and `mask_account_number` under 8 characters give `••••` (§10.5);
+  normalisation refuses non-ASCII input before uppercasing (§10.4).
+- Any database that already ran `0001_initial` (developer machines) is rebuilt: `alembic downgrade base` then
+  `alembic upgrade head` (no data is kept in it yet; §13).
 
 **Changes in v2.3** (several answers per question, decision B20; DDL changes in one table):
 
@@ -1224,7 +1238,7 @@ CREATE TABLE onboarding_answer_bank_accounts (
   KEY ix_onboarding_answer_bank_accounts_key (enc_key_id),
   CONSTRAINT fk_oba_answer_set FOREIGN KEY (answer_set_id) REFERENCES onboarding_answer_sets (id),
   CONSTRAINT ck_oba_purpose CHECK (purpose IN ('bank_aai_ans','bank_landing_parking_housing','other_agency_fees')),
-  CONSTRAINT ck_oba_position CHECK (position >= 1 AND (purpose = 'other_agency_fees' OR position <= 3)),
+  CONSTRAINT ck_oba_position CHECK (position BETWEEN 1 AND 10 AND (purpose = 'other_agency_fees' OR position <= 3)),
   CONSTRAINT ck_oba_fee_description CHECK (fee_description_enc IS NULL OR purpose = 'other_agency_fees'),
   CONSTRAINT ck_oba_hmac_pair CHECK ((account_hmac IS NULL) = (hmac_key_id IS NULL)),
   CONSTRAINT ck_oba_validation_status CHECK (validation_status IN ('not_validated','queued','pending','valid','invalid','name_mismatch','error','skipped_budget')),
@@ -1235,7 +1249,7 @@ CREATE TABLE onboarding_answer_bank_accounts (
 
 - Bank accounts, each field encrypted separately with the current key (`enc_key_id`). Plaintext limits: account number ≤ 20 characters after normalisation (§10.4), IFSC exactly 11 (`^[A-Z]{4}0[A-Z0-9]{6}$`), billing email ≤ 254, names and fee description ≤ 800 bytes. `account_hmac` = HMAC over the normalised `IFSC|account_number` when both are present.
 - **Several accounts (B20):** `bank_aai_ans` and `bank_landing_parking_housing` take up to 3 live accounts (positions 1–3,
-  `ck_oba_position`), `other_agency_fees` up to 10 (the 10 is checked by the application). Positions follow the order
+  `ck_oba_position`), `other_agency_fees` up to 10 (both limits in `ck_oba_position`, B21). Positions follow the order
   the airport gave; no account is marked preferred — staff choose. Each account is validated on its own (one provider
   call each, within the budget). **One billing email per account**; a second address is not stored (API §23.5).
 - **Removing an account (B20):** only while the set is `needs_review` (API §11.4 `removeBankAccountIds`). The row is
@@ -1431,7 +1445,15 @@ requests can never wait on each other for a second connection from the pool.
 
 - `create_engine(url, pool_pre_ping=True, pool_recycle=1800, pool_size=10, max_overflow=10, pool_timeout=10,
   isolation_level="READ COMMITTED", echo=False,
-  connect_args={"charset": "utf8mb4", "init_command": "SET time_zone = '+00:00'"})`.
+  hide_parameters=True,
+  connect_args={"charset": "utf8mb4", "init_command": "SET time_zone = '+00:00', sql_mode = 'STRICT_ALL_TABLES,"
+  "NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,ONLY_FULL_GROUP_BY'"})`.
+- B21: strict mode on every connection, whatever the server default — a value too long for its column is refused,
+  never cut (a cut encrypted value could never be decrypted). `hide_parameters=True` keeps query values out of
+  database error messages. Code never logs the message of an `IntegrityError` (MySQL repeats the duplicate value,
+  e.g. an email); it logs the exception class and the constraint name only. Every database error is logged as
+  class, MySQL code and constraint / column name; uvicorn's loggers go through the same JSON formatter. The worker
+  and the `pyservices` command catch database errors themselves, so no raw traceback reaches stderr.
 - Pool (B19): at most 20 connections per process; a caller that waits 10 s for one gets
   `sqlalchemy.exc.TimeoutError` (the API answers 503 `busy`, API §3.3). Sizing for production against MySQL's
   `max_connections` (all uvicorn workers plus the worker process, next to Node's share) is O17 (§16).
@@ -1505,6 +1527,7 @@ class Hmac:
 
 def normalize_account_number(value: str) -> str    # remove spaces and '-', keep letters/digits and leading zeros, uppercase; 1–20 chars else InvalidBankValue
 def normalize_ifsc(value: str) -> str               # strip + uppercase; must match ^[A-Z]{4}0[A-Z0-9]{6}$ else InvalidBankValue
+    # both: non-ASCII input → InvalidBankValue before uppercasing (B21: "ſ".upper() == "S")
 def sha256(data: bytes) -> bytes
 def token_hash(token: str) -> bytes                 # sha256(token.encode("ascii"))
 ```
@@ -1523,10 +1546,10 @@ def token_hash(token: str) -> bytes                 # sha256(token.encode("ascii
 ### 10.5 `core/masking.py`
 
 ```python
-def mask_account_number(v: str) -> str    # "••••" + last 4; fewer than 5 chars → "••••"
+def mask_account_number(v: str) -> str    # of the normalised value: "••••" + last 4; fewer than 8 chars → "••••"
 def mask_ifsc(v: str) -> str              # first 4 + "0" + "••••••"        e.g. "SBIN0••••••"
 def mask_name(v: str) -> str              # each word: first letter + "••••", joined by space  "R•••• K••••"
-def mask_email(v: str) -> str             # first char of local part + "•••@" + domain      "a•••@example.org"
+def mask_email(v: str) -> str             # first char of local part + "•••@" + domain      "a•••@example.org"; no "@" → "••••"
 def mask_token(v: str) -> str             # "••••"
 def mask_phone(v: str) -> str             # "••••" + last 2 digits
 ```
@@ -1573,9 +1596,14 @@ Behaviour (all required):
 2. `occurred_at = clock.utcnow()`; `actor_*` from the `Actor`; `module`, `source`, `reason`, `timeline`, `related`,
    `restore_of` as given.
 3. `added` writes one `added` row per key whose value is not `None` (field = key, `new_value` = value). `removed`
-   writes one `removed` row per key with `old_value`. `changed` writes nothing when `old == new`.
-4. A value is **sensitive** when `(entity_type, field)` is listed in the module's sensitive registry
-   (`modules/onboarding/sensitive.py`, below) — then `is_sensitive = TRUE`, `old_value`/`new_value` NULL, and a
+   writes one `removed` row per key with `old_value`. `changed` writes nothing when `old == new` **and** both have the same type (B21: `1` → `True` and `1` → `1.0` are
+   changes).
+4. **Fails closed (B21).** The recorder looks up the registry of its `module` (`modules/<module>/sensitive.py`;
+   `core` uses `CORE_SENSITIVE_FIELDS` in `core/history.py`, all empty sets for `core_settings`,
+   `core_admin_permissions`, `core_permission_defaults`, `core_superadmins`). An unknown module, or an `entity_type`
+   that is not a key of that registry, raises `ValueError` before anything is written — a typo never stores a value
+   in plain text. Every entity type a module records is a key (an empty set when nothing is sensitive); later phases
+   add the keys they record. A value is **sensitive** when `(entity_type, field)` is listed — then `is_sensitive = TRUE`, `old_value`/`new_value` NULL, and a
    `core_field_change_secrets` row holds `Crypto.encrypt_bytes(json.dumps(v, ensure_ascii=False,
    separators=(",", ":")).encode())` for each side present (B12: `ensure_ascii=False`, so a Devanagari character takes
    3 bytes, not a 6-byte `\uXXXX` escape); current key id. If the encoded JSON is over 1024 bytes and `v` is a string,
@@ -1584,7 +1612,7 @@ Behaviour (all required):
    restored (API §15.5). Any other value over 1024 bytes raises `ValueError` (a programming error: no recorded path
    holds a list or object that large, rule 7).
 5. Values are converted to JSON: `datetime` → `iso_z`, `date` → `YYYY-MM-DD`, `Decimal` → string, `bytes` → never
-   allowed (raise `TypeError`; encrypted columns are recorded by their **decrypted** value through the sensitive path).
+   allowed (raise `TypeError`; `json.dumps(..., allow_nan=False)`, so NaN / infinity raise `ValueError`; encrypted columns are recorded by their **decrypted** value through the sensitive path).
 6. If `actor.ip` and setting `privacy.record_ip` is `true` → insert `core_change_set_ips` with
    `delete_after = occurred_at + privacy.ip_retention_days`.
 7. `field` names are the snake_case column names. **Answer-set content** (answers, contacts, bank accounts, extra
@@ -1603,6 +1631,9 @@ Behaviour (all required):
    airport staff personal data in the immutable `core_change_sets`; the sender is found through `related`).
 9. Prefix entries of the registry end in `.*` and match on the text before the `*` **including the dot** (`bank.*`
    matches `bank.bank_aai_ans.1.ifsc`, not `bank_status.bank_aai_ans.1`).
+10. Sizes (B21): `entity_label` longer than 255 characters is shortened to 255; a `field` that is not ASCII or longer
+    than 100 characters raises `ValueError` before anything is written (callers turn non-ASCII keys such as
+    `extra_answers.<key>` into ASCII keys).
 
 `modules/onboarding/sensitive.py`:
 
@@ -1616,6 +1647,7 @@ SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
     "onboarding_answer_bank_accounts": frozenset({"account_holder", "bank_branch", "account_number", "ifsc",
                                                   "billing_email", "fee_description"}),
     "onboarding_bank_validations": frozenset({"name_at_bank", "provider_reference"}),
+    "export": frozenset(),                                                               # exported(), B21
 }
 ```
 
@@ -1652,7 +1684,9 @@ change set (`source='restore'`, `restore_of`, reason required — `ck_ccs_restor
 
 ```python
 def check_and_bump(row: Any, expected: int) -> None
-    # row must have been loaded with SELECT … FOR UPDATE (session.get(..., with_for_update=True));
+    # row must have been loaded with SELECT … FOR UPDATE:
+    # session.get(Model, id, with_for_update=True, populate_existing=True) — B21: without populate_existing a copy
+    # read earlier in the session is returned unchanged and an out-of-date lock_version would pass;
     # raises StaleRecord if row.lock_version != expected, else row.lock_version += 1
 def bump(row: Any) -> None        # people's edits that carry no expected version (e.g. reason-only actions)
 ```

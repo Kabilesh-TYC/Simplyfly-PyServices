@@ -5,6 +5,7 @@ read, never printed. Without ``TEST_DATABASE_URL`` every test here is skipped. N
 test runs inside a transaction that is rolled back.
 """
 
+import os
 from argparse import Namespace
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -12,11 +13,13 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from cryptography.fernet import Fernet
 from sqlalchemy import Engine, inspect, make_url, text
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
 from pyservices.core.config import _DB_NAME_RE, PROJECT_ROOT, get_settings
+from pyservices.core.crypto import Crypto, Hmac
 from pyservices.core.db import VERSION_TABLE, make_engine
 from pyservices.core.ids import new_id
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange
@@ -193,3 +196,28 @@ def new_field_change() -> Callable[..., CoreFieldChange]:
         return CoreFieldChange(**(defaults | values))
 
     return build
+
+
+# --- crypto / hmac: generated test keys, two each (rotation), never written to files ----------------
+
+
+@pytest.fixture
+def crypto_keys() -> list[tuple[str, bytes]]:
+    """Two generated Fernet keys, current first."""
+    return [("k2", Fernet.generate_key()), ("k1", Fernet.generate_key())]
+
+
+@pytest.fixture
+def crypto(crypto_keys: list[tuple[str, bytes]]) -> Crypto:
+    return Crypto(crypto_keys)
+
+
+@pytest.fixture
+def hmac_keys() -> list[tuple[str, bytes]]:
+    """Two generated 32-byte HMAC keys, current first."""
+    return [("h2", os.urandom(32)), ("h1", os.urandom(32))]
+
+
+@pytest.fixture
+def hmac(hmac_keys: list[tuple[str, bytes]]) -> Hmac:
+    return Hmac(hmac_keys)

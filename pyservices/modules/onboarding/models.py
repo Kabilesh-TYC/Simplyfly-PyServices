@@ -537,7 +537,9 @@ class OnboardingAnswerContact(Base):
 class OnboardingAnswerBankAccount(Base):
     __tablename__ = "onboarding_answer_bank_accounts"
     __table_args__ = (
-        UniqueConstraint("answer_set_id", "purpose", "position", name="uq_onboarding_answer_bank_accounts_position"),
+        UniqueConstraint(
+            "answer_set_id", "purpose", "position", "live_marker", name="uq_onboarding_answer_bank_accounts_position"
+        ),
         Index("ix_onboarding_answer_bank_accounts_hmac", "account_hmac"),
         Index("ix_onboarding_answer_bank_accounts_latest", "latest_validation_id"),
         Index("ix_onboarding_answer_bank_accounts_key", "enc_key_id"),
@@ -549,7 +551,7 @@ class OnboardingAnswerBankAccount(Base):
             use_alter=True,
         ),
         Check("purpose IN ('bank_aai_ans','bank_landing_parking_housing','other_agency_fees')", "ck_oba_purpose"),
-        Check("position >= 1 AND (purpose = 'other_agency_fees' OR position = 1)", "ck_oba_position"),
+        Check("position BETWEEN 1 AND 10 AND (purpose = 'other_agency_fees' OR position <= 3)", "ck_oba_position"),
         Check("fee_description_enc IS NULL OR purpose = 'other_agency_fees'", "ck_oba_fee_description"),
         Check("(account_hmac IS NULL) = (hmac_key_id IS NULL)", "ck_oba_hmac_pair"),
         Check(
@@ -561,6 +563,7 @@ class OnboardingAnswerBankAccount(Base):
             "mismatch_ack_at IS NULL OR (mismatch_ack_reason IS NOT NULL AND mismatch_ack_by_user_id IS NOT NULL)",
             "ck_oba_ack_reason",
         ),
+        Check("(removed_at IS NULL) = (removed_by_user_id IS NULL)", "ck_oba_removed_by"),
     )
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
@@ -582,6 +585,11 @@ class OnboardingAnswerBankAccount(Base):
     mismatch_ack_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     mismatch_ack_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     mismatch_ack_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    removed_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    live_marker: Mapped[int | None] = mapped_column(
+        mysql.TINYINT, Computed("IF(removed_at IS NULL, 1, NULL)", persisted=True), nullable=True
+    )
     created_at: Mapped[datetime] = created_at_column()
     updated_at: Mapped[datetime] = updated_at_column()
 

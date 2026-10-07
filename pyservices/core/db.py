@@ -3,6 +3,9 @@
 Every connection runs in UTC (``SET time_zone = '+00:00'``, both as the PyMySQL init command and in a connect
 listener) with ``READ COMMITTED``. It stays in UTC because nothing changes it: no code runs ``SET time_zone``, and
 returned connections are reset by rollback only (the default ``reset_on_return``). URLs are never logged.
+
+B21: the init command also sets a strict ``sql_mode`` (a value too long for its column is refused, never cut), and
+``hide_parameters=True`` keeps query values out of database error messages.
 """
 
 from collections.abc import Iterator
@@ -18,6 +21,11 @@ from pyservices.core.config import get_settings
 from pyservices.core.exceptions import ConfigMissing
 
 _SET_UTC = "SET time_zone = '+00:00'"
+SQL_MODE = (
+    "STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,"
+    "ONLY_FULL_GROUP_BY"
+)
+_INIT_COMMAND = f"{_SET_UTC}, sql_mode = '{SQL_MODE}'"
 VERSION_TABLE = "alembic_version_pyservices"  # Alembic's version table (§4)
 
 
@@ -32,7 +40,8 @@ def make_engine(url: str) -> Engine:
         pool_timeout=10,
         isolation_level="READ COMMITTED",
         echo=False,
-        connect_args={"charset": "utf8mb4", "init_command": _SET_UTC},
+        hide_parameters=True,
+        connect_args={"charset": "utf8mb4", "init_command": _INIT_COMMAND},
     )
 
     @event.listens_for(engine, "connect")

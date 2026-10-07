@@ -16,7 +16,7 @@ from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
-from pyservices.core.db import VERSION_TABLE
+from pyservices.core.db import SQL_MODE, VERSION_TABLE
 from pyservices.core.ids import new_id
 from pyservices.core.models import Base
 from pyservices.core.models.core import (
@@ -263,6 +263,7 @@ ONBOARDING_CONSTRAINTS = {
         "ck_oba_hmac_pair",
         "ck_oba_validation_status",
         "ck_oba_ack_reason",
+        "ck_oba_removed_by",
         "fk_oba_latest_validation",
     },
     "onboarding_bank_validations": {
@@ -493,6 +494,18 @@ def test_migrations_set_a_short_lock_wait_timeout(test_engine: Engine, alembic_c
 def test_fresh_connection_runs_in_utc(own_engine: Engine):
     with own_engine.connect() as connection:
         assert connection.execute(text("SELECT @@session.time_zone")).scalar_one() == "+00:00"
+
+
+def test_fresh_connection_is_strict_and_hides_parameters(own_engine: Engine):
+    with own_engine.connect() as connection:
+        sql_mode = connection.execute(text("SELECT @@session.sql_mode")).scalar_one()
+        assert set(sql_mode.split(",")) == set(SQL_MODE.split(","))
+        # a too-long value is refused, never cut; the error carries no query value
+        with pytest.raises(DBAPIError) as excinfo:
+            connection.execute(text("CREATE TEMPORARY TABLE t_strict (v VARCHAR(3))"))
+            connection.execute(text("INSERT INTO t_strict (v) VALUES (:v)"), {"v": "PARAMSENTINEL"})
+        assert "PARAMSENTINEL" not in str(excinfo.value)
+        assert "hidden" in str(excinfo.value)
 
 
 # --- Refusals (core part) -------------------------------------------------------------------------
@@ -774,18 +787,60 @@ def test_phone_digits_keeps_only_digits(db_session: Session):
     assert contact.phone_digits == "919876543210"
 
 
-def test_bank_aai_ans_position_2_refused(db_session: Session):
+def _bank_account(
+    answer_set: OnboardingAnswerSet, purpose: str, position: int, **values
+) -> OnboardingAnswerBankAccount:
+    defaults = {"id": new_id(), "answer_set_id": answer_set.id, "purpose": purpose, "position": position}
+    return OnboardingAnswerBankAccount(**defaults, enc_key_id="k1", **values)
+
+
+def test_bank_aai_ans_position_4_refused(db_session: Session):
     airport = _airport("VOMM")
     answer_set = _answer_set(airport)
     _add(db_session, airport, answer_set)
+    _assert_refused(db_session, _bank_account(answer_set, "bank_aai_ans", 4), "ck_oba_position")
+    _assert_refused(db_session, _bank_account(answer_set, "bank_aai_ans", 0), "ck_oba_position")
+    _add(
+        db_session,
+        *(_bank_account(answer_set, "bank_aai_ans", position) for position in (1, 2, 3)),
+        _bank_account(answer_set, "other_agency_fees", 4),
+    )
 
-    def account(purpose: str, position: int) -> OnboardingAnswerBankAccount:
-        return OnboardingAnswerBankAccount(
-            id=new_id(), answer_set_id=answer_set.id, purpose=purpose, position=position, enc_key_id="k1"
-        )
 
-    _assert_refused(db_session, account("bank_aai_ans", 2), "ck_oba_position")
-    _add(db_session, account("bank_aai_ans", 1), account("other_agency_fees", 2))
+def test_other_agency_fees_position_11_refused(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    _add(db_session, airport, answer_set)
+    _assert_refused(db_session, _bank_account(answer_set, "other_agency_fees", 11), "ck_oba_position")
+    _add(db_session, _bank_account(answer_set, "other_agency_fees", 10))
+
+
+def test_second_live_bank_account_at_same_position_refused_but_allowed_after_removal(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    first = _bank_account(answer_set, "bank_aai_ans", 2)
+    _add(db_session, airport, answer_set, first)
+    _assert_refused(
+        db_session, _bank_account(answer_set, "bank_aai_ans", 2), "uq_onboarding_answer_bank_accounts_position"
+    )
+
+    first.removed_at = clock.utcnow()
+    first.removed_by_user_id = "admin-1"
+    db_session.flush()
+    _add(db_session, _bank_account(answer_set, "bank_aai_ans", 2))
+    _add(db_session, _bank_account(answer_set, "bank_landing_parking_housing", 2))  # another purpose: fine
+
+
+def test_bank_account_removed_at_and_removed_by_must_go_together(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    _add(db_session, airport, answer_set)
+    removed_at_only = _bank_account(answer_set, "bank_aai_ans", 1, removed_at=clock.utcnow())
+    _assert_refused(db_session, removed_at_only, "ck_oba_removed_by")
+    removed_by_only = _bank_account(answer_set, "bank_aai_ans", 1, removed_by_user_id="admin-1")
+    _assert_refused(db_session, removed_by_only, "ck_oba_removed_by")
+    removed = _bank_account(answer_set, "bank_aai_ans", 1, removed_at=clock.utcnow(), removed_by_user_id="admin-1")
+    _add(db_session, removed)
 
 
 def test_attachment_over_5_mib_refused(db_session: Session):

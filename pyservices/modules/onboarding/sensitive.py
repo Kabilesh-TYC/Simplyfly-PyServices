@@ -1,0 +1,20 @@
+"""Sensitive history fields of the onboarding module (PRD database §10.6).
+
+A field listed here is recorded with ``is_sensitive = TRUE`` and its values encrypted in
+``core_field_change_secrets``. Entries ending in ``.*`` match every field starting with the text before the ``*``
+(dot included).
+"""
+
+SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
+    "onboarding_airports": frozenset(
+        {"apd_email", "terminal_manager_email", "excel_description", "excel_new_value"}  # pseudo-fields: Excel
+    ),  # "Changes" sheet only
+    "onboarding_recipients": frozenset({"name", "email", "phone"}),
+    "onboarding_answer_contacts": frozenset({"organization_name", "contact_person", "email", "phone"}),
+    "onboarding_answer_sets": frozenset({"contacts.*", "bank.*", "submitted_by_email"}),  # prefix match on "*"
+    "onboarding_answer_bank_accounts": frozenset(
+        {"account_holder", "bank_branch", "account_number", "ifsc", "billing_email", "fee_description"}
+    ),
+    "onboarding_bank_validations": frozenset({"name_at_bank", "provider_reference"}),
+    "export": frozenset(),  # exported(), B21
+}

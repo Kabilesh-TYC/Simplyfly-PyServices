@@ -199,6 +199,10 @@ Build exactly:
   test_schema.py cases of §14.2: bank_aai_ans positions 2 and 3 accepted, 4 refused; a second live account at the same
   purpose/position refused but allowed once the first is removed; removed_at without removed_by_user_id refused, and
   removed_by_user_id without removed_at refused.
+- PRD v2.3.1 (B21, DB4 review): ck_oba_position `position BETWEEN 1 AND 10 AND (purpose = 'other_agency_fees' OR
+  position <= 3)` (other_agency_fees position 11 refused); §10.1 engine strict sql_mode + hide_parameters; §10.4
+  ASCII check; §10.5 mask rules; §10.6 rules 3, 4 (fails closed), 5 (allow_nan=False), 10 (sizes); §10.7
+  populate_existing. Each with a test.
 - §10.4 core/crypto.py (MultiFernet with key ids, byte limits 31/319/800/1024, size formula, HMAC normalisation,
   token_hash, reencrypt).
 - §10.5 core/masking.py.

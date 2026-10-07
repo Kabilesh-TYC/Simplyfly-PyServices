@@ -19,6 +19,8 @@ from typing import Literal
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pyservices.core.exceptions import ConfigMissing
+
 # The PyServices/ folder. This assumes the editable/source install that `uv sync` creates;
 # a non-editable install (e.g. a built wheel in site-packages) must set PYSERVICES_ENV_FILE.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -142,15 +144,41 @@ def _decoded_hmac_key(key: str) -> bytes | None:
     return decoded if len(decoded) >= _HMAC_MIN_BYTES else None
 
 
-def _key_list_is_valid(raw: str, decode: Callable[[str], bytes | None]) -> bool:
-    """``id:key[,id:key...]`` with valid ids, no duplicate ids and every key accepted by ``decode``."""
+def _parse_key_list(raw: str, decode: Callable[[str], bytes | None]) -> list[tuple[str, bytes]] | None:
+    """``id:key[,id:key...]`` → ``[(id, decoded key)]``, current first; None when an id is invalid or repeated, or a key
+    is not accepted by ``decode``. Returns None instead of raising, so no exception ever carries a key."""
+    keys: list[tuple[str, bytes]] = []
     seen: set[str] = set()
     for entry in raw.split(","):
         key_id, sep, key = entry.strip().partition(":")
-        if not sep or not _KEY_ID_RE.fullmatch(key_id) or key_id in seen or decode(key) is None:
-            return False
+        decoded = decode(key) if sep else None
+        if decoded is None or not _KEY_ID_RE.fullmatch(key_id) or key_id in seen:
+            return None
         seen.add(key_id)
-    return True
+        keys.append((key_id, decoded))
+    return keys
+
+
+_KEY_LISTS: dict[str, tuple[str, Callable[[str], bytes | None]]] = {
+    "ENCRYPTION_KEYS": ("encryption_keys", _decoded_fernet_key),
+    "HMAC_KEYS": ("hmac_keys", _decoded_hmac_key),
+}
+
+
+def read_key_list(settings: Settings, key_name: Literal["ENCRYPTION_KEYS", "HMAC_KEYS"]) -> list[tuple[str, bytes]]:
+    """The decoded keys of ``ENCRYPTION_KEYS`` / ``HMAC_KEYS``, current first (§3).
+
+    ``ConfigMissing(key_name)`` when the key is not set; ``ValueError(f"{key_name} is malformed")`` (key name only,
+    raised outside any ``except`` block) when its format is wrong.
+    """
+    field, decode = _KEY_LISTS[key_name]
+    secret: SecretStr | None = getattr(settings, field)
+    if secret is None:
+        raise ConfigMissing(key_name)
+    keys = _parse_key_list(secret.get_secret_value(), decode)
+    if keys is None:
+        raise ValueError(f"{key_name} is malformed")
+    return keys
 
 
 def check_settings(settings: Settings) -> None:
@@ -159,13 +187,9 @@ def check_settings(settings: Settings) -> None:
     The message names the key only, and the error is raised outside any ``except`` block, so neither
     ``__cause__`` nor ``__context__`` carries the value. Missing keys are not checked here (ConfigMissing).
     """
-    checks = [
-        ("ENCRYPTION_KEYS", settings.encryption_keys, _decoded_fernet_key),
-        ("HMAC_KEYS", settings.hmac_keys, _decoded_hmac_key),
-    ]
-    for key_name, secret, decode in checks:
-        if secret is not None and not _key_list_is_valid(secret.get_secret_value(), decode):
-            raise ValueError(f"{key_name} is malformed")
+    for key_name, (field, _) in _KEY_LISTS.items():
+        if getattr(settings, field) is not None:
+            read_key_list(settings, key_name)
     if settings.node_db_name is not None and not _DB_NAME_RE.fullmatch(settings.node_db_name):
         raise ValueError("NODE_DB_NAME is malformed")
 
