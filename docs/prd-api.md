@@ -2,11 +2,23 @@
 
 | | |
 |---|---|
-| Version | 2.2 · 2026-10-07 · replaces 2.1 (2026-10-06) |
+| Version | 2.2.1 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
-| Depends on | [`prd-database.md`](prd-database.md) v2.2 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
+| Depends on | [`prd-database.md`](prd-database.md) v2.2.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.2.1 (2026-10-07)
+
+Decision B19 (DB2 review of connection pooling); no DDL change.
+
+- Every route takes its session as `DbSession` (`Depends(get_session, scope="function")`, DB §10.1): the commit runs
+  before the response is sent, so a failed commit is answered 409 / 500, never 200; `fastapi>=0.121.1` (§2, §3.3, §3.6).
+- Streaming responses read their data before the route returns; the session is closed while they stream (§3.6).
+- `get_session_factory` removed: import apply's failure path rolls back and writes `failed` on the same session, then
+  returns 200 normally (§19.5, §25).
+- No free database connection within 10 s → 503 `busy` (§3.3). Go-live: test trigger creation before migrating;
+  pool sizing stays O17 (§28, §29).
 
 ### Changes in v2.2 (2026-10-07)
 
@@ -171,6 +183,8 @@ password only in `.env` (`SMTP_PASSWORD`), never logged or written anywhere else
 `core/mailer.py` `Mailer` interface (SMTP and file mailers), so a move to Office 365 (O12) is a configuration/adapter
 change only.
 
+FastAPI floor (B19; set in DB phase 3, DB §2): `fastapi>=0.121.1`, needed by `DbSession` (§3.6).
+
 Dependencies to add: `uv add "pyjwt>=2.9" "openpyxl>=3.1" "msoffcrypto-tool>=5.4" "anthropic>=0.40" "openai>=1.55"
 "nh3>=0.2"` (`nh3` sanitises reply HTML, `msoffcrypto-tool` password-protects the full bank export).
 
@@ -254,6 +268,7 @@ present. `details` present only where listed (validation, some conflicts). `requ
 | 429 | — | nginx rate limit (not produced by the app) |
 | 500 | `internal_error` | Unhandled exception (logged with the request id; body never contains the exception text) |
 | 503 | — | Health check failing (health body, §5.1) |
+| 503 | `busy` | No database connection free within `pool_timeout` (`sqlalchemy.exc.TimeoutError`, DB §10.1); message "The server is busy. Try again shortly." (B19) |
 
 Domain exceptions (DB §10.14) map exactly: `StaleRecord` → 409 `stale`; `WrongState` → 409 `wrong_state`; `NotFound` →
 404 `not_found`; `PlaintextTooLong`, `InvalidBankValue`, `UnknownPermission`, `PermissionInvalid` → 422
@@ -263,7 +278,9 @@ Domain exceptions (DB §10.14) map exactly: `StaleRecord` → 409 `stale`; `Wron
 `details` is always an **array**.
 
 **Database races (B11)** — a uniqueness or locking error that the endpoint's own checks did not catch (two requests at
-the same moment) never becomes a 500. `IntegrityError` with MySQL error 1062: the key name is read from the server
+the same moment) never becomes a 500. This also covers the request commit: it runs in the `DbSession` dependency before
+the response is sent (§3.6, B19), so a commit that fails gets these mappings (any other commit error → 500), never
+a 200. `IntegrityError` with MySQL error 1062: the key name is read from the server
 message (`… for key '<table>.<key>'`; the duplicated value in that message is never logged or returned) and mapped:
 `uq_onboarding_airports_icao` → `icao_exists`, `uq_onboarding_airports_iata` → `iata_exists`,
 `uq_onboarding_recipients_live_email` → `recipient_exists`, `uq_onboarding_cycles_one_open` → `cycle_open`,
@@ -296,6 +313,11 @@ descending). Response `Page<T>`: `{ "items": T[], "total": int, "page": int, "li
   Import decisions and job runs write no change set (operational data); import cancel writes one (§19.6).
 - State changes are `POST /…/{id}/<action>`; each checks its permission, runs in **one transaction**, and records
   **one change set**.
+- **Sessions (B19):** every route takes its session as `DbSession` (DB §10.1; `Depends(get_session,
+  scope="function")`), never `Depends(get_session)` with the default scope, whose commit would run after the response
+  is sent. One request = one session = one connection; there is no second session inside a request.
+- **Streaming responses** (downloads, exports): the session is closed when the route function returns, so a route
+  loads and decrypts everything it streams before returning; the response body never reads the database.
 - No SMTP, IMAP, AI or bank-provider call inside a request: such actions write a queued row and return **202** with
   its id.
 - **Lock order (B11, DB §8.10):** every transaction that changes an airport's mailing row, cycles, emails or answer
@@ -1557,8 +1579,9 @@ Status `applying` in its own short transaction, then **one transaction**:
    ` / ` in `ICAO / IATA`. Set `changes_sheet_imported = TRUE`.
 5. Import `applied`, counts, `applied_by/at`, `change_set_id`.
 Airports missing from the file are left alone (never deleted, paused or changed).
-On exception: rollback; a separate transaction (a session from the `get_session_factory` dependency, DB §10.1, so
-tests can bind it to the test connection — B16) sets `failed` with `error` = exception class name. **200** `Import`.
+On exception: `session.rollback()`, load the import again, set `failed` with `error` = exception class name on the
+**same** session and **return** normally (B19): `DbSession` then commits the `failed` status. Raising instead would
+roll the status back too. **200** `Import`.
 
 **Expected result for the master file (H3):** 209 data rows on the airports sheet; skipped — every row of the
 duplicate ICAOs `VOKN`, `VEPU`, `VOHS`, `VIKG` ("duplicate ICAO in file") and the invalid ICAOs `VAHJR`, `VEKQI`
@@ -2140,8 +2163,8 @@ banking sentence is `BANKING_NOTE` (verbatim) of `questions.get(render_context.q
 
 ## 25. Tests (required)
 
-All in `tests/api/` and `tests/jobs/`, on the local MySQL test database (DB §14.1 fixtures: `get_session` and
-`get_session_factory` overridden, jobs run with `run_job(..., connection=…)`, nothing committed — B16) with
+All in `tests/api/` and `tests/jobs/`, on the local MySQL test database (DB §14.1 fixtures: `get_session`
+overridden, jobs run with `run_job(..., connection=…)`, nothing committed — B16) with
 `TestClient`, a test JWT secret, stand-in Node `Admins` rows and fakes for SMTP (`FakeMailer`, §24.3; `FileMailer` into
 `tmp_path` for rendering checks), IMAP (`FakeImap` serving
 `.eml` fixtures), AI (`FakeAiProvider`), bank (`FakeVerifier`, `CsvIfscLookup` on a fixture CSV) and S3 (local store).
@@ -2240,6 +2263,12 @@ name mismatch / pending + webhook, budget skip, notice drafted once per set); re
   `no_to_recipient` blocker; retention keeps a reply body while its set is `needs_review`; AI masking replaces
   `1234 5678 9012 3456`, `AB12CD3456` and a 7-digit number.
 
+**v2.2.1 rules (B19, each its own test):**
+- A route whose commit fails with a duplicate key returns 409 `conflict`, and one whose commit raises another error
+  returns 500 `internal_error` — never 200.
+- Import apply that fails returns 200 with status `failed`, and the `failed` status is committed.
+- A request that gets no database connection within `pool_timeout` returns 503 `busy`.
+
 **End-to-end (one test per milestone demo, §27).**
 
 ---
@@ -2283,7 +2312,10 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 2. Node team fixed `POST /admin/create` (O11) and confirmed no admin lives in `UserAccounts` (O14).
 3. Production MySQL **8.4 LTS** (B15), trigger rights; migrations applied by the migrator user; app user has DML only.
    If MySQL is not on the PyServices VM: TLS to MySQL (`ssl` connect args with the server CA) and a pinned pool size
-   (`pool_size` / `max_overflow`, agreed with Node's share of `max_connections`) — O17.
+   (`pool_size` / `max_overflow`, agreed with Node's share of `max_connections`; 10 + 10 per process until then,
+   DB §10.1) — O17.
+   Before the first migration: as the migrator, create and drop a test trigger on the target. A migration that stops
+   part-way leaves tables without a version row (recovery: DB §16, `README.md` "Database (MySQL)", B19).
 4. HTTPS, nginx route `/api/v1/` to PyServices, `client_max_body_size 6m`, `limit_req` on `/api/v1/onboarding/public/`
    and `/api/v1/onboarding/webhooks/`, nginx access-log format masks `/public/forms/<token>`; uvicorn runs with
    `--proxy-headers --forwarded-allow-ips=127.0.0.1` so `request.client.host` is the real client IP (used for
@@ -2324,4 +2356,4 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 | O14 | `UserAccounts` check with the Node team | Read only `Admins` (§3.2); never `UserAccounts` |
 | O15 | Production admin screens | Only the sample view (§26) |
 | O16 | Admin upload of attachments | Not built (needs a new `onboarding_attachments.source` value — later migration) |
-| O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as DB §10.1 (no `ssl` connect args, SQLAlchemy default pool). Decide at deployment |
+| O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as DB §10.1 (no `ssl` connect args; pool 10 + 10 per process, B19). TLS and the production pool size decided at deployment |

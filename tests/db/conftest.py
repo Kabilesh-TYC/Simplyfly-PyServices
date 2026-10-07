@@ -5,9 +5,8 @@ read, never printed. Without ``TEST_DATABASE_URL`` every test here is skipped. N
 test runs inside a transaction that is rolled back.
 """
 
-import re
 from argparse import Namespace
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -16,11 +15,13 @@ from alembic.config import Config
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
-from pyservices.core.config import PROJECT_ROOT, get_settings
+from pyservices.core import clock
+from pyservices.core.config import _DB_NAME_RE, PROJECT_ROOT, get_settings
 from pyservices.core.db import make_engine
+from pyservices.core.ids import new_id
+from pyservices.core.models.core import CoreChangeSet, CoreFieldChange
 
 DB_TESTS_DIR = Path(__file__).resolve().parent
-_DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -41,17 +42,23 @@ def _alembic_config(url: str) -> Config:
 
 
 @pytest.fixture(scope="session")
-def test_engine() -> Iterator[Engine]:
-    """Rebuilds the test schema (``alembic downgrade base`` then ``upgrade head``) and the stand-in Node table."""
+def alembic_config() -> Config:
+    """Alembic configuration pointed at ``TEST_DATABASE_URL`` (for tests that run migrations themselves)."""
     settings = get_settings()
     if settings.test_database_url is None:
         pytest.skip("TEST_DATABASE_URL not set")
+    return _alembic_config(settings.test_database_url.get_secret_value())
+
+
+@pytest.fixture(scope="session")
+def test_engine(alembic_config: Config) -> Iterator[Engine]:
+    """Rebuilds the test schema (``alembic downgrade base`` then ``upgrade head``) and the stand-in Node table."""
+    settings = get_settings()
     url = settings.test_database_url.get_secret_value()
     node_db_name = settings.test_node_db_name
     if not _DB_NAME_RE.fullmatch(node_db_name):  # it is placed in SQL below
         raise ValueError("TEST_NODE_DB_NAME is malformed")
 
-    alembic_config = _alembic_config(url)
     command.downgrade(alembic_config, "base")
     command.upgrade(alembic_config, "head")
 
@@ -81,3 +88,50 @@ def db_session(test_engine: Engine) -> Iterator[Session]:
         finally:
             session.close()
             transaction.rollback()
+
+
+@pytest.fixture
+def own_engine(test_engine: Engine) -> Iterator[Engine]:
+    """A separate engine with its own, empty pool (fresh connections; nothing shared with other tests)."""
+    engine = make_engine(get_settings().test_database_url.get_secret_value())
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def new_change_set() -> Callable[..., CoreChangeSet]:
+    """Builds a valid system change set; keyword arguments override the defaults."""
+
+    def build(**values) -> CoreChangeSet:
+        defaults = {
+            "id": new_id(),
+            "module": "onboarding",
+            "occurred_at": clock.utcnow(),
+            "actor_type": "system",
+            "actor_name": "system",
+            "source": "system",
+        }
+        return CoreChangeSet(**(defaults | values))
+
+    return build
+
+
+@pytest.fixture
+def new_field_change() -> Callable[..., CoreFieldChange]:
+    """Builds a sensitive ``changed`` field change (no values) in ``change_set_id``; keyword arguments override."""
+
+    def build(change_set_id: str, **values) -> CoreFieldChange:
+        defaults = {
+            "id": new_id(),
+            "change_set_id": change_set_id,
+            "entity_type": "recipient",
+            "entity_id": new_id(),
+            "field": "email",
+            "action": "changed",
+            "is_sensitive": True,
+        }
+        return CoreFieldChange(**(defaults | values))
+
+    return build

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.3 · 2026-10-07 · for `prd-database.md` v2.2.2 and `prd-api.md` v2.2 |
+| Version | 1.4 · 2026-10-07 · for `prd-database.md` v2.2.3 and `prd-api.md` v2.2.1 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -153,9 +153,15 @@ Rules for this session: CLAUDE.md applies (never read .env, never print secrets,
 local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally; do not ask about anything it
 specifies; stop and report section numbers for genuine gaps.
 
-Read first: prd-database.md §0, §0.1, §6, §8 (all of it, including every table note), §9, §9.1, §13, §14.
+Read first: prd-database.md §0, §0.1, "Changes in v2.2.3", §2, §6, §8 (all of it, including every table note), §9,
+§9.1, §10.1, §13, §14, §16.
 
 Build exactly:
+- First bring the code in line with PRD v2.2.3 (B19): `uv add "fastapi>=0.121.1"` (§2); core/db.py `make_engine`
+  pool arguments, `DbSession`, `get_session_factory` removed (§10.1); the leftover clean-up in `test_engine`
+  (§14.1); the recovery steps of §16 in README.md "Database (MySQL)". A test for each: a commit failure inside
+  `DbSession` gives a non-200 response (a small FastAPI app in the test), the pool arguments, and the clean-up
+  recovering a half-applied schema.
 - The 16 onboarding models in pyservices/modules/onboarding/models.py matching the §8 DDL column for column
   (generated columns as Computed, composite foreign keys as written).
 - Insert §8 (in its order) and §9 (circular foreign keys) **verbatim** into migrations/versions/0001_initial.py at the

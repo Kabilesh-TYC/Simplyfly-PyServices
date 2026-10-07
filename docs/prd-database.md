@@ -2,11 +2,26 @@
 
 | | |
 |---|---|
-| Version | 2.2.2 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings; no further DDL change |
+| Version | 2.2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); no further DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.2.3** (DB2 review of connection pooling and migrations, decision B19; no DDL change):
+
+- `job_connection` detaches its connection from the pool, so a `GET_LOCK` left by a job that died is freed when the
+  connection closes; each run opens a new connection (§10.1, §10.12). Built in phase 2.
+- `DbSession` (`Depends(get_session, scope="function")`, `fastapi>=0.121.1`): the request commit runs before the
+  response is sent, so a failed commit is never answered with 200 (§2, §10.1).
+- `get_session_factory` removed: a request never holds two connections (import apply writes `failed` on its own
+  session, API §19.5) (§10.1, §14.1).
+- Explicit pool: `pool_size=10, max_overflow=10, pool_timeout=10`; production sizing stays O17 (§10.1, §16).
+- No code runs `SET time_zone`; pooled connections are reset by rollback only (§10.1).
+- Every migration sets `lock_wait_timeout = 30` (§4, §6). Built in phase 2.
+- A migration can stop half-way (MySQL commits each DDL statement): the test fixture cleans the test database
+  itself; recovery steps for other databases (§14.1, §16).
+- §6: the `ck` naming convention wraps explicit names, so CHECK names go through `conv()` (`Check()` helper).
 
 **Changes in v2.2.2** (DB1 findings, decision B18; no DDL change):
 
@@ -131,6 +146,9 @@ In `[tool.ruff]` set `extend-exclude = [".venv", "out", "docs"]` (B18): ruff als
 Markdown, and the PRDs are specifications whose code and DDL are copied character for character — they are never
 reformatted.
 
+v2.2.3 (B19, built in phase 3): `uv add "fastapi>=0.121.1"` — the first release whose `Depends(scope="function")`
+works for a dependency without parameters such as `get_session` (`DbSession`, §10.1).
+
 ---
 
 ## 3. Configuration (`.env` keys)
@@ -189,7 +207,7 @@ Generate keys (document in `.env.example` comments):
 
 ```
 alembic.ini                                  # script_location = migrations; no URL inside (env.py sets it)
-migrations/env.py                            # uses MIGRATION_DATABASE_URL (or -x url=… for tests); version_table = alembic_version_pyservices
+migrations/env.py                            # uses MIGRATION_DATABASE_URL (or -x url=… for tests); version_table = alembic_version_pyservices; lock_wait_timeout 30 s (§6)
 migrations/script.py.mako
 migrations/versions/.gitkeep                 # empty placeholder so the folder exists in git (phase 1); removed in phase 2
 migrations/versions/0001_initial.py          # §7–§9 verbatim, statement by statement
@@ -307,7 +325,10 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 ```
 
-The convention is a fallback only; every constraint in this PRD has an explicit name that overrides it. Import
+The convention is a fallback only; every constraint in this PRD has an explicit name. Explicit names pass the `ix`,
+`uq`, `fk` and `pk` templates unchanged, but the `ck` template contains `%(constraint_name)s` and would wrap an
+explicit name (`ck_<table>_ck_…`), so CHECK names go through `conv()`: helper `Check(sql, name)` in
+`core/models/__init__.py` (B19). Import
 `pyservices.core.models.core` and `pyservices.modules.onboarding.models` in `migrations/env.py` so
 `target_metadata = Base.metadata` sees all 27 tables.
 
@@ -317,6 +338,12 @@ The convention is a fallback only; every constraint in this PRD has an explicit 
 **Migration `0001_initial`** executes §7, §8, §9 and §9.1 statement by statement with `op.execute(...)` in the
 order given. `downgrade()` drops the triggers, then the circular foreign keys (§9), then the tables in reverse order.
 The DDL below is authoritative; models are checked against it by `tests/db/test_schema.py` (§14).
+
+**Every migration run (B19):** `migrations/env.py` executes `SET SESSION lock_wait_timeout = 30` before the
+migrations (online and offline). A DDL statement that waits for another transaction's metadata lock blocks every new
+query on that table while it waits (MySQL's default wait is a year); with the setting it fails after 30 s instead
+(error 1205), and the migration is run again when the table is free. MySQL commits each DDL statement at once, so a
+migration that fails part-way leaves what it already created: see §16 for recovery.
 
 Standard columns: tables marked **[std]** carry `created_at`, `created_by`, `updated_at`, `updated_by`,
 `lock_version`; airports and recipients also `deleted_at`, `deleted_by`. Insert-only tables carry `created_at` only.
@@ -1354,19 +1381,33 @@ def make_engine(url: str) -> Engine
 def get_engine() -> Engine                       # cached, built from Settings.database_url
 SessionLocal: sessionmaker[Session]              # bound lazily to get_engine(), expire_on_commit=False
 def get_session() -> Iterator[Session]           # FastAPI dependency: yields, commits on success, rolls back on exception, always closes
-def get_session_factory() -> Callable[[], Session]
-    # FastAPI dependency for code that needs its own, separate transaction inside a request (e.g. import apply's
-    # "failed" status, API §19.5); returns SessionLocal. Tests override it (and get_session) to bind to the test
-    # connection with join_transaction_mode="create_savepoint", so nothing is committed to the test database (B16).
+DbSession = Annotated[Session, Depends(get_session, scope="function")]
+    # how every route takes its session (B19). scope="function" runs the exit code (the commit) when the route
+    # function returns, before the response is sent, so a failed commit reaches the error handlers (409 / 500,
+    # API §3.3) and is never answered with 200. Tests override get_session to bind to the test connection with
+    # join_transaction_mode="create_savepoint", so nothing is committed to the test database (B16).
 @contextmanager
 def job_connection(engine: Engine | None = None) -> Iterator[Connection]
-    # one dedicated connection for a whole job run (§10.12); engine None = get_engine()
+    # one dedicated connection for a whole job run (§10.12); engine None = get_engine(). Detached from the pool
+    # (Connection.detach()) right after connecting, so it is really closed at the end of the run and MySQL frees any
+    # GET_LOCK it still holds, even if RELEASE_LOCK never ran (B19). Each run therefore opens a new connection.
 ```
+
+There is **no** `get_session_factory` (removed in v2.2.3, B19): one request uses one session and one connection, so
+requests can never wait on each other for a second connection from the pool.
 
 `make_engine` rules (all required):
 
-- `create_engine(url, pool_pre_ping=True, pool_recycle=1800, isolation_level="READ COMMITTED", echo=False,
+- `create_engine(url, pool_pre_ping=True, pool_recycle=1800, pool_size=10, max_overflow=10, pool_timeout=10,
+  isolation_level="READ COMMITTED", echo=False,
   connect_args={"charset": "utf8mb4", "init_command": "SET time_zone = '+00:00'"})`.
+- Pool (B19): at most 20 connections per process; a caller that waits 10 s for one gets
+  `sqlalchemy.exc.TimeoutError` (the API answers 503 `busy`, API §3.3). Sizing for production against MySQL's
+  `max_connections` (all uvicorn workers plus the worker process, next to Node's share) is O17 (§16).
+- UTC holds for the life of a pooled connection only because nothing changes it (B19): no code runs
+  `SET time_zone`, and returned connections are reset by rollback only (SQLAlchemy's default
+  `reset_on_return="rollback"`; never a connection reset such as `COM_RESET_CONNECTION`, which would bring back the
+  server's time zone).
 - Also an `event.listens_for(engine, "connect")` handler that executes `SET time_zone = '+00:00'` (defence in depth;
   both must exist).
 - URLs are never logged. `repr(engine.url)` hides the password already; do not log anything else.
@@ -1781,7 +1822,7 @@ returns true (F7); manual runs are always run.
 
 1. Connection: `connection` if given (tests pass the test connection inside its outer transaction; the session below
    then uses `join_transaction_mode="create_savepoint"`, so the job's commits are savepoints that the test rolls back —
-   B16); else open `job_connection(engine)` (`None` = `get_engine()`; a new connection, not from a request).
+   B16); else open `job_connection(engine)` (`None` = `get_engine()`; a new connection detached from the pool, §10.1).
 2. `L = lock_name(connection, module, job)` — the name includes the database and the module, so a development and a
    test database on one server never block each other. `SELECT GET_LOCK(L, 0)`.
 3. Lock not obtained (`0`/`NULL`): manual run (`run_id` given) → leave it `queued` (the worker tries again on its next
@@ -1942,9 +1983,9 @@ One Claude session prompt per phase. Each phase ends green (`uv run pytest`, `uv
 
 | Phase | Build | Done when | Status |
 |---|---|---|---|
-| 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB | **Done** 2026-10-07 (`26aad81`). The two v2.2.2 follow-ups (`job_connection(engine=None)`, `HMAC_KEYS` id test) are built at the start of phase 2 |
-| 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass | Not started |
-| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9 | `test_schema.py` complete; upgrade → downgrade → upgrade works | Not started |
+| 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB | **Done** 2026-10-07 (`26aad81`). The two v2.2.2 follow-ups (`job_connection(engine=None)`, `HMAC_KEYS` id test) were built in phase 2 |
+| 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass | **Done** 2026-10-07 (commit "Add core tables, models and history triggers (0001 part 1)"), including the two v2.2.2 follow-ups. Also built ahead of v2.2.3: `job_connection` detaches its connection (a lost `GET_LOCK` is freed), migrations set `lock_wait_timeout = 30` |
+| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9. First the v2.2.3 code (B19): §2 FastAPI floor; §10.1 pool arguments, `DbSession`, `get_session_factory` removed; §14.1 leftover clean-up; §16 recovery steps in `README.md` | `test_schema.py` complete; upgrade → downgrade → upgrade works; the v2.2.3 tests pass | Not started |
 | 4 | §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | Not started |
 | 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass | Not started |
 
@@ -1965,13 +2006,19 @@ applied anywhere but the test database until phase 3 is done.
   `CREATE TABLE IF NOT EXISTS {TEST_NODE_DB_NAME}.Admins (id INT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(255),
   firstName VARCHAR(255), lastName VARCHAR(255), email VARCHAR(255), role VARCHAR(50), deletedAt DATETIME NULL,
   password VARCHAR(255))`.
+- Leftover clean-up (B19): a run that stopped part-way leaves tables or triggers without a matching version row (MySQL
+  commits each DDL statement). If `downgrade base` or the following `upgrade head` fails, `test_engine` drops every
+  `core_*` / `onboarding_*` trigger and table and empties `alembic_version_pyservices` (with
+  `FOREIGN_KEY_CHECKS = 0`, because the §9 keys are circular), then runs `upgrade head` once more. It does this only
+  in the test database (`SELECT DATABASE()` must equal the database named in `TEST_DATABASE_URL`) and never drops
+  anything else.
 - Function-scoped `db_session`: `connection.begin()`; `Session(bind=connection, join_transaction_mode=
   "create_savepoint")`; yields; rolls back. Trigger tests that expect errors use savepoints so the session stays usable.
 - `crypto` / `hmac` fixtures with generated test keys (two keys, to test rotation). Test keys are generated in the
   fixture, never written to files. **Added in phase 4** with `core/crypto.py` (§13); phase 1 builds the other
   fixtures.
 - Job tests call `run_job(..., connection=<the test connection>)` (§10.12 step 1), so everything a job commits is
-  rolled back with the test (B16). API tests override `get_session` and `get_session_factory` (§10.1) the same way.
+  rolled back with the test (B16). API tests override `get_session` (§10.1) the same way.
   Nothing a test does is committed to the test database, because history rows (triggers) could never be removed again.
 - Job-lock tests use two real connections outside the rollback transaction, write **no** history, and clean up their
   own `core_job_runs` rows (job runs have no trigger).
@@ -1982,14 +2029,14 @@ applied anywhere but the test database until phase 3 is done.
 
 | File | Cases |
 |---|---|
-| `test_schema.py` | 27 tables exist; for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 2, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
+| `test_schema.py` | 27 tables exist; for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 2, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
 | `test_triggers.py` | UPDATE / DELETE on `core_change_sets` and `core_field_changes` fail with SQLSTATE 45000; secrets: update of values + key id works, update of `field_change_id` fails, delete fails |
 | `test_crypto.py` | round trip text/bytes; limit 31 accepts 31 bytes and rejects 32; `LIMIT_NAME` accepts a 200-character Devanagari name (600 bytes) and rejects 201 four-byte emoji (804 bytes); token sizes fit their columns at each limit (31→≤128, 319→≤512, 800→≤1200, 1024→≤1536 bytes); old key decrypts after rotation; `reencrypt` uses the new key; HMAC equal for `0012 3456`/`00123456` and `sbin…`/`SBIN…`, different for another IFSC, different with another key; `normalize_ifsc("SBIN000123")` raises; **B9:** `email_token` is the same for the same email id, purpose and key, differs per purpose, email id and key; form token is 43 URL-safe characters, reply token 20 lowercase hex characters |
 | `test_history.py` | lazy change set; `added`/`changed`/`removed` rows; no row when old == new; sensitive recipient email → secrets row, no plaintext in `core_field_changes`; actor snapshot; IP row only when `privacy.record_ip` true; restore recorder requires reason + restore_of; **B3:** `Actor(type="airport", email=…)` (or `name` / `user_id`) → `ValueError` and nothing written, `Actor(type="airport")` → `actor_user_id`/`actor_name`/`actor_email` NULL; `excel_description` / `excel_new_value` on `onboarding_airports` → sensitive (secrets row); **B5:** `diff()` of two answer-set snapshots (rule 7 paths) writes `changed` rows only for differing paths, `contacts.*` and `bank.*` sensitive, `answers.*` plain; **B12:** contacts recorded per field (`contacts.gha.2.email`); a 300-character Devanagari value is stored as UTF-8 (no `\u` escapes, ≤ 1024 bytes); a longer string is stored as `{"__truncated__": …}`; a 2000-byte list raises `ValueError`; `bank_status.bank_aai_ans.1` is **not** sensitive while `bank.bank_aai_ans.1.ifsc` is |
 | `test_settings.py` | defaults without rows; validation per type (one valid + one invalid case each); window start ≥ end refused; all-or-nothing (one bad key → nothing written); reset deletes the row; stale lock version refused; `ai.model` of 100 characters accepted, 101 refused (`max_length`); empty string refused |
 | `test_permissions.py` | code default; default row beats code; admin row beats default; `view` cannot be false; unconfirmed Node superadmin = admin defaults; confirmed superadmin has all + 4 capabilities; override `None` deletes the row |
 | `test_node_admins.py` | live admin found; deleted admin → None; `lookup_any` returns the live row before a deleted one with the same userId, else the most recently deleted (B17); duplicate userId → None + warning logged; `role='user'` returned but the auth rule refuses it; cache hit within TTL (second call does no query); `check_schema` false when a column is missing (rename it in the stand-in table inside the test, restore after) |
-| `test_jobs.py` | a run records `running` → `succeeded` with summary; exception → `failed` with the exception class name only; two concurrent scheduled runs of one job → one `skipped`; a manual run whose lock is held stays `queued`; lock released after failure; `lock_name` contains the database and module names; `queue_manual_run` twice → same run, `created=False`; a run with `connection=` leaves no rows after the test's rollback (B16) |
+| `test_jobs.py` | a run records `running` → `succeeded` with summary; exception → `failed` with the exception class name only; two concurrent scheduled runs of one job → one `skipped`; a manual run whose lock is held stays `queued`; lock released after failure; `lock_name` contains the database and module names; `queue_manual_run` twice → same run, `created=False`; a run with `connection=` leaves no rows after the test's rollback (B16); **B19:** `job_connection` frees a lock that was never released, and two runs never share a connection |
 | `test_storage.py` | local save/read round trip; stored bytes on disk are not the plaintext; `sha256` of plaintext; size limit; `delete_content`; `..` key refused; sniffing for PDF/PNG/JPEG/XLSX/other; form-upload key layout; a blob saved in a transaction that rolls back is deleted (B16) |
 | `test_clock.py` (in `tests/`, no `db` marker) | IST date of 23:30 UTC; day and month bounds (Oct 2026 IST starts 2026-09-30T18:30Z); naive datetime refused; `iso_z` format |
 | `test_config.py` (in `tests/`, no `db` marker) | `Settings(_env_file=None)` without any DB-PRD key works (B16); `check_settings` with a malformed `ENCRYPTION_KEYS`, `HMAC_KEYS` or `NODE_DB_NAME` raises `ValueError` naming the key, and neither `str()` nor `repr()` of the error (nor its `__cause__` / `__context__`) contains the value; `repr(Settings(...))` and a pydantic `ValidationError` on a secret field show no secret value; `get_engine()` without `DATABASE_URL` raises `ConfigMissing("DATABASE_URL")` (with `get_settings` patched, so the real `.env` never supplies it) |
@@ -2024,6 +2071,14 @@ is accepted for development):
 | Lost encryption key | Data unreadable | Keys backed up in two places before go-live; never only in `.env` |
 | Erasure request (DPDP, O10) | Must overwrite staff details | Sensitive values are in `core_field_change_secrets` (overwritable) |
 | Admin deleted in Node | Keeps PyServices access for up to 60 s (Node-lookup cache, §10.10) | Accepted (B17): Node's own 15-minute access tokens are the larger window |
+| Migration stops part-way (lost connection, missing trigger rights, an 8.4 difference) | MySQL commits each DDL statement: tables stay without a version row; `upgrade` then fails with "table already exists" and `downgrade` does nothing | Before migrating a server, create and drop a test trigger as the migrator (API §28); recovery below; the test database cleans itself (§14.1) (B19) |
+
+**Recovery from a migration that stopped part-way (B19; also in `README.md` "Database (MySQL)"):** as the migrator,
+(1) look at what exists: `SHOW TABLES`, `SHOW TRIGGERS`, `SELECT * FROM alembic_version_pyservices`; (2) fix the
+cause (rights, connection, lock); (3) for `0001_initial` on a database without data: drop the triggers that exist,
+`SET FOREIGN_KEY_CHECKS = 0`, drop the `core_*` / `onboarding_*` tables, `SET FOREIGN_KEY_CHECKS = 1`, empty the
+version table, then `alembic upgrade head`; for a later migration: undo only the statements of that migration that
+ran (compare with its `upgrade()`), then `alembic upgrade head`. Never drop tables that hold data without a backup.
 
 **Open items — what to build for now** (ids from `decisions.md` §11; none blocks building):
 
@@ -2045,4 +2100,4 @@ is accepted for development):
 | O14 | Admins in Node `UserAccounts` | Read only `Admins` (§10.10); `UserAccounts` never grants access |
 | O15 | Production admin screens | Nothing in this layer (sample view only, API §26) |
 | O16 | Admin upload of attachments | Not built (needs a new `onboarding_attachments.source` value — later migration) |
-| O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as §10.1 (no `ssl` connect args, SQLAlchemy default pool). Decide at deployment |
+| O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as §10.1 (no `ssl` connect args; pool 10 + 10 per process, B19). TLS and the production pool size decided at deployment |

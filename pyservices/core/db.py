@@ -78,7 +78,12 @@ def get_session_factory() -> Callable[[], Session]:
 
 
 @contextmanager
-def job_connection() -> Iterator[Connection]:
-    """One dedicated connection for a whole job run (§10.12)."""
-    with get_engine().connect() as connection:
+def job_connection(engine: Engine | None = None) -> Iterator[Connection]:
+    """One dedicated connection for a whole job run (§10.12); ``engine`` None = ``get_engine()``.
+
+    The connection is detached from the pool, so it is really closed when the run ends: MySQL then frees every lock
+    the session holds (``GET_LOCK``) even if ``RELEASE_LOCK`` never ran. Each run therefore opens a new connection.
+    """
+    with (engine or get_engine()).connect() as connection:
+        connection.detach()
         yield connection

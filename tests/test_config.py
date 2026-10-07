@@ -135,6 +135,11 @@ def test_check_settings_accepts_valid_keys(monkeypatch):
     check_settings(settings)
 
 
+def test_check_settings_accepts_hmac_id_of_20_characters(monkeypatch):
+    _without_db_keys(monkeypatch)
+    check_settings(Settings(_env_file=None, hmac_keys=f"{'h' * 19}2:{HMAC_KEY},h1:{HMAC_KEY}"))
+
+
 @pytest.mark.parametrize(
     ("key", "field", "value"),
     [
@@ -146,6 +151,10 @@ def test_check_settings_accepts_valid_keys(monkeypatch):
         ("HMAC_KEYS", "hmac_keys", "h1:U0VDUkVUVkFMVUU="),  # decodes to fewer than 32 bytes
         ("HMAC_KEYS", "hmac_keys", "h1:SECRETVALUE*not*base64"),
         ("HMAC_KEYS", "hmac_keys", f"h1:{HMAC_KEY},h1:{HMAC_KEY}"),  # duplicate id
+        ("HMAC_KEYS", "hmac_keys", f"H1:{HMAC_KEY}"),  # id must be lowercase
+        ("HMAC_KEYS", "hmac_keys", f"{'h' * 21}:{HMAC_KEY}"),  # id longer than 20 characters
+        ("HMAC_KEYS", "hmac_keys", f"h-1:{HMAC_KEY}"),  # id outside [a-z0-9]
+        ("HMAC_KEYS", "hmac_keys", f"h:1:{HMAC_KEY}"),  # an id containing ':' is refused
         ("NODE_DB_NAME", "node_db_name", "simplyfly; DROP TABLE SECRETVALUE"),
         ("NODE_DB_NAME", "node_db_name", "x" * 65),
     ],
@@ -197,3 +206,19 @@ def test_get_engine_without_database_url_raises_config_missing(monkeypatch, mock
         db.get_engine.cache_clear()
     assert excinfo.value.args == ("DATABASE_URL",)
     assert excinfo.value.code == "config_missing"
+
+
+def test_job_connection_uses_the_given_engine(mocker):
+    engine = mocker.MagicMock()
+    get_engine = mocker.patch.object(db, "get_engine")
+    with db.job_connection(engine) as connection:
+        assert connection is engine.connect.return_value.__enter__.return_value
+        connection.detach.assert_called_once_with()  # out of the pool before the job uses it
+    get_engine.assert_not_called()
+
+
+def test_job_connection_defaults_to_get_engine(mocker):
+    get_engine = mocker.patch.object(db, "get_engine")
+    with db.job_connection() as connection:
+        assert connection is get_engine.return_value.connect.return_value.__enter__.return_value
+    get_engine.assert_called_once_with()
