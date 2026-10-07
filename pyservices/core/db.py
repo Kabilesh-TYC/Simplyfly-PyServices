@@ -1,0 +1,84 @@
+"""Engine, sessions and the job connection (PRD database §10.1).
+
+Every connection runs in UTC (``SET time_zone = '+00:00'``, both as the PyMySQL init command and in a connect
+listener) with ``READ COMMITTED``. URLs are never logged.
+"""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import lru_cache
+from typing import Any
+
+from sqlalchemy import Connection, Engine, create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+
+from pyservices.core.config import get_settings
+from pyservices.core.exceptions import ConfigMissing
+
+_SET_UTC = "SET time_zone = '+00:00'"
+
+
+def make_engine(url: str) -> Engine:
+    engine = create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        isolation_level="READ COMMITTED",
+        echo=False,
+        connect_args={"charset": "utf8mb4", "init_command": _SET_UTC},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_utc(dbapi_connection: Any, connection_record: Any) -> None:
+        # Defence in depth next to init_command: every new connection runs in UTC.
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(_SET_UTC)
+        finally:
+            cursor.close()
+
+    return engine
+
+
+@lru_cache
+def get_engine() -> Engine:
+    """The application engine, built once from ``DATABASE_URL``; ``ConfigMissing`` when the key is not set."""
+    database_url = get_settings().database_url
+    if database_url is None:
+        raise ConfigMissing("DATABASE_URL")
+    return make_engine(database_url.get_secret_value())
+
+
+class _LazyEngineSession(Session):
+    """A Session bound to ``get_engine()`` unless a bind is given, so importing this module needs no database."""
+
+    def __init__(self, bind: Any = None, **kwargs: Any) -> None:
+        super().__init__(bind=bind if bind is not None else get_engine(), **kwargs)
+
+
+SessionLocal: sessionmaker[Session] = sessionmaker(class_=_LazyEngineSession, expire_on_commit=False)
+
+
+def get_session() -> Iterator[Session]:
+    """FastAPI dependency: yields a session, commits on success, rolls back on exception, always closes."""
+    session = SessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def get_session_factory() -> Callable[[], Session]:
+    """FastAPI dependency for code that needs its own, separate transaction inside a request."""
+    return SessionLocal
+
+
+@contextmanager
+def job_connection() -> Iterator[Connection]:
+    """One dedicated connection for a whole job run (§10.12)."""
+    with get_engine().connect() as connection:
+        yield connection

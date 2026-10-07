@@ -3,8 +3,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 import pyservices
-from pyservices.core.config import ENV_FILE_VAR, PROJECT_ROOT, Settings, resolve_env_file
+from pyservices.core import db
+from pyservices.core.config import ENV_FILE_VAR, PROJECT_ROOT, Settings, check_settings, resolve_env_file
+from pyservices.core.exceptions import ConfigMissing
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
 
@@ -68,3 +73,127 @@ def test_blank_onboarding_values_count_as_unset(tmp_path):
     settings = OnboardingSettings(_env_file=env_file)
     assert settings.cin is None
     assert settings.gstin == "GST-1"
+
+
+# --- PRD database §3: optional keys, check_settings, no values in errors, ConfigMissing ---
+
+DB_PRD_KEYS = [
+    "DATABASE_URL",
+    "MIGRATION_DATABASE_URL",
+    "TEST_DATABASE_URL",
+    "NODE_DB_NAME",
+    "TEST_NODE_DB_NAME",
+    "ACCESS_TOKEN_SECRET",
+    "ENCRYPTION_KEYS",
+    "HMAC_KEYS",
+    "STORAGE_BACKEND",
+    "STORAGE_LOCAL_DIR",
+    "S3_BUCKET",
+    "S3_PREFIX",
+    "AWS_REGION",
+]
+# Fixed, obviously fake test values (never real keys).
+FERNET_KEY = "A" * 43 + "="  # 32 zero-ish bytes, url-safe base64
+HMAC_KEY = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="  # 32 bytes of "B"
+
+
+def _without_db_keys(monkeypatch):
+    for key in DB_PRD_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_settings_without_db_keys(monkeypatch):
+    _without_db_keys(monkeypatch)
+    settings = Settings(_env_file=None)
+    assert settings.database_url is None
+    assert settings.encryption_keys is None
+    assert settings.node_db_name is None
+    assert settings.test_node_db_name == "pyservices_test_node"
+    assert settings.storage_backend == "local"
+    assert settings.s3_prefix == "pyservices"
+    check_settings(settings)  # nothing set, nothing to check
+
+
+def test_blank_db_keys_count_as_unset(monkeypatch, tmp_path):
+    _without_db_keys(monkeypatch)
+    env_file = tmp_path / "custom.env"
+    env_file.write_text("DATABASE_URL=\nENCRYPTION_KEYS=\nNODE_DB_NAME=\n")
+    settings = Settings(_env_file=env_file)
+    assert settings.database_url is None
+    assert settings.encryption_keys is None
+    assert settings.node_db_name is None
+
+
+def test_check_settings_accepts_valid_keys(monkeypatch):
+    _without_db_keys(monkeypatch)
+    settings = Settings(
+        _env_file=None,
+        encryption_keys=f"k2:{FERNET_KEY},k1:{FERNET_KEY}",
+        hmac_keys=f"h1:{HMAC_KEY}",
+        node_db_name="simplyfly",
+    )
+    check_settings(settings)
+
+
+@pytest.mark.parametrize(
+    ("key", "field", "value"),
+    [
+        ("ENCRYPTION_KEYS", "encryption_keys", "k1:not-a-fernet-key-SECRETVALUE"),
+        ("ENCRYPTION_KEYS", "encryption_keys", f"K1:{FERNET_KEY}"),  # id must be lowercase
+        ("ENCRYPTION_KEYS", "encryption_keys", FERNET_KEY),  # no id
+        ("ENCRYPTION_KEYS", "encryption_keys", f"k1:{FERNET_KEY},k1:{FERNET_KEY}"),  # duplicate id
+        ("ENCRYPTION_KEYS", "encryption_keys", f"k1:{FERNET_KEY},"),  # empty entry
+        ("HMAC_KEYS", "hmac_keys", "h1:U0VDUkVUVkFMVUU="),  # decodes to fewer than 32 bytes
+        ("HMAC_KEYS", "hmac_keys", "h1:SECRETVALUE*not*base64"),
+        ("HMAC_KEYS", "hmac_keys", f"h1:{HMAC_KEY},h1:{HMAC_KEY}"),  # duplicate id
+        ("NODE_DB_NAME", "node_db_name", "simplyfly; DROP TABLE SECRETVALUE"),
+        ("NODE_DB_NAME", "node_db_name", "x" * 65),
+    ],
+)
+def test_check_settings_malformed_names_key_only(monkeypatch, key, field, value):
+    _without_db_keys(monkeypatch)
+    settings = Settings(_env_file=None, **{field: value})
+    with pytest.raises(ValueError) as excinfo:
+        check_settings(settings)
+    error = excinfo.value
+    assert str(error) == f"{key} is malformed"
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    for part in filter(None, value.split(",")):
+        secret = part.partition(":")[2] or part
+        assert secret not in str(error)
+        assert secret not in repr(error)
+
+
+def test_settings_repr_and_validation_error_hide_secrets(monkeypatch):
+    _without_db_keys(monkeypatch)
+    secret = "SECRETVALUE-hunter2"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"mysql+pymysql://pyservices_app:{secret}@127.0.0.1:3306/pyservices?charset=utf8mb4",
+        migration_database_url=secret,
+        test_database_url=secret,
+        access_token_secret=secret,
+        encryption_keys=f"k1:{secret}",
+        hmac_keys=f"h1:{secret}",
+    )
+    assert secret not in repr(settings)
+    assert secret not in str(settings)
+
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None, encryption_keys=[secret])  # wrong type on a secret field
+    assert secret not in str(excinfo.value)
+    assert secret not in repr(excinfo.value)
+
+
+def test_get_engine_without_database_url_raises_config_missing(monkeypatch, mocker):
+    _without_db_keys(monkeypatch)
+    mocker.patch.object(db, "get_settings", return_value=Settings(_env_file=None))
+    db.get_engine.cache_clear()
+    try:
+        with pytest.raises(ConfigMissing) as excinfo:
+            db.get_engine()
+    finally:
+        db.get_engine.cache_clear()
+    assert excinfo.value.args == ("DATABASE_URL",)
+    assert excinfo.value.code == "config_missing"

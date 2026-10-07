@@ -7,7 +7,11 @@ and reuses ``BASE_SETTINGS_CONFIG`` so every settings class reads the same ``.en
 Real environment variables always override values from the ``.env`` file.
 """
 
+import base64
+import binascii
 import os
+import re
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -32,7 +36,8 @@ BASE_SETTINGS_CONFIG = SettingsConfigDict(env_file=resolve_env_file(), env_file_
 
 
 class Settings(BaseSettings):
-    model_config = BASE_SETTINGS_CONFIG
+    # hide_input_in_errors: a ValidationError never echoes an input value (secrets included).
+    model_config = SettingsConfigDict(**BASE_SETTINGS_CONFIG, hide_input_in_errors=True)
 
     environment: str = "development"
     # Comma-separated so it can be set as a plain env var: ENABLED_MODULES=onboarding,other
@@ -56,10 +61,42 @@ class Settings(BaseSettings):
     mail_from_address: str | None = None  # defaults to smtp_username, see `sender_address`
     mail_file_dir: Path = Path("out/mail")  # relative paths resolve against PROJECT_ROOT
 
-    @field_validator("dev_api_key", "smtp_username", "smtp_password", "mail_from_address", mode="before")
+    # --- Database, Node login, encryption, storage (PRD database §3) ---
+    # All optional: a component that needs a missing key raises ConfigMissing when first used.
+    # No format validators here (a ValidationError would print the input); format checks are in check_settings().
+    database_url: SecretStr | None = None
+    migration_database_url: SecretStr | None = None
+    test_database_url: SecretStr | None = None
+    node_db_name: str | None = None
+    test_node_db_name: str = "pyservices_test_node"
+    access_token_secret: SecretStr | None = None
+    encryption_keys: SecretStr | None = None
+    hmac_keys: SecretStr | None = None
+    storage_backend: str = "local"
+    storage_local_dir: str = "out/storage"
+    s3_bucket: str | None = None
+    s3_prefix: str = "pyservices"
+    aws_region: str | None = None
+
+    @field_validator(
+        "dev_api_key",
+        "smtp_username",
+        "smtp_password",
+        "mail_from_address",
+        "database_url",
+        "migration_database_url",
+        "test_database_url",
+        "node_db_name",
+        "access_token_secret",
+        "encryption_keys",
+        "hmac_keys",
+        "s3_bucket",
+        "aws_region",
+        mode="before",
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
-        # The blank `SMTP_USERNAME=` lines copied from .env.example mean "not set".
+        # The blank `SMTP_USERNAME=` / `DATABASE_URL=` lines copied from .env.example mean "not set".
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("mail_file_dir")
@@ -82,6 +119,55 @@ class Settings(BaseSettings):
     @property
     def enabled_module_names(self) -> list[str]:
         return [name.strip() for name in self.enabled_modules.split(",") if name.strip()]
+
+
+_KEY_ID_RE = re.compile(r"^[a-z0-9]{1,20}$")
+_DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+_HMAC_MIN_BYTES = 32
+
+
+def _decoded_fernet_key(key: str) -> bytes | None:
+    try:
+        decoded = base64.urlsafe_b64decode(key.encode("ascii"))
+    except (binascii.Error, ValueError):
+        return None
+    return decoded if len(decoded) == 32 else None
+
+
+def _decoded_hmac_key(key: str) -> bytes | None:
+    try:
+        decoded = base64.b64decode(key.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return decoded if len(decoded) >= _HMAC_MIN_BYTES else None
+
+
+def _key_list_is_valid(raw: str, decode: Callable[[str], bytes | None]) -> bool:
+    """``id:key[,id:key...]`` with valid ids, no duplicate ids and every key accepted by ``decode``."""
+    seen: set[str] = set()
+    for entry in raw.split(","):
+        key_id, sep, key = entry.strip().partition(":")
+        if not sep or not _KEY_ID_RE.fullmatch(key_id) or key_id in seen or decode(key) is None:
+            return False
+        seen.add(key_id)
+    return True
+
+
+def check_settings(settings: Settings) -> None:
+    """Check the format of the keys that are set; raise ``ValueError(f"{KEY} is malformed")``.
+
+    The message names the key only, and the error is raised outside any ``except`` block, so neither
+    ``__cause__`` nor ``__context__`` carries the value. Missing keys are not checked here (ConfigMissing).
+    """
+    checks = [
+        ("ENCRYPTION_KEYS", settings.encryption_keys, _decoded_fernet_key),
+        ("HMAC_KEYS", settings.hmac_keys, _decoded_hmac_key),
+    ]
+    for key_name, secret, decode in checks:
+        if secret is not None and not _key_list_is_valid(secret.get_secret_value(), decode):
+            raise ValueError(f"{key_name} is malformed")
+    if settings.node_db_name is not None and not _DB_NAME_RE.fullmatch(settings.node_db_name):
+        raise ValueError("NODE_DB_NAME is malformed")
 
 
 @lru_cache
