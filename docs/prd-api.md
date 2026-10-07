@@ -2,11 +2,32 @@
 
 | | |
 |---|---|
-| Version | 2.2.1 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
-| Depends on | [`prd-database.md`](prd-database.md) v2.2.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
+| Depends on | [`prd-database.md`](prd-database.md) v2.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3 (2026-10-07)
+
+Decision B20 (several answers per question). The reply email (`template.active` = `reply`, E3) is the default, so the
+rules parser of §23.5 is the main way answers arrive; it must never lose or mix values.
+
+- Bank questions 4.1 and 4.2 accept up to 3 accounts each (4.3 stays ≤ 10); positions follow the airport's order, no
+  account is preferred (§4.6, §11.1; DB `ck_oba_position`).
+- Parser: in every bank question a repeated `account holder name`, or a sub-field that already has a value, starts
+  the next account, so two accounts are never mixed (§23.5 rule 4).
+- Parser: every email and phone on a contact line is kept — several values give several contacts with the same
+  organisation (was: first email and first phone only) (§23.5 rule 5).
+- One billing email per account: a value with several addresses keeps the first valid one, `field_meta` `low` (§23.5
+  rule 6); a repeated billing email stays on its account; an account without holder name and account number is
+  dropped (rule 4). A line split into several contacts is flagged `low` (the email–phone pairing is a guess) (rule 5).
+- Carry-over of bank accounts is per purpose: a reply with any account for a purpose copies none of the current
+  accounts of that purpose (§23.5, B13).
+- A reviewer removes a wrong account with `removeBankAccountIds` (PATCH §11.4; admin edit §11.9). The account is
+  marked removed, never deleted — its validations hold the bank spend (DB §8.13).
+- Meta: `multipleAccounts: bool` → `maxAccounts: int?` (3, 3, 10), so the form knows how many accounts to offer (§5.4).
+- Tests: §25 "v2.3 rules".
 
 ### Changes in v2.2.1 (2026-10-07)
 
@@ -532,11 +553,12 @@ text ≤ 500, all others yes/no).
 | 3.1 | `gha_contacts` | `gha_none_available` | `gha` | — | no |
 | 3.2 | `catering_contacts` | `catering_none_available` | `catering` | — | no |
 | 3.3 | `mro_contacts` | `mro_none_available` | `mro` | — | no |
-| 4.1 | `bank_aai_ans` | — | — | `bank_aai_ans` (one) | yes |
-| 4.2 | `bank_landing_parking_housing` | — | — | `bank_landing_parking_housing` (one) | yes |
+| 4.1 | `bank_aai_ans` | — | — | `bank_aai_ans` (≤ 3) | yes |
+| 4.2 | `bank_landing_parking_housing` | — | — | `bank_landing_parking_housing` (≤ 3) | yes |
 | 4.3 | `other_agency_fees` | — | — | `other_agency_fees` (many, ≤ 10) | yes |
 
-Limits: ≤ 10 contacts per category; ≤ 10 `other_agency_fees` accounts. Bank questions are the "bank questions" for
+Limits: ≤ 10 contacts per category; ≤ 3 accounts each for `bank_aai_ans` and `bank_landing_parking_housing`, ≤ 10
+`other_agency_fees` accounts (B20). Account positions follow the airport's order; none is marked preferred. Bank questions are the "bank questions" for
 attachment permissions (§13).
 
 ### 4.7 Bank
@@ -661,7 +683,7 @@ Meta {
   questionnaireVersion: "v3",
   sections: [{ number: int, title: string, intro: string? }],
   questions: [{ section: int, number: string, key: string, label: string, shortLabel: string, answerTypes: string[],
-                answerKeys: string[], contactCategories: string[], bankPurpose: string?, multipleAccounts: bool,
+                answerKeys: string[], contactCategories: string[], bankPurpose: string?, maxAccounts: int?,
                 attachments: bool }],
   answerKeys: [{ key: string, label: string, type: "yes_no"|"text", maxLength: int?, question: string }],
   contactCategories: Option[], bankPurposes: Option[], operatorTypes: Option[], designations: Option[],
@@ -672,6 +694,7 @@ Meta {
 }
 ```
 
+`maxAccounts` = the account limit of the question's bank purpose (§4.6: 3 for 4.1 and 4.2, 10 for 4.3), null for other questions (B20).
 `sections`, `questions` and `questionnaireVersion` come from `questions.CURRENT` (labels verbatim; `intro` =
 the section's intro text in that module, used verbatim by the form page §21.1) plus `QUESTION_STORAGE` (§4.6);
 `section`/`answerTypes` shapes per F16. Each option list contains
@@ -1024,7 +1047,7 @@ BankInput     { purpose, position: int, keepCurrent?: bool,
 ```
 
 Contact rules: email or phone required (422); `slot_request` requires email; `slot_followup` requires phone. Bank
-rules: `position` 1 unless `other_agency_fees` (1–10); `accountNumber` normalised (DB §10.4) 1–20 chars; `ifsc`
+rules: `position` 1–3 for `bank_aai_ans` / `bank_landing_parking_housing`, 1–10 for `other_agency_fees` (B20); `accountNumber` normalised (DB §10.4) 1–20 chars; `ifsc`
 normalised and valid; names/branch/fee description ≤ 800 UTF-8 bytes; `feeDescription` only for `other_agency_fees`;
 `keepCurrent: true` must not be combined with value fields and copies the encrypted values of the current set's
 account with the same purpose/position (422 if none).
@@ -1043,11 +1066,15 @@ The raw payload is never returned.
 
 ### 11.4 `PATCH /answer-sets/{id}` — corrections during review
 
-Body `{ lockVersion: int, answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[], extraAnswers?:
-object, reason?: string }`. Only while `needs_review` (409 `wrong_state`).
+Body `{ lockVersion: int, answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[],
+removeBankAccountIds?: Id[], extraAnswers?: object, reason?: string }`. Only while `needs_review` (409 `wrong_state`).
+`removeBankAccountIds`: live accounts of this set (another id → 422).
 **Effects (one transaction):** answers updated per key; each category present in `contacts` replaced entirely (rows
-deleted and re-inserted — allowed while `needs_review`); each `bankAccounts` entry replaces/creates the account at
-purpose/position (encrypt, HMAC); if account number or IFSC changed → new validation chain queued (§23.7 step 1);
+deleted and re-inserted — allowed while `needs_review`); first each account in `removeBankAccountIds` is marked
+removed (`removed_at`, `removed_by_user_id`; never deleted, its validations stay — DB §8.13; `removed` rows
+`bank.<purpose>.<position>.*`, sensitive), then each `bankAccounts` entry replaces/creates the live account at
+purpose/position (encrypt, HMAC) — so one call can remove an account and fill its position again; if account number
+or IFSC changed → new validation chain queued (§23.7 step 1);
 `field_meta[key] = {source: "admin", confidence: "high"}` for every changed key; answer set `lock_version` bumped;
 change set (`admin_edit`, related answer set) with one `changed` per field (`answers.<key>`,
 `contacts.<category>.<position>.<field>`, `bank.<purpose>.<position>.<field>` — contacts and bank sensitive; DB §10.6
@@ -1104,12 +1131,14 @@ days`.
 
 Body `{ basedOnAnswerSetId: Id|null, answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[],
 extraAnswers?: object, reason: string, closeOpenCycle?: bool (default false), bankMismatchAcks?: [{ bankAccountId: Id,
-reason: string }] }` (acks refer to the based-on set's account ids and are copied to the new accounts; 409
+reason: string }], removeBankAccountIds?: Id[] }` (`removeBankAccountIds`: live accounts of the based-on set that are not
+copied, B20; another id → 422) (acks refer to the based-on set's account ids and are copied to the new accounts; 409
 `mismatch_ack_required` as §11.5).
 409 `stale` when `basedOnAnswerSetId` ≠ the airport's current set (null = the airport has none). 404 for a deleted
 airport.
 **Effects (one transaction):** new set `channel='admin_edit'`, `parse_method='manual'`, `submitted_at=now`,
-`based_on_answer_set_id`; everything not sent is copied from the based-on set (answers, contacts, bank accounts with
+`based_on_answer_set_id`; everything not sent is copied from the based-on set (answers, contacts, live bank accounts not in
+`removeBankAccountIds`, with
 their encrypted values and HMAC; their validation via §23.7 step 1); `field_meta` source
 `admin` for sent keys; then **confirmed exactly as §11.5 steps 1–9**, except step 7 closes the open cycle only when
 `closeOpenCycle` is true. New/changed bank accounts start validation (§23.7). **One** change set, source `admin_edit`
@@ -1897,17 +1926,32 @@ received_at`, `bounce_reason` (`Diagnostic-Code` or `Status`, ≤ 500); their re
 3. Question lines: `^\s*\**\s*(\d)\.(\d)\b[^:\n]*:\s*(.*)$` → question by number (`1.1`…`4.3`). A question's value =
    the rest of its line plus following lines up to the next question line or the `Attachments` line.
 4. Bank questions: sub-field lines `^\s*(account holder name|bank name\s*(?:&|and)\s*branch|account number|ifsc(?:
-   code)?|billing email(?: id)?)\s*:\s*(.*)$` (case-insensitive); for `4.3` a repeated `account holder name` starts the
-   next account. A single line with exactly five comma-separated parts = the five fields in draft order.
+   code)?|billing email(?: id)?)\s*:\s*(.*)$` (case-insensitive). In every bank question a repeated
+   `account holder name`, or a `bank name & branch`, `account number` or `ifsc` line when the current account already
+   has that field, starts the next account (B20: fields of two accounts are never mixed); a repeated `billing email`
+   stays on the current account (rule 6). An account with neither holder name nor account number is dropped with a
+   parser warning. `4.1` / `4.2` keep ≤ 3 accounts, `4.3` ≤ 10; further accounts are
+   dropped with a parser warning and the kept accounts of that purpose get `field_meta` `low`. A single line with
+   five or more comma-separated parts, where every part from the fifth on is an email address, = one account in draft
+   order (the fifth and later parts are billing email values, rule 6).
 5. Values: yes/no → first word `yes|y|true` → true, `no|n|false` → false, else null (low confidence if text present).
    Emails: `[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`. Phones: `\+?\d[\d\s()\-]{5,17}\d` (≤ 20 characters) with 7–15 digits.
-   `1.2` emails → `slot_request`; `1.3` yes/no + phones → `slot_followup`; `2.1` one contact per line (first email and
-   first phone of the line) → `aocc`; `2.2` text cut to 500; `2.3` lines mentioning `SATCO` → `satco`, others → `atc`,
+   `1.2` emails → `slot_request`; `1.3` yes/no + phones → `slot_followup`; `2.1` one contact per line → `aocc`;
+   `2.2` text cut to 500; `2.3` lines mentioning `SATCO` → `satco`, others → `atc`,
    value matching `\b(not applicable|n/?a)\b` → `atc_satco_not_applicable = true`; `2.4` yes/no + one contact per
    following line (organisation = text before the first email/phone, stripped of `,;:-–|`) → `security_org`;
    `3.1`–`3.3` same per line → `gha`/`catering`/`mro`, value starting `none|nil|no|not available|n/?a` →
    `*_none_available = true`.
-6. Bank values validated as §11.1; invalid → field left empty and `field_meta` `low`. Contact emails must pass the
+   **Several values on one line (B20):** a contact line with n emails and m phones gives max(n, m) contacts of
+   its category, each with the line's organisation; contact k gets the k-th email and the k-th phone (NULL when
+   there is none) — no value is dropped. A contact that breaks its category's rule (`slot_request` without email,
+   `slot_followup` without phone) is dropped with a parser warning. `1.2` → one `slot_request` contact per email;
+   `1.3` → one `slot_followup` contact per phone. Whenever a line gives more than one contact, the category's
+   `field_meta` is `low` (the email–phone pairing is a guess the reviewer checks). Contacts beyond 10 per category are
+   dropped with a warning and the category's `field_meta` is `low`.
+6. Bank values validated as §11.1; invalid → field left empty and `field_meta` `low`. A billing email value with more
+   than one address keeps the first valid one and sets that account's `field_meta` to `low` (B20: one billing email
+   per account; the reviewer sees the reply). Contact emails must pass the
    email rule of §3.1 (ASCII, the columns are ASCII); a non-ASCII address is dropped from the contact and its
    category's `field_meta` set to `low`.
 7. `field_meta`: `rules`/`high` for clean single-line values, `low` for multi-line (> 5 lines) blocks or unrecognised
@@ -1923,8 +1967,9 @@ parsed — and paid — again automatically (it ends `failed`; a person may repr
 **Unanswered parts are carried over (B13)** — email replies only, after rules and AI: when the airport has a current
 set, every part the reply left empty is copied from it, with `field_meta` source `carried`, confidence `high`:
 an answer key with no value (§4.6) → the current value; a contact category with no contact and no "none available"
-flag → the current contacts of that category; a bank purpose/position with no field at all → the current account
-(encrypted values and HMAC copied; validation via carry-over, §23.7 step 1). A part the reply did answer is never
+flag → the current contacts of that category; a bank purpose with no account in the reply → all live current accounts of that purpose, same positions
+(encrypted values and HMAC copied; validation via carry-over, §23.7 step 1); a purpose the reply gave any account for
+copies none of them (B20), so an account the airport left out never comes back. A part the reply did answer is never
 mixed with current values. `found`/`ratio` count only what the reply contained. So a reply to a bank notice that
 contains only bank details, once confirmed, keeps every other answer. Form submissions and admin edits are not
 affected (the form is pre-filled; admin edit copies as §11.9).
@@ -2268,6 +2313,22 @@ name mismatch / pending + webhook, budget skip, notice drafted once per set); re
   returns 500 `internal_error` — never 200.
 - Import apply that fails returns 200 with status `failed`, and the `failed` status is committed.
 - A request that gets no database connection within `pool_timeout` returns 503 `busy`.
+
+**v2.3 rules (B20, each its own test):**
+- Parser: a `4.1` block with two holder names gives two `bank_aai_ans` accounts, each with its own fields; a second
+  `account number` line without a new holder starts a new account; a second `billing email` line stays on the account
+  (first kept, `low`); an account with only a bank name or billing email is dropped with a warning; a five-field line
+  with two billing emails gives one account; a fourth `4.1` account is dropped with a warning.
+- Parser: `AOCC: ops@x.in, duty@x.in, 044 1234 5678` gives two `aocc` contacts (the phone on the first) and `aocc`
+  `field_meta` `low`; `1.2` with three emails gives three `slot_request` contacts.
+- Carry-over: current set with two `bank_aai_ans` accounts, reply with one → the new set has one; reply without `4.1`
+  → both copied with source `carried`.
+- PATCH with `removeBankAccountIds` → the account has `removed_at`, its validations stay, it is absent from the
+  response, confirm, notices and exports, and its position can be filled in the same call; an id of another set → 422.
+  Admin edit with `removeBankAccountIds` → that account is not copied.
+- A `queued` validation of a removed account ends `error` / `account_removed` without a provider call; the month's
+  bank spend still counts an earlier paid check of that account.
+- `GET /meta`: `maxAccounts` 3, 3, 10 for 4.1–4.3, null elsewhere.
 
 **End-to-end (one test per milestone demo, §27).**
 

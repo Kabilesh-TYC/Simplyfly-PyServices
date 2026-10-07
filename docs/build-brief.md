@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.4 · 2026-10-07 · for `prd-database.md` v2.2.3 and `prd-api.md` v2.2.1 |
+| Version | 1.5 · 2026-10-07 · for `prd-database.md` v2.3 and `prd-api.md` v2.3 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -191,6 +191,14 @@ Read first: prd-database.md §0, §0.1, §7.4–§7.7, §8.10–§8.13, §10.4, 
 recorded lists, the SENSITIVE_FIELDS registry, the airport-actor rule and the restore permission note), §10.7, §14.
 
 Build exactly:
+- First the PRD v2.3 change (B20, §8.13) to onboarding_answer_bank_accounts, exactly as the §8.13 DDL:
+  ck_oba_position `position >= 1 AND (purpose = 'other_agency_fees' OR position <= 3)`; columns removed_at,
+  removed_by_user_id and the generated live_marker; uq_onboarding_answer_bank_accounts_position on
+  (answer_set_id, purpose, position, live_marker); ck_oba_removed_by. Edit migrations/versions/0001_initial.py and
+  pyservices/modules/onboarding/models.py (no new migration: 0001 has run only on test databases), and the
+  test_schema.py cases of §14.2: bank_aai_ans positions 2 and 3 accepted, 4 refused; a second live account at the same
+  purpose/position refused but allowed once the first is removed; removed_at without removed_by_user_id refused, and
+  removed_by_user_id without removed_at refused.
 - §10.4 core/crypto.py (MultiFernet with key ids, byte limits 31/319/800/1024, size formula, HMAC normalisation,
   token_hash, reencrypt).
 - §10.5 core/masking.py.

@@ -1,4 +1,4 @@
-// PyServices — onboarding database (27 tables), generated from prd-database.md v2.2 (DDL verified on MySQL 8.0.46)
+// PyServices — onboarding database (27 tables), generated from prd-database.md v2.3 (DDL verified on MySQL 8.0.46)
 // Paste into https://dbdiagram.io . Ids are UUIDv7 CHAR(36); times are UTC DATETIME(6).
 
 Table core_settings {
@@ -578,10 +578,13 @@ Table onboarding_answer_bank_accounts {
   mismatch_ack_by_user_id varchar(255)
   mismatch_ack_at datetime(6)
   mismatch_ack_reason varchar(500)
+  removed_at datetime(6)
+  removed_by_user_id varchar(255)
+  live_marker tinyint [note: 'GENERATED: IF(removed_at IS NULL, 1, NULL) STORED']
   created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
   updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
   indexes {
-    (answer_set_id, purpose, position) [unique, name: 'uq_onboarding_answer_bank_accounts_position']
+    (answer_set_id, purpose, position, live_marker) [unique, name: 'uq_onboarding_answer_bank_accounts_position']
     account_hmac [name: 'ix_onboarding_answer_bank_accounts_hmac']
     latest_validation_id [name: 'ix_onboarding_answer_bank_accounts_latest']
     enc_key_id [name: 'ix_onboarding_answer_bank_accounts_key']

@@ -598,6 +598,7 @@ questions).
 
 Checks: `email` or `phone` required; `slot_request` requires `email`; `slot_followup` requires `phone`.
 Unique (`answer_set_id`, `category`, `position`). Index (`category`, `email_normalized`).
+One email and one phone per row: a contact with several emails or phones is several rows with the same organisation (B20).
 
 ### 6.10 `onboarding_answer_bank_accounts` (created/updated timestamps only; content locked with its answer set)
 
@@ -606,7 +607,7 @@ Unique (`answer_set_id`, `category`, `position`). Index (`category`, `email_norm
 | `id` | id | no | PK |
 | `answer_set_id` | id | no | FK |
 | `purpose` | VARCHAR(40) ascii_bin | no | Same as the question key: `bank_aai_ans` (4.1) · `bank_landing_parking_housing` (4.2) · `other_agency_fees` (4.3) |
-| `position` | SMALLINT | no | `CHECK (purpose = 'other_agency_fees' OR position = 1)` |
+| `position` | SMALLINT | no | `CHECK (position >= 1 AND (purpose = 'other_agency_fees' OR position <= 3))` (B20) |
 | `account_holder_enc` | VARBINARY(1200) | yes | 🔒 ≤ 800 bytes |
 | `bank_branch_enc` | VARBINARY(1200) | yes | 🔒 ≤ 800 bytes |
 | `account_number_enc` | VARBINARY(128) | yes | 🔒 ≤ 20 characters after normalization |
@@ -621,7 +622,7 @@ Unique (`answer_set_id`, `category`, `position`). Index (`category`, `email_norm
 | `validated_at` | DATETIME(6) | yes | |
 | `mismatch_ack_by_user_id` / `mismatch_ack_at` / `mismatch_ack_reason` | VARCHAR(255) / DATETIME(6) / VARCHAR(500) | yes | Required to confirm the answer set while the status is `name_mismatch` |
 
-Unique (`answer_set_id`, `purpose`, `position`). Index (`account_hmac`).
+Unique (`answer_set_id`, `purpose`, `position`) among live accounts; a reviewer's removal marks the row (`removed_at`, `removed_by_user_id`, `live_marker`) and keeps it for its validations (B20; columns in `prd-database.md` §8.13). Index (`account_hmac`).
 
 - **Normalization before HMAC and storage:** account number — remove spaces and hyphens, keep digits and letters,
   **keep leading zeros**; IFSC — trim and uppercase. HMAC input = `IFSC + "|" + account_number`.

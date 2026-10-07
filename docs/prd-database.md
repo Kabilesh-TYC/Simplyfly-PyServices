@@ -2,11 +2,23 @@
 
 | | |
 |---|---|
-| Version | 2.2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); no further DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3** (several answers per question, decision B20; DDL changes in one table):
+
+- `ck_oba_position`: `bank_aai_ans` and `bank_landing_parking_housing` take positions 1–3 (was 1 only);
+  `other_agency_fees` unchanged. Positions follow the airport's order; no account is marked preferred (§8.13).
+- A reviewer can remove a wrong account: it is marked removed (`removed_at`, `removed_by_user_id`), never deleted,
+  because its validations hold the bank spend (`cost_inr`); the unique position key counts live accounts only
+  (`live_marker`); new check `ck_oba_removed_by` (§8.13).
+- Both changed in `0001_initial` (it has run only on test databases) at the start of phase 4, with the model and the
+  tests (§13, §14.2).
+- Several emails or phones for one contact are stored as several `onboarding_answer_contacts` rows with the same
+  organisation (no list in a row); one billing email per bank account (§8.12, §8.13; parser rules: API §23.5).
 
 **Changes in v2.2.3** (DB2 review of connection pooling and migrations, decision B19; no DDL change):
 
@@ -1172,6 +1184,9 @@ CREATE TABLE onboarding_answer_contacts (
 ```
 
 - Contact lists. Category ↔ question: `slot_request` 1.2, `slot_followup` 1.3, `aocc` 2.1, `atc` and `satco` 2.3, `security_org` 2.4, `gha` 3.1, `catering` 3.2, `mro` 3.3. `position` starts at 1 per category. `contact_person` is filled only by the parser, reviewers or admin edits (§8.11).
+- **One email and one phone per row (B20).** A contact given with several emails or phones (e.g. `ops@…, duty@…`) is
+  stored as several rows of the same category with the same `organization_name` / `contact_person`, never as a list
+  in one row; so every address stays searchable through `email_normalized`. ≤ 10 rows per category (API §4.6).
 - `email` is ASCII: the application rejects a non-ASCII address before writing — the reply parser drops that email and adds a parser warning (a contact left with neither email nor phone is dropped); admin / review input → 422.
 
 ### 8.13 `onboarding_answer_bank_accounts`
@@ -1197,24 +1212,40 @@ CREATE TABLE onboarding_answer_bank_accounts (
   mismatch_ack_by_user_id  VARCHAR(255)     NULL,
   mismatch_ack_at          DATETIME(6)      NULL,
   mismatch_ack_reason      VARCHAR(500)     NULL,
+  removed_at               DATETIME(6)      NULL,
+  removed_by_user_id       VARCHAR(255)     NULL,
+  live_marker              TINYINT          GENERATED ALWAYS AS (IF(removed_at IS NULL, 1, NULL)) STORED,
   created_at               DATETIME(6)      NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at               DATETIME(6)      NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (id),
-  UNIQUE KEY uq_onboarding_answer_bank_accounts_position (answer_set_id, purpose, position),
+  UNIQUE KEY uq_onboarding_answer_bank_accounts_position (answer_set_id, purpose, position, live_marker),
   KEY ix_onboarding_answer_bank_accounts_hmac (account_hmac),
   KEY ix_onboarding_answer_bank_accounts_latest (latest_validation_id),
   KEY ix_onboarding_answer_bank_accounts_key (enc_key_id),
   CONSTRAINT fk_oba_answer_set FOREIGN KEY (answer_set_id) REFERENCES onboarding_answer_sets (id),
   CONSTRAINT ck_oba_purpose CHECK (purpose IN ('bank_aai_ans','bank_landing_parking_housing','other_agency_fees')),
-  CONSTRAINT ck_oba_position CHECK (position >= 1 AND (purpose = 'other_agency_fees' OR position = 1)),
+  CONSTRAINT ck_oba_position CHECK (position >= 1 AND (purpose = 'other_agency_fees' OR position <= 3)),
   CONSTRAINT ck_oba_fee_description CHECK (fee_description_enc IS NULL OR purpose = 'other_agency_fees'),
   CONSTRAINT ck_oba_hmac_pair CHECK ((account_hmac IS NULL) = (hmac_key_id IS NULL)),
   CONSTRAINT ck_oba_validation_status CHECK (validation_status IN ('not_validated','queued','pending','valid','invalid','name_mismatch','error','skipped_budget')),
-  CONSTRAINT ck_oba_ack_reason CHECK (mismatch_ack_at IS NULL OR (mismatch_ack_reason IS NOT NULL AND mismatch_ack_by_user_id IS NOT NULL))
+  CONSTRAINT ck_oba_ack_reason CHECK (mismatch_ack_at IS NULL OR (mismatch_ack_reason IS NOT NULL AND mismatch_ack_by_user_id IS NOT NULL)),
+  CONSTRAINT ck_oba_removed_by CHECK ((removed_at IS NULL) = (removed_by_user_id IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
 - Bank accounts, each field encrypted separately with the current key (`enc_key_id`). Plaintext limits: account number ≤ 20 characters after normalisation (§10.4), IFSC exactly 11 (`^[A-Z]{4}0[A-Z0-9]{6}$`), billing email ≤ 254, names and fee description ≤ 800 bytes. `account_hmac` = HMAC over the normalised `IFSC|account_number` when both are present.
+- **Several accounts (B20):** `bank_aai_ans` and `bank_landing_parking_housing` take up to 3 live accounts (positions 1–3,
+  `ck_oba_position`), `other_agency_fees` up to 10 (the 10 is checked by the application). Positions follow the order
+  the airport gave; no account is marked preferred — staff choose. Each account is validated on its own (one provider
+  call each, within the budget). **One billing email per account**; a second address is not stored (API §23.5).
+- **Removing an account (B20):** only while the set is `needs_review` (API §11.4 `removeBankAccountIds`). The row is
+  marked removed (`removed_at`, `removed_by_user_id`) and **never deleted**: its validations stay, because their
+  `cost_inr` counts toward the monthly bank spend (and `fk_obv_account` refers to the row). `live_marker` makes the
+  position unique among live accounts only, so the position can be filled again. A removed account is ignored
+  everywhere else: confirmation and mismatch acks, carry-over (as source and target), `alsoUsedBy`, bank notices,
+  exports, answer-set copies (API §11.9, §23.5) and the B5 diff. A `queued` validation of a removed account is not
+  started (it ends `error`, `error_code = 'account_removed'`); a result arriving later is stored on the validation
+  only. "Accounts of a set" everywhere means its live accounts.
 - `validation_status` mirrors the latest validation (`latest_validation_id`); `not_validated` until a check exists. `mismatch_ack_*` is required to confirm the answer set while the status is `name_mismatch`.
 - **Carry-over** (no provider call, no cost; validation `method='carry_over'`): an account at the same purpose/position of the based-on set with the same `account_hmac` copies its result; otherwise any account with the same `account_hmac` and status `valid` gives `valid` (API §23.7 step 1). Both need the **same account holder name** as well (B14): `holder_key(a) == holder_key(b)`, where `holder_key` = the decrypted holder uppercased, punctuation removed, whitespace collapsed (both empty counts as equal); a different name → no carry-over, a normal check runs (`name_mismatch` depends on the name). The same `account_hmac` on another airport's answer set is shown as a review warning (`alsoUsedBy`, API §4.7). `fee_description_enc` is filled only by the parser, reviewers or admin edits (§8.11).
 
@@ -1985,8 +2016,8 @@ One Claude session prompt per phase. Each phase ends green (`uv run pytest`, `uv
 |---|---|---|---|
 | 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB | **Done** 2026-10-07 (`26aad81`). The two v2.2.2 follow-ups (`job_connection(engine=None)`, `HMAC_KEYS` id test) were built in phase 2 |
 | 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass | **Done** 2026-10-07 (commit "Add core tables, models and history triggers (0001 part 1)"), including the two v2.2.2 follow-ups. Also built ahead of v2.2.3: `job_connection` detaches its connection (a lost `GET_LOCK` is freed), migrations set `lock_wait_timeout = 30` |
-| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9. First the v2.2.3 code (B19): §2 FastAPI floor; §10.1 pool arguments, `DbSession`, `get_session_factory` removed; §14.1 leftover clean-up; §16 recovery steps in `README.md` | `test_schema.py` complete; upgrade → downgrade → upgrade works; the v2.2.3 tests pass | Not started |
-| 4 | §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | Not started |
+| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9. First the v2.2.3 code (B19): §2 FastAPI floor; §10.1 pool arguments, `DbSession`, `get_session_factory` removed; §14.1 leftover clean-up; §16 recovery steps in `README.md` | `test_schema.py` complete; upgrade → downgrade → upgrade works; the v2.2.3 tests pass | **Done** 2026-10-07 (`875c5c4`), incl. the v2.2.3 code |
+| 4 | First the v2.3 change (B20) in `0001_initial` and the model (§8.13): `ck_oba_position`, the columns `removed_at` / `removed_by_user_id` / `live_marker`, the unique key on live accounts, `ck_oba_removed_by`; their `test_schema.py` cases (§14.2). Then §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | Not started |
 | 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass | Not started |
 
 `0001_initial` is **one** migration file containing, in order: §7, §8, §9, §9.1. Phases 2–3 build it up; it is not
@@ -2029,7 +2060,7 @@ applied anywhere but the test database until phase 3 is done.
 
 | File | Cases |
 |---|---|
-| `test_schema.py` | 27 tables exist; for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 2, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
+| `test_schema.py` | 27 tables exist; for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 4 (positions 2 and 3 allowed, B20), a second live account at the same purpose and position (allowed once the first has `removed_at`), `removed_at` without `removed_by_user_id`, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
 | `test_triggers.py` | UPDATE / DELETE on `core_change_sets` and `core_field_changes` fail with SQLSTATE 45000; secrets: update of values + key id works, update of `field_change_id` fails, delete fails |
 | `test_crypto.py` | round trip text/bytes; limit 31 accepts 31 bytes and rejects 32; `LIMIT_NAME` accepts a 200-character Devanagari name (600 bytes) and rejects 201 four-byte emoji (804 bytes); token sizes fit their columns at each limit (31→≤128, 319→≤512, 800→≤1200, 1024→≤1536 bytes); old key decrypts after rotation; `reencrypt` uses the new key; HMAC equal for `0012 3456`/`00123456` and `sbin…`/`SBIN…`, different for another IFSC, different with another key; `normalize_ifsc("SBIN000123")` raises; **B9:** `email_token` is the same for the same email id, purpose and key, differs per purpose, email id and key; form token is 43 URL-safe characters, reply token 20 lowercase hex characters |
 | `test_history.py` | lazy change set; `added`/`changed`/`removed` rows; no row when old == new; sensitive recipient email → secrets row, no plaintext in `core_field_changes`; actor snapshot; IP row only when `privacy.record_ip` true; restore recorder requires reason + restore_of; **B3:** `Actor(type="airport", email=…)` (or `name` / `user_id`) → `ValueError` and nothing written, `Actor(type="airport")` → `actor_user_id`/`actor_name`/`actor_email` NULL; `excel_description` / `excel_new_value` on `onboarding_airports` → sensitive (secrets row); **B5:** `diff()` of two answer-set snapshots (rule 7 paths) writes `changed` rows only for differing paths, `contacts.*` and `bank.*` sensitive, `answers.*` plain; **B12:** contacts recorded per field (`contacts.gha.2.email`); a 300-character Devanagari value is stored as UTF-8 (no `\u` escapes, ≤ 1024 bytes); a longer string is stored as `{"__truncated__": …}`; a 2000-byte list raises `ValueError`; `bank_status.bank_aai_ans.1` is **not** sensitive while `bank.bank_aai_ans.1.ifsc` is |
