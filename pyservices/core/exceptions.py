@@ -47,9 +47,18 @@ class BlobMissing(DomainError):
 class SettingInvalid(DomainError):
     code = "invalid_setting"  # key + message
 
+    def __init__(self, key: str, message: str) -> None:
+        super().__init__(f"{key}: {message}")
+        self.key = key
+        self.message = message
+
 
 class SettingsInvalid(DomainError):
     code = "invalid_settings"  # list of SettingInvalid
+
+    def __init__(self, errors: list[SettingInvalid]) -> None:
+        super().__init__("; ".join(str(error) for error in errors))
+        self.errors = errors
 
 
 class UnknownPermission(DomainError):

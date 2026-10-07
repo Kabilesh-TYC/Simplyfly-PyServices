@@ -8,13 +8,14 @@ test runs inside a transaction that is rolled back.
 import os
 from argparse import Namespace
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
-from sqlalchemy import Engine, inspect, make_url, text
+from sqlalchemy import Engine, bindparam, inspect, make_url, text
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
@@ -221,3 +222,57 @@ def hmac_keys() -> list[tuple[str, bytes]]:
 @pytest.fixture
 def hmac(hmac_keys: list[tuple[str, bytes]]) -> Hmac:
     return Hmac(hmac_keys)
+
+
+# --- the stand-in Node Admins table (§14.1); never Node's real database ------------------------------
+
+
+@pytest.fixture
+def node_db_name(test_engine: Engine) -> str:
+    return get_settings().test_node_db_name
+
+
+@pytest.fixture
+def node_admins(test_engine: Engine, node_db_name: str) -> Iterator[Callable[..., str]]:
+    """Adds committed rows to the stand-in ``Admins`` table (the lookup reads them on its own connections) and
+    removes them after the test. ``add(user_id=None, role="admin", ...)`` returns the user id."""
+    added: set[str] = set()
+    table = f"`{node_db_name}`.`Admins`"
+
+    def add(
+        user_id: str | None = None,
+        *,
+        role: str = "admin",
+        first_name: str | None = "Test",
+        last_name: str | None = "Admin",
+        email: str | None = "admin@example.org",
+        deleted_at: datetime | None = None,
+    ) -> str:
+        user_id = user_id or f"node-{new_id()}"
+        with test_engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"INSERT INTO {table} (userId, firstName, lastName, email, role, deletedAt, password) "
+                    "VALUES (:user_id, :first_name, :last_name, :email, :role, :deleted_at, 'not-a-real-hash')"
+                ),
+                {
+                    "user_id": user_id,
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "email": email,
+                    "role": role,
+                    "deleted_at": None if deleted_at is None else deleted_at.replace(tzinfo=None),
+                },
+            )
+        added.add(user_id)
+        return user_id
+
+    try:
+        yield add
+    finally:
+        if added:
+            with test_engine.begin() as connection:
+                connection.execute(
+                    text(f"DELETE FROM {table} WHERE userId IN :ids").bindparams(bindparam("ids", expanding=True)),
+                    {"ids": sorted(added)},
+                )

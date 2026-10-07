@@ -2,11 +2,21 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21) |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.2** (DB5 build and review, decision B22; code only, no DDL change):
+
+- Stale rule written out once (§10.7) and used by settings, permission defaults **and permission overrides**:
+  `OverrideChange` gets `lock_version`, as API §16 already requires (§10.9).
+- Storage: pending blobs remember their own store, nothing is deleted at save time; `delete_content` deletes the blob
+  only after the commit; local writes are fsynced; filenames lose control characters (§10.11).
+- Settings: an out-of-range huge integer and a one-sided range give `SettingInvalid`, never a 500 (§10.8).
+- CLI stores Node's spelling of `userId` (§10.13). History actions for setting / permission rows, permission
+  descriptions, job error logging written down (§10.8, §10.9, §10.12).
 
 **Changes in v2.3.1** (DB4 review, decision B21; one DDL change, made in `0001_initial` with the B20 change):
 
@@ -257,6 +267,7 @@ pyservices/modules/onboarding/models.py      # the 16 onboarding_* models
 pyservices/modules/onboarding/settings_defs.py     # onboarding setting catalogue          (§11)
 pyservices/modules/onboarding/permission_defs.py   # onboarding permission catalogue       (§12)
 pyservices/modules/onboarding/sensitive.py         # sensitive history fields              (§10.6)
+tests/db/__init__.py                          # empty: tests/db/test_cli.py vs tests/modules/onboarding/test_cli.py
 tests/db/conftest.py                          # test database fixtures                       (§14)
 tests/db/test_schema.py, test_triggers.py, test_crypto.py, test_history.py, test_settings.py,
 tests/db/test_permissions.py, test_node_admins.py, test_jobs.py, test_storage.py, test_cli.py
@@ -1614,7 +1625,9 @@ Behaviour (all required):
 5. Values are converted to JSON: `datetime` → `iso_z`, `date` → `YYYY-MM-DD`, `Decimal` → string, `bytes` → never
    allowed (raise `TypeError`; `json.dumps(..., allow_nan=False)`, so NaN / infinity raise `ValueError`; encrypted columns are recorded by their **decrypted** value through the sensitive path).
 6. If `actor.ip` and setting `privacy.record_ip` is `true` → insert `core_change_set_ips` with
-   `delete_after = occurred_at + privacy.ip_retention_days`.
+   `delete_after = occurred_at + privacy.ip_retention_days`. Both settings are always read from module
+   `"onboarding"` (§11), whatever the recorder's module — a `core` change set (settings, permissions) uses them too.
+   No stored row → the §11 default (`false`, `365`).
 7. `field` names are the snake_case column names. **Answer-set content** (answers, contacts, bank accounts, extra
    answers) is always recorded with `entity_type = "onboarding_answer_sets"`, `entity_id` = the answer set id and the
    paths `answers.<column>`, `contacts.<category>.<position>.<field>` (B12: one value per contact field —
@@ -1688,6 +1701,9 @@ def check_and_bump(row: Any, expected: int) -> None
     # session.get(Model, id, with_for_update=True, populate_existing=True) — B21: without populate_existing a copy
     # read earlier in the session is returned unchanged and an out-of-date lock_version would pass;
     # raises StaleRecord if row.lock_version != expected, else row.lock_version += 1
+def check_upsert_version(row: Any | None, expected: int | None) -> None
+    # stale rule for "upsert" changes (settings, permission defaults, permission overrides; B22): a row exists and
+    # expected is None, or no row exists and expected is not None, or the numbers differ → StaleRecord
 def bump(row: Any) -> None        # people's edits that carry no expected version (e.g. reason-only actions)
 ```
 
@@ -1725,8 +1741,13 @@ class SettingsService:
     def apply(self, changes: Sequence[SettingChange], recorder: ChangeRecorder) -> None
         # SettingChange(key, value=None, reset=False, lock_version=None); all-or-nothing:
         # validate everything first (collect all errors → SettingsInvalid([...])), then write;
-        # stale lock_version on any row → StaleRecord; reset deletes the row (history: removed)
+        # stale lock_version on any row → StaleRecord (rule in §10.7); reset deletes the row (history: removed)
 ```
+
+History actions (B22), settings and permission rows alike: a new row → `added`, an update → `changed`, a delete →
+`removed`; a change to the value already in effect writes nothing. Validation never raises anything but
+`SettingInvalid` for a bad value: a number too large for a float (`10**400`) is invalid, not an `OverflowError`; a
+range with only `min` or only `max` is checked on that side alone (the message names only the given limit).
 
 Validation per type: `bool` JSON true/false; `int` integer within min/max; `number` int or float within min/max;
 `string` non-empty, at most `max_length` characters (200 when `None`) — for strings the limits are lengths
@@ -1774,13 +1795,15 @@ class PermissionService:
     def set_defaults(self, changes: Sequence[PermissionChange], recorder: ChangeRecorder) -> None
         # PermissionChange(key, allowed: bool | None, lock_version: int | None); None deletes the default row
     def set_overrides(self, admin_user_id: str, changes: Sequence[OverrideChange], recorder: ChangeRecorder) -> None
-        # OverrideChange(key, allowed: bool | None); None deletes the row (history: removed)
+        # OverrideChange(key, allowed: bool | None, lock_version: int | None); None deletes the row (history: removed)
+        # both: stale rule of §10.7 per row (B22; API §16 PATCH /admins/{userId}/permissions)
 ```
 
 Resolution: confirmed superadmin → everything (`source = "superadmin"`); `always_on` key → `True` (`always_on`);
 `core_admin_permissions` row → its value (`admin`); `core_permission_defaults` row → its value (`default`);
 else `admin_default` (`code`). Unknown keys raise `UnknownPermission`. Setting an `always_on` key to `false` raises
-`PermissionInvalid`. Results cached per request only (no cross-request cache).
+`PermissionInvalid`. Results cached per request only (no cross-request cache). `description` = `label` (§12 has no
+description column).
 
 ### 10.10 `core/node_admins.py`
 
@@ -1822,7 +1845,8 @@ class BlobStore(Protocol):
     def get(self, key: str) -> bytes            # raises BlobMissing
     def delete(self, key: str) -> None          # idempotent
 
-class LocalBlobStore:  # root = STORAGE_LOCAL_DIR; key → root / key (reject "..", absolute keys); atomic write (tmp + replace)
+class LocalBlobStore:  # root = STORAGE_LOCAL_DIR; key → root / key (reject "..", absolute keys); atomic write:
+                       # tmp, flush + os.fsync(tmp), os.replace, then fsync the folder (POSIX only; skipped on Windows)
 class S3BlobStore:     # boto3 client; bucket = S3_BUCKET; ServerSideEncryption="AES256" on put
 
 def get_blob_store(settings: Settings) -> BlobStore
@@ -1833,24 +1857,30 @@ class FileService:
              data: bytes, key_folder: str | None = None, delete_after: datetime | None = None,
              created_by: str | None = None) -> CoreFile
     def read(self, file: CoreFile) -> bytes              # raises FileContentDeleted if content_deleted_at is set
-    def delete_content(self, file: CoreFile) -> None     # store.delete + content_deleted_at = utcnow()
+    def delete_content(self, file: CoreFile) -> None     # content_deleted_at = utcnow(); store.delete after commit (B22)
     def reencrypt(self, file: CoreFile) -> None          # read, re-encrypt with the current key, put, update enc_key_id
 
 def sniff_content_type(data: bytes, filename: str) -> str
     # %PDF- → application/pdf; \x89PNG\r\n\x1a\n → image/png; \xff\xd8\xff → image/jpeg;
     # PK\x03\x04 and the zip contains "[Content_Types].xml" and a name starting "xl/" →
     #   application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;
-    # otherwise application/octet-stream (filename is ignored except for raw_email → message/rfc822)
+    # a filename ending ".eml" → message/rfc822; otherwise application/octet-stream (the filename is used for
+    # nothing else; save() always stores raw_email as message/rfc822)
 ```
 
 `save`: checks the purpose limit (5 MiB / 25 MiB) → `FileTooLarge`; computes `sha256` of the plaintext; encrypts with
 `Crypto.encrypt_bytes`; key = `{prefix}/{module}/{folder}/{id}` where `folder` = `key_folder` if given, else
 `attachments/YYYY/MM`, `raw-emails/YYYY/MM` or `imports/YYYY/MM` (UTC year/month); `prefix` = `S3_PREFIX` for s3,
-`""` for local (no leading slash); stores the blob **before** inserting the row; filename is cut to 255 characters and
-path separators removed. **Rolled-back transactions (B16):** `save` appends the key to
-`session.info["pyservices_new_blobs"]`; `get_session` (§10.1) and `run_job` (§10.12) delete those blobs when the
-transaction rolls back (best effort; a failure is logged as WARNING `blob_cleanup_failed` with the key only), and clear
-the list on commit. Form uploads pass `key_folder = f"form-uploads/{email_id}"`; a form submission may only
+`""` for local (no leading slash); stores the blob **before** inserting the row; filename: path separators and
+control characters (< 0x20, 0x7f) removed, stripped, cut to 255 characters, `file` when nothing is left. Raw emails
+are always stored as `message/rfc822`. **Rolled-back transactions (B16, B22):** `save` appends `(store, key)` to
+`session.info["pyservices_new_blobs"]` — each entry keeps its own store, and nothing is ever deleted at save time.
+Session events (`after_commit`, `after_rollback`, registered once per session by `save` / `delete_content`) do the
+rest: on rollback the new blobs are deleted (best effort; a failure is logged as WARNING `blob_cleanup_failed` with
+the key only); on commit the list is cleared. `delete_content` likewise appends `(store, key)` to
+`session.info["pyservices_deleted_blobs"]`: deleted **after** the commit (failure → the same WARNING; an encrypted
+leftover is retried by the retention job), forgotten on rollback. A session closed without commit or rollback leaves
+an unused encrypted blob (no caller does this; comment only). Form uploads pass `key_folder = f"form-uploads/{email_id}"`; a form submission may only
 reference files stored under **its own email's** folder (`…/onboarding/form-uploads/<email_id>/`) — any other file id
 is refused (API §21.4). `S3BlobStore` runs with PyServices' own IAM user limited to `S3_BUCKET`/`S3_PREFIX` (§3).
 
@@ -1899,7 +1929,10 @@ returns true (F7); manual runs are always run.
 5. Call `fn(ctx)` with a `Session(bind=connection)`. The job commits its own units of work.
 6. Success → `status='succeeded'`, `summary=ctx.summary`, `finished_at`; exception → rollback, `status='failed'`,
    `error = f"{type(e).__name__}"` plus a safe message (never the exception text of SMTP/IMAP/DB errors that may
-   contain addresses or values: use `type(e).__name__` only), commit.
+   contain addresses or values: use `type(e).__name__` only), commit. Logging (B22): a database error anywhere in the
+   chain (`logging.contains_db_error`) is logged as `db_error_summary` only, without `exc_info`; any other error with
+   `exc_info`. Job code therefore never puts an address or value in an exception message.
+   Errors before step 5 (lock, database down) propagate to the worker loop (API §23).
 7. `finally`: `SELECT RELEASE_LOCK(L)`; close the connection only if step 1 opened it.
 
 ### 10.13 `core/cli.py` — `pyservices` command
@@ -1912,12 +1945,14 @@ pyservices superadmins revoke  <userId> --reason "<text>"
 
 - argparse; exit code 0 on success, 2 on usage errors, 1 on refusal (message on stderr, no secrets).
 - `confirm`: Node lookup (`lookup_live`) must return exactly one admin with `role = 'superadmin'`, else refuse
-  ("not a live Node superadmin"). Upsert `core_superadmins` (`active = TRUE`, `reason`), history change set
+  ("not a live Node superadmin"). Upsert `core_superadmins` with Node's spelling of the id (`admin.user_id`, not the
+  typed one; B22) (`active = TRUE`, `reason`); already active → exit 0 "nothing changed", no history; history change set
   `source='superadmins'`, actor `Actor(type="system", name="cli")`, field change `active` false/None → true.
 - `revoke`: requires an existing active row; sets `active = FALSE`; history likewise. (The CLI **may** revoke the last
   superadmin; the API may not.)
 - `list`: prints `userId, active, reason, updated_at` and whether the user is currently a live Node superadmin.
-- Uses `DATABASE_URL` (app user).
+- Uses `DATABASE_URL` (app user); missing `DATABASE_URL` / `NODE_DB_NAME` → exit 1 naming the key only. Database
+  errors are caught and printed / logged as `db_error_summary` only.
 
 ### 10.14 `core/exceptions.py`
 

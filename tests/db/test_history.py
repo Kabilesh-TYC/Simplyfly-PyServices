@@ -226,6 +226,14 @@ def test_ip_row_only_when_record_ip_is_true(db_session: Session):
     assert _ip_row(db_session, recorder) is None
 
 
+def test_core_recorder_reads_the_onboarding_privacy_settings(db_session: Session):
+    _set_setting(db_session, "privacy.record_ip", True)  # stored under module "onboarding" (§10.6 rule 6)
+    recorder = _recorder(db_session, Actor(type="admin", user_id="admin-7", ip="203.0.113.9"), module="core")
+    recorder.changed("core_settings", ENTITY_ID, "mailing.enabled", "mailing.enabled", False, True)
+    row = _ip_row(db_session, recorder)
+    assert (row.ip_address, row.delete_after) == ("203.0.113.9", NOW + timedelta(days=365))
+
+
 def test_restore_recorder_requires_reason_and_restore_of(db_session: Session):
     original = _recorder(db_session, ADMIN)
     original.changed("onboarding_airports", ENTITY_ID, None, "city", "A", "B")

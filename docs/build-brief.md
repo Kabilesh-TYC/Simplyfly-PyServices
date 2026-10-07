@@ -237,6 +237,11 @@ Read first: prd-database.md §0, §0.1 (F7), §7.1–§7.3, §7.8, §7.10, §7.1
 default, group and meaning), §12, §14, §15, §16.
 
 Build exactly:
+- First, from the DB4 review: core/history.py reads `privacy.record_ip` / `privacy.ip_retention_days` from module
+  "onboarding" whatever the recorder's module (§10.6 rule 6), with a test: a `core` recorder with an actor IP stores
+  an IP row when the onboarding setting is true. The worker (run_job) and the CLI catch database errors themselves
+  and log them only via `exc_info` / `db_error_summary` (§10.1 B21 note) — never `%s` of the exception — with a test
+  that a duplicate-key error in the CLI prints no value.
 - §10.8 core/settings_registry.py (SettingDef incl. max_length) + §11 catalogue in
   modules/onboarding/settings_defs.py; `description` of each setting = its Meaning text in §11.
 - §10.9 core/permissions.py + §12 catalogue in modules/onboarding/permission_defs.py.
@@ -257,6 +262,9 @@ Report: files, test summary, a §15 checklist with each item ticked or explained
 ```
 
 Commit: `Add settings, permissions, Node admin lookup, storage, jobs and CLI`.
+
+PRD v2.3.2 (B22) came out of the DB5 build and review: the fixes are in the DB5 follow-up message, not in the prompt
+above (a fresh DB5 run would build v2.3.2 directly from §10.7–§10.13).
 
 ---
 

@@ -62,6 +62,12 @@ def _chain(exc: BaseException) -> list[BaseException]:
     return chain[::-1]
 
 
+def contains_db_error(exc: BaseException) -> bool:
+    """Whether a database error is anywhere in the exception's cause / context chain. Code that logs such an exception
+    passes ``db_error_summary`` instead of ``exc_info``, so no formatter (pytest's included) can print the message."""
+    return any(_is_db_error(link) for link in _chain(exc))
+
+
 def format_exception_safely(exc: BaseException) -> str:
     """Like ``traceback.format_exception``, but a database error in the chain shows ``db_error_summary`` only."""
     lines: list[str] = []

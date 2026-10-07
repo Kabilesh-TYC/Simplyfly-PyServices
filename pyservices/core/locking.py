@@ -20,6 +20,13 @@ def check_and_bump(row: Any, expected: int) -> None:
     row.lock_version += 1
 
 
+def check_upsert_version(row: Any | None, expected: int | None) -> None:
+    """The stale rule for "upsert" changes (settings, permission defaults and overrides; B22): ``StaleRecord`` when a
+    row exists and ``expected`` is None, no row exists and ``expected`` is not None, or the numbers differ."""
+    if (row.lock_version if row is not None else None) != expected:
+        raise StaleRecord("the record was changed by someone else; reload it and try again")
+
+
 def bump(row: Any) -> None:
     """For people's edits that carry no expected version (e.g. reason-only actions)."""
     row.lock_version += 1

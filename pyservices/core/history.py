@@ -36,6 +36,7 @@ from pyservices.core.models.core import (
 _TRUNCATED = "__truncated__"
 _RECORD_IP = "privacy.record_ip"
 _IP_RETENTION_DAYS = "privacy.ip_retention_days"
+_PRIVACY_MODULE = "onboarding"  # rule 6: the privacy settings are always read from this module (§11)
 _IP_RETENTION_DEFAULT = 365  # §11
 _LABEL_MAX = 255  # core_field_changes.entity_label VARCHAR(255)
 _FIELD_MAX = 100  # core_field_changes.field VARCHAR(100) ascii
@@ -175,6 +176,11 @@ class ChangeRecorder:
     def change_set_id(self) -> str | None:
         """None until the first record call."""
         return self._change_set_id
+
+    @property
+    def actor(self) -> Actor:
+        """Who the changes are recorded for (services take ``created_by`` / ``updated_by`` from it)."""
+        return self._actor
 
     def added(self, entity_type: str, entity_id: str, label: str | None, values: Mapping[str, Any]) -> None:
         """One ``added`` row per key whose value is not None."""
@@ -316,7 +322,8 @@ class ChangeRecorder:
         return change_set.id
 
     def _setting(self, key: str) -> Any:
-        """The stored value of the module's setting ``key``; None when no row exists (the code default applies)."""
+        """The stored value of the privacy setting ``key`` of module "onboarding", whatever the recorder's module
+        (rule 6); None when no row exists (the code default applies)."""
         return self._session.scalar(
-            select(CoreSetting.value).where(CoreSetting.module == self._module, CoreSetting.setting_key == key)
+            select(CoreSetting.value).where(CoreSetting.module == _PRIVACY_MODULE, CoreSetting.setting_key == key)
         )
