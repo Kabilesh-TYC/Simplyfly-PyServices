@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.2 · 2026-10-07 · for `prd-database.md` v2.2.1 and `prd-api.md` v2.2 |
+| Version | 1.3 · 2026-10-07 · for `prd-database.md` v2.2.2 and `prd-api.md` v2.2 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -125,6 +125,8 @@ specifies; stop and report section numbers for genuine gaps.
 Read first: prd-database.md §0, §0.1, §6, §7 (all of it), §9.1, §13, §14.
 
 Build exactly:
+- First bring the phase-1 code in line with PRD v2.2.2: core/db.py `job_connection(engine: Engine | None = None)`
+  (§10.1), and the HMAC_KEYS id check `^[a-z0-9]{1,20}$`, entries split at the first `:` (§3), with a test for each.
 - §6 SQLAlchemy Base with the naming convention (core/models/__init__.py).
 - The 11 core models (core/models/core.py) matching the §7 DDL column for column.
 - migrations/versions/0001_initial.py, part 1: every §7 statement **verbatim** (op.execute with the exact SQL, in the

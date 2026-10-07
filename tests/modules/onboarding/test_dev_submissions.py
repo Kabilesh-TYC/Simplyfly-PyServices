@@ -114,7 +114,8 @@ def test_link_variant_has_no_token(client, store):
 
 def test_tokens_survive_a_new_store_instance(client, store):
     token = send(client)["token"]
-    assert SubmissionStore(root=store.root).get_token(token) is not None  # e.g. after a --reload restart
+    # A second store on the same folder, e.g. after a --reload restart (same fake clock: the token is not expired).
+    assert SubmissionStore(root=store.root, clock=store.clock).get_token(token) is not None
 
 
 # --- Capture ------------------------------------------------------------------------------------

@@ -2,11 +2,16 @@
 
 | | |
 |---|---|
-| Version | 2.2.1 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, no DDL change |
+| Version | 2.2.2 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings; no further DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.2.2** (DB1 findings, decision B18; no DDL change):
+
+- `job_connection(engine: Engine | None = None)`, so `run_job(engine=…)` can pass its engine (§10.1, §10.12).
+- `HMAC_KEYS` ids follow the `ENCRYPTION_KEYS` id rule `^[a-z0-9]{1,20}$`; entries split at the first `:` (§3).
 
 **Changes in v2.2.1** (B0 pre-flight findings, decision B18; no DDL change):
 
@@ -142,7 +147,7 @@ values** (comments as shown). Never log any of them.
 | `TEST_NODE_DB_NAME` | same regex | tests | Stand-in Node database for tests, default `pyservices_test_node` |
 | `ACCESS_TOKEN_SECRET` | string | yes | Node's access-token secret (HS256) |
 | `ENCRYPTION_KEYS` | `id:key[,id:key…]`, id `^[a-z0-9]{1,20}$`, key = Fernet key | yes | **First entry is the current key** (encrypts); all entries decrypt |
-| `HMAC_KEYS` | `id:base64[,…]`, ≥ 32 decoded bytes each | yes | First entry is current |
+| `HMAC_KEYS` | `id:base64[,…]`, id `^[a-z0-9]{1,20}$` (same rule as `ENCRYPTION_KEYS`; fits `hmac_key_id VARCHAR(20)`), each entry split at its **first** `:` (base64 never contains `:`), ≥ 32 decoded bytes each | yes | First entry is current |
 | `STORAGE_BACKEND` | `local` · `s3` | yes | Default `local` |
 | `STORAGE_LOCAL_DIR` | path | local | Default `out/storage` (relative to the PyServices folder) |
 | `S3_BUCKET` | string | s3 | |
@@ -1354,7 +1359,8 @@ def get_session_factory() -> Callable[[], Session]
     # "failed" status, API §19.5); returns SessionLocal. Tests override it (and get_session) to bind to the test
     # connection with join_transaction_mode="create_savepoint", so nothing is committed to the test database (B16).
 @contextmanager
-def job_connection() -> Iterator[Connection]     # one dedicated connection for a whole job run (§10.12)
+def job_connection(engine: Engine | None = None) -> Iterator[Connection]
+    # one dedicated connection for a whole job run (§10.12); engine None = get_engine()
 ```
 
 `make_engine` rules (all required):
@@ -1775,7 +1781,7 @@ returns true (F7); manual runs are always run.
 
 1. Connection: `connection` if given (tests pass the test connection inside its outer transaction; the session below
    then uses `join_transaction_mode="create_savepoint"`, so the job's commits are savepoints that the test rolls back —
-   B16); else open `job_connection()` on `engine` or `get_engine()` (a new connection, not from a request).
+   B16); else open `job_connection(engine)` (`None` = `get_engine()`; a new connection, not from a request).
 2. `L = lock_name(connection, module, job)` — the name includes the database and the module, so a development and a
    test database on one server never block each other. `SELECT GET_LOCK(L, 0)`.
 3. Lock not obtained (`0`/`NULL`): manual run (`run_id` given) → leave it `queued` (the worker tries again on its next
@@ -1934,13 +1940,13 @@ Permission defaults and per-admin overrides are written only by confirmed supera
 One Claude session prompt per phase. Each phase ends green (`uv run pytest`, `uv run ruff check .`,
 `uv run ruff format --check .`).
 
-| Phase | Build | Done when |
-|---|---|---|
-| 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB |
-| 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass |
-| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9 | `test_schema.py` complete; upgrade → downgrade → upgrade works |
-| 4 | §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass |
-| 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass |
+| Phase | Build | Done when | Status |
+|---|---|---|---|
+| 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB | **Done** 2026-10-07 (`26aad81`). The two v2.2.2 follow-ups (`job_connection(engine=None)`, `HMAC_KEYS` id test) are built at the start of phase 2 |
+| 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass | Not started |
+| 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9 | `test_schema.py` complete; upgrade → downgrade → upgrade works | Not started |
+| 4 | §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | Not started |
+| 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass | Not started |
 
 `0001_initial` is **one** migration file containing, in order: §7, §8, §9, §9.1. Phases 2–3 build it up; it is not
 applied anywhere but the test database until phase 3 is done.
