@@ -726,7 +726,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.35" },
     { name = "cryptography", specifier = ">=43" },
     { name = "css-inline" },
-    { name = "fastapi" },
+    { name = "fastapi", specifier = ">=0.121.1" },
     { name = "jinja2" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings" },

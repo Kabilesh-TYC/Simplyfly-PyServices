@@ -12,16 +12,17 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, inspect, make_url, text
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
 from pyservices.core.config import _DB_NAME_RE, PROJECT_ROOT, get_settings
-from pyservices.core.db import make_engine
+from pyservices.core.db import VERSION_TABLE, make_engine
 from pyservices.core.ids import new_id
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange
 
 DB_TESTS_DIR = Path(__file__).resolve().parent
+_OURS = "^(core|onboarding)_"  # the tables (and their triggers) the migrations create
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -50,8 +51,66 @@ def alembic_config() -> Config:
     return _alembic_config(settings.test_database_url.get_secret_value())
 
 
+def _drop_leftovers(url: str) -> None:
+    """Drops every ``core_*`` / ``onboarding_*`` trigger and table and empties the version table (test database only).
+
+    A migration that stopped part-way leaves what it created without a version row (MySQL commits each DDL statement),
+    so neither ``downgrade`` nor ``upgrade`` can run. Nothing outside those prefixes is touched.
+    """
+    engine = make_engine(url)
+    try:
+        with engine.connect() as connection:
+            if connection.execute(text("SELECT DATABASE()")).scalar_one() != make_url(url).database:
+                raise RuntimeError("refusing to clean a database other than the test database")
+            ours = {"ours": _OURS}
+            triggers = connection.scalars(
+                text(
+                    "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS "
+                    "WHERE TRIGGER_SCHEMA = DATABASE() AND REGEXP_LIKE(EVENT_OBJECT_TABLE, :ours, 'c')"
+                ),
+                ours,
+            ).all()
+            tables = connection.scalars(
+                text(
+                    "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_TYPE = 'BASE TABLE' AND REGEXP_LIKE(TABLE_NAME, :ours, 'c')"
+                ),
+                ours,
+            ).all()
+            for name in triggers:
+                connection.execute(text(f"DROP TRIGGER `{name}`"))
+            connection.execute(text("SET FOREIGN_KEY_CHECKS = 0"))  # the §9 foreign keys are circular
+            try:
+                for name in tables:
+                    connection.execute(text(f"DROP TABLE `{name}`"))
+            finally:
+                connection.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+            if inspect(connection).has_table(VERSION_TABLE):
+                connection.execute(text(f"DELETE FROM {VERSION_TABLE}"))
+            connection.commit()
+    finally:
+        engine.dispose()
+
+
+def _rebuild_schema(config: Config, url: str) -> None:
+    """``downgrade base`` then ``upgrade head``; after a failure, drop the leftovers and upgrade once more (B19)."""
+    try:
+        command.downgrade(config, "base")
+        command.upgrade(config, "head")
+    except Exception:  # any failure (§14.1): a failed statement, or e.g. a version row Alembic does not know
+        _drop_leftovers(url)
+        command.upgrade(config, "head")
+
+
 @pytest.fixture(scope="session")
-def test_engine(alembic_config: Config) -> Iterator[Engine]:
+def rebuild_schema(alembic_config: Config) -> Callable[[], None]:
+    """Rebuilds the test schema like ``test_engine`` does, including the leftover clean-up."""
+    url = get_settings().test_database_url.get_secret_value()
+    return lambda: _rebuild_schema(alembic_config, url)
+
+
+@pytest.fixture(scope="session")
+def test_engine(rebuild_schema: Callable[[], None]) -> Iterator[Engine]:
     """Rebuilds the test schema (``alembic downgrade base`` then ``upgrade head``) and the stand-in Node table."""
     settings = get_settings()
     url = settings.test_database_url.get_secret_value()
@@ -59,8 +118,7 @@ def test_engine(alembic_config: Config) -> Iterator[Engine]:
     if not _DB_NAME_RE.fullmatch(node_db_name):  # it is placed in SQL below
         raise ValueError("TEST_NODE_DB_NAME is malformed")
 
-    command.downgrade(alembic_config, "base")
-    command.upgrade(alembic_config, "head")
+    rebuild_schema()
 
     engine = make_engine(url)
     with engine.begin() as connection:

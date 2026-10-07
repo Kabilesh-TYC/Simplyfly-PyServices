@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import pyservices
@@ -222,3 +224,37 @@ def test_job_connection_defaults_to_get_engine(mocker):
     with db.job_connection() as connection:
         assert connection is get_engine.return_value.connect.return_value.__enter__.return_value
     get_engine.assert_called_once_with()
+
+
+# --- PRD database §10.1 (B19): the pool and DbSession ---
+
+
+def test_make_engine_pool_arguments(mocker):
+    create_engine = mocker.patch.object(db, "create_engine", wraps=db.create_engine)
+    engine = db.make_engine("mysql+pymysql://user:pw@127.0.0.1:3306/none?charset=utf8mb4")  # never connects
+    engine.dispose()
+    options = create_engine.call_args.kwargs
+    assert {k: options[k] for k in ("pool_size", "max_overflow", "pool_timeout")} == {
+        "pool_size": 10,
+        "max_overflow": 10,
+        "pool_timeout": 10,
+    }
+    assert (options["pool_pre_ping"], options["pool_recycle"]) == (True, 1800)
+    assert "reset_on_return" not in options  # rollback only, never a connection reset (keeps UTC)
+
+
+def test_db_session_commit_failure_is_not_answered_with_200(mocker):
+    session = mocker.MagicMock()
+    session.commit.side_effect = RuntimeError("commit failed")
+    mocker.patch.object(db, "SessionLocal", return_value=session)
+    app = FastAPI()
+
+    @app.post("/things")
+    def create_thing(session: db.DbSession) -> dict:
+        return {"ok": True}
+
+    # With the default dependency scope the commit would run after the response is sent, and this would be a 200.
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.post("/things").status_code == 500
+    session.rollback.assert_called_once_with()
+    session.close.assert_called_once_with()

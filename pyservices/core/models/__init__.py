@@ -48,9 +48,14 @@ def Check(sql: str, name: str) -> CheckConstraint:
     return CheckConstraint(sql, name=conv(name))
 
 
+def CodeChar(length: int) -> mysql.CHAR:
+    """``CHAR(n) CHARACTER SET ascii COLLATE ascii_bin`` (fixed-length codes such as ICAO / IATA)."""
+    return mysql.CHAR(length, charset="ascii", collation="ascii_bin")
+
+
 def Id() -> mysql.CHAR:
     """``CHAR(36) CHARACTER SET ascii COLLATE ascii_bin`` (ids and every reference to one)."""
-    return mysql.CHAR(36, charset="ascii", collation="ascii_bin")
+    return CodeChar(36)
 
 
 def Code(length: int) -> mysql.VARCHAR:

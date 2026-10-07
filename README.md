@@ -61,8 +61,8 @@ that `uv sync` creates. With a non-editable install (a built wheel), you must se
 
 PyServices uses MySQL 8.0.16 or later, its own database `pyservices`, and reads six columns of Node's `Admins` table
 for logins (nothing else of Node). The databases and users are created once, by hand, with the SQL below. The tables
-are not created by hand: `uv run alembic upgrade head` creates them from the migrations (available after build step
-DB3, see `docs/build-brief.md`).
+are not created by hand: `uv run alembic upgrade head` creates them (27 tables and 6 history triggers) from the
+migrations.
 
 | Database | What it is |
 |---|---|
@@ -133,6 +133,27 @@ administrator also creates the tables, once per release, before the new version 
 ```sh
 uv run alembic -x url="mysql+pymysql://<admin>:<password>@<host>:3306/pyservices?charset=utf8mb4" upgrade head
 ```
+
+Before migrating a server for the first time, check that the migrator may create triggers: create and drop a test
+trigger as that user.
+
+### If a migration stopped part-way
+
+MySQL commits each `CREATE` / `ALTER` / `DROP` at once, so a migration that fails part-way (lost connection, missing
+trigger rights, a table locked for more than 30 s) leaves what it already created, without a version row. After that
+`upgrade` fails with "table already exists" and `downgrade` does nothing. As the migrator:
+
+1. Look at what exists: `SHOW TABLES;`, `SHOW TRIGGERS;`, `SELECT * FROM alembic_version_pyservices;`.
+2. Fix the cause (rights, connection, the lock).
+3. For `0001_initial` on a database **without data**: drop the triggers that exist, `SET FOREIGN_KEY_CHECKS = 0;`,
+   drop the `core_*` / `onboarding_*` tables, `SET FOREIGN_KEY_CHECKS = 1;`, empty the version table
+   (`DELETE FROM alembic_version_pyservices;`), then `uv run alembic upgrade head`.
+   For a later migration: undo only the statements of that migration that ran (compare with its `upgrade()`), then
+   `uv run alembic upgrade head`.
+
+Never drop tables that hold data without a backup. The test database cleans itself: when `downgrade` or `upgrade`
+fails at the start of a test run, the fixtures drop the `core_*` / `onboarding_*` tables and triggers of
+`pyservices_test` and upgrade again.
 
 The server's `.env` holds only `DATABASE_URL` (the app user), never an administrator password.
 

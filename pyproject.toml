@@ -9,7 +9,7 @@ description = "SimplyFly Python services: one FastAPI app with a module per feat
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi",
+    "fastapi>=0.121.1",
     "uvicorn[standard]",
     "pydantic>=2",
     "pydantic-settings",

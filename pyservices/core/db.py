@@ -1,14 +1,16 @@
 """Engine, sessions and the job connection (PRD database §10.1).
 
 Every connection runs in UTC (``SET time_zone = '+00:00'``, both as the PyMySQL init command and in a connect
-listener) with ``READ COMMITTED``. URLs are never logged.
+listener) with ``READ COMMITTED``. It stays in UTC because nothing changes it: no code runs ``SET time_zone``, and
+returned connections are reset by rollback only (the default ``reset_on_return``). URLs are never logged.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any
+from typing import Annotated, Any
 
+from fastapi import Depends
 from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,6 +18,7 @@ from pyservices.core.config import get_settings
 from pyservices.core.exceptions import ConfigMissing
 
 _SET_UTC = "SET time_zone = '+00:00'"
+VERSION_TABLE = "alembic_version_pyservices"  # Alembic's version table (§4)
 
 
 def make_engine(url: str) -> Engine:
@@ -23,6 +26,10 @@ def make_engine(url: str) -> Engine:
         url,
         pool_pre_ping=True,
         pool_recycle=1800,
+        # At most 20 connections per process; a caller that waits 10 s gets sqlalchemy.exc.TimeoutError (B19).
+        pool_size=10,
+        max_overflow=10,
+        pool_timeout=10,
         isolation_level="READ COMMITTED",
         echo=False,
         connect_args={"charset": "utf8mb4", "init_command": _SET_UTC},
@@ -72,9 +79,9 @@ def get_session() -> Iterator[Session]:
         session.close()
 
 
-def get_session_factory() -> Callable[[], Session]:
-    """FastAPI dependency for code that needs its own, separate transaction inside a request."""
-    return SessionLocal
+# How every route takes its session (B19). scope="function" runs the commit when the route function returns, before
+# the response is sent, so a failed commit reaches the error handlers and is never answered with 200.
+DbSession = Annotated[Session, Depends(get_session, scope="function")]
 
 
 @contextmanager

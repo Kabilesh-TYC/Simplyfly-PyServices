@@ -30,21 +30,31 @@ _NOW = text("CURRENT_TIMESTAMP(6)")
 _NOW_ON_UPDATE = text("CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)")
 
 
-def _created_at() -> MappedColumn[datetime]:
+def created_at_column() -> MappedColumn[datetime]:
     """``created_at``: set from the application clock on insert."""
     return mapped_column(UtcDateTime(), nullable=False, server_default=_NOW, default=utcnow)
+
+
+def updated_at_column() -> MappedColumn[datetime]:
+    """``updated_at``: set from the application clock on insert and on every update."""
+    return mapped_column(UtcDateTime(), nullable=False, server_default=_NOW_ON_UPDATE, default=utcnow, onupdate=utcnow)
 
 
 class StandardColumns:
     """The [std] columns: ``created_at``, ``created_by``, ``updated_at``, ``updated_by``, ``lock_version``."""
 
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
     created_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        UtcDateTime(), nullable=False, server_default=_NOW_ON_UPDATE, default=utcnow, onupdate=utcnow
-    )
+    updated_at: Mapped[datetime] = updated_at_column()
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     lock_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+
+
+class SoftDeleteColumns:
+    """``deleted_at``, ``deleted_by`` (airports and recipients, D9), placed after the [std] columns (``sort_order``)."""
+
+    deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, sort_order=1)
+    deleted_by: Mapped[str | None] = mapped_column(String(255), nullable=True, sort_order=1)
 
 
 class CoreSetting(StandardColumns, Base):
@@ -124,7 +134,7 @@ class CoreChangeSet(Base):
     related_type: Mapped[str | None] = mapped_column(Code(50), nullable=True)
     related_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
     restore_of_change_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreChangeSetIp(Base):
@@ -137,7 +147,7 @@ class CoreChangeSetIp(Base):
     change_set_id: Mapped[str] = mapped_column(Id(), primary_key=True)
     ip_address: Mapped[str] = mapped_column(Ascii(45), nullable=False)
     delete_after: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreFieldChange(Base):
@@ -160,7 +170,7 @@ class CoreFieldChange(Base):
     old_value: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     new_value: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     is_sensitive: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreFieldChangeSecret(Base):
@@ -174,7 +184,7 @@ class CoreFieldChangeSecret(Base):
     old_value_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(1536), nullable=True)
     new_value_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(1536), nullable=True)
     enc_key_id: Mapped[str] = mapped_column(Ascii(20), nullable=False)
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreFile(StandardColumns, Base):
@@ -234,7 +244,7 @@ class CoreAiCall(Base):
     masked_values_count: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreJobRun(Base):
@@ -267,7 +277,7 @@ class CoreJobRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     summary: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    created_at: Mapped[datetime] = _created_at()
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CoreSuperadmin(StandardColumns, Base):

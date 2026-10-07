@@ -1,27 +1,42 @@
-"""Schema tests (PRD database §14.2 ``test_schema.py``), core part (§7); phase 3 adds the onboarding part."""
+"""Schema tests (PRD database §14.2 ``test_schema.py``): the 27 tables of §7–§9, the migration, refusals and UTC."""
 
+import os
 import re
+import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, String, event, inspect, text
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
+from pyservices.core.db import VERSION_TABLE
 from pyservices.core.ids import new_id
 from pyservices.core.models import Base
 from pyservices.core.models.core import (
     CoreAdminPermission,
+    CoreFile,
     CoreJobRun,
     CorePermissionDefault,
     CoreSetting,
 )
-
-VERSION_TABLE = "alembic_version_pyservices"
+from pyservices.modules.onboarding.models import (
+    OnboardingAirport,
+    OnboardingAirportMailing,
+    OnboardingAnswerBankAccount,
+    OnboardingAnswerContact,
+    OnboardingAnswerSet,
+    OnboardingCycle,
+    OnboardingEmail,
+    OnboardingImport,
+    OnboardingRecipient,
+)
 
 # Every constraint and index name of §7, per table (PRIMARY KEY excluded).
 CORE_CONSTRAINTS = {
@@ -82,7 +97,210 @@ CORE_CONSTRAINTS = {
     },
     "core_superadmins": {"uq_core_superadmins_user"},
 }
-CORE_TABLES = set(CORE_CONSTRAINTS)
+# Every constraint and index name of §8 and §9, per table (PRIMARY KEY excluded).
+ONBOARDING_CONSTRAINTS = {
+    "onboarding_imports": {
+        "uq_onboarding_imports_one_open",
+        "ix_onboarding_imports_created",
+        "fk_oim_file",
+        "fk_oim_change_set",
+        "ck_oim_status",
+    },
+    "onboarding_airports": {
+        "uq_onboarding_airports_icao",
+        "uq_onboarding_airports_iata",
+        "ix_onboarding_airports_state",
+        "ix_onboarding_airports_operator_type",
+        "ix_onboarding_airports_active_contactable",
+        "ix_onboarding_airports_current_set",
+        "fk_oa_source_import",
+        "ck_oa_icao",
+        "ck_oa_iata",
+        "ck_oa_operator_type",
+        "ck_oa_source",
+        "ck_oa_not_contactable_reason",
+        "fk_oa_current_answer_set",
+    },
+    "onboarding_airport_mailing": {
+        "uq_onboarding_airport_mailing_airport",
+        "ix_onboarding_airport_mailing_due",
+        "fk_oam_airport",
+        "ck_oam_interval",
+        "ck_oam_pause_code",
+        "ck_oam_pause_source",
+        "ck_oam_pause_until_needs_code",
+        "ck_oam_pause_code_source_pair",
+        "ck_oam_next_kind",
+        "ck_oam_next_pair",
+    },
+    "onboarding_recipients": {
+        "uq_onboarding_recipients_live_email",
+        "ix_onboarding_recipients_email",
+        "ix_onboarding_recipients_airport_role",
+        "fk_orc_airport",
+        "fk_orc_source_import",
+        "ck_orc_designation",
+        "ck_orc_designation_other",
+        "ck_orc_mail_role",
+        "ck_orc_dnc_reason",
+        "ck_orc_source",
+        "ck_orc_bounce_count",
+    },
+    "onboarding_cycles": {
+        "uq_onboarding_cycles_id_airport",
+        "uq_onboarding_cycles_airport_number",
+        "uq_onboarding_cycles_one_open",
+        "ix_onboarding_cycles_closing_set",
+        "fk_ocy_airport",
+        "ck_ocy_number",
+        "ck_ocy_purpose",
+        "ck_ocy_status",
+        "ck_ocy_cancel_reason",
+        "ck_ocy_closed_at",
+        "ck_ocy_reminders",
+        "fk_ocy_closing_answer_set",
+    },
+    "onboarding_emails": {
+        "uq_onboarding_emails_id_airport",
+        "uq_onboarding_emails_message_id",
+        "uq_onboarding_emails_form_token",
+        "uq_onboarding_emails_reply_token",
+        "ix_onboarding_emails_status_queued",
+        "ix_onboarding_emails_sent",
+        "ix_onboarding_emails_airport_sent",
+        "ix_onboarding_emails_cycle",
+        "ix_onboarding_emails_answer_set",
+        "fk_oe_airport",
+        "fk_oe_cycle",
+        "ck_oe_kind",
+        "ck_oe_status",
+        "ck_oe_triggered_by",
+        "ck_oe_admin_has_user",
+        "ck_oe_cycle_required",
+        "ck_oe_notice_answer_set",
+        "ck_oe_notice_only_status",
+        "ck_oe_discard_reason",
+        "ck_oe_attempts",
+        "fk_oe_answer_set",
+    },
+    "onboarding_email_recipients": {
+        "uq_onboarding_email_recipients_email_address",
+        "ix_onboarding_email_recipients_recipient",
+        "fk_oer_email",
+        "fk_oer_recipient",
+        "ck_oer_role",
+    },
+    "onboarding_inbound_emails": {
+        "uq_onboarding_inbound_emails_imap",
+        "uq_onboarding_inbound_emails_event",
+        "uq_onboarding_inbound_emails_message_id",
+        "ix_onboarding_inbound_emails_match",
+        "ix_onboarding_inbound_emails_processing",
+        "ix_onboarding_inbound_emails_from",
+        "ix_onboarding_inbound_emails_retention",
+        "ix_onboarding_inbound_emails_airport",
+        "ix_onboarding_inbound_emails_matched_email",
+        "fk_oie_airport",
+        "fk_oie_email",
+        "fk_oie_ai_call",
+        "fk_oie_raw_file",
+        "ck_oie_received_via",
+        "ck_oie_kind",
+        "ck_oie_match_status",
+        "ck_oie_matched_by",
+        "ck_oie_matched_needs_airport",
+        "ck_oie_email_needs_airport",
+        "ck_oie_admin_match_user",
+        "ck_oie_processing",
+        "ck_oie_parse_method",
+        "ck_oie_body_key",
+    },
+    "onboarding_inbox_state": {"uq_onboarding_inbox_state_mailbox_folder"},
+    "onboarding_answer_sets": {
+        "uq_onboarding_answer_sets_id_airport",
+        "uq_onboarding_answer_sets_airport_version",
+        "ix_onboarding_answer_sets_status_submitted",
+        "ix_onboarding_answer_sets_airport_status",
+        "ix_onboarding_answer_sets_inbound",
+        "ix_onboarding_answer_sets_cycle",
+        "ix_onboarding_answer_sets_email",
+        "ix_onboarding_answer_sets_raw_retention",
+        "ix_onboarding_answer_sets_based_on",
+        "fk_oas_airport",
+        "fk_oas_cycle",
+        "fk_oas_email",
+        "fk_oas_inbound",
+        "fk_oas_based_on",
+        "ck_oas_channel",
+        "ck_oas_parse_method",
+        "ck_oas_channel_method",
+        "ck_oas_status",
+        "ck_oas_version_iff_confirmed",
+        "ck_oas_reject_note",
+        "ck_oas_payload_key",
+    },
+    "onboarding_answers": {"fk_oan_answer_set"},
+    "onboarding_answer_contacts": {
+        "uq_onboarding_answer_contacts_position",
+        "ix_onboarding_answer_contacts_email",
+        "ix_onboarding_answer_contacts_phone",
+        "fk_oac_answer_set",
+        "ck_oac_category",
+        "ck_oac_position",
+        "ck_oac_email_or_phone",
+        "ck_oac_slot_request_email",
+        "ck_oac_slot_followup_phone",
+    },
+    "onboarding_answer_bank_accounts": {
+        "uq_onboarding_answer_bank_accounts_position",
+        "ix_onboarding_answer_bank_accounts_hmac",
+        "ix_onboarding_answer_bank_accounts_latest",
+        "ix_onboarding_answer_bank_accounts_key",
+        "fk_oba_answer_set",
+        "ck_oba_purpose",
+        "ck_oba_position",
+        "ck_oba_fee_description",
+        "ck_oba_hmac_pair",
+        "ck_oba_validation_status",
+        "ck_oba_ack_reason",
+        "fk_oba_latest_validation",
+    },
+    "onboarding_bank_validations": {
+        "ix_onboarding_bank_validations_account",
+        "ix_onboarding_bank_validations_status_requested",
+        "ix_onboarding_bank_validations_requested",
+        "fk_obv_account",
+        "ck_obv_method",
+        "ck_obv_provider_needed",
+        "ck_obv_status",
+        "ck_obv_score",
+        "ck_obv_triggered_by",
+        "ck_obv_admin_has_user",
+        "ck_obv_enc_key",
+    },
+    "onboarding_attachments": {
+        "uq_onboarding_attachments_file",
+        "ix_onboarding_attachments_answer_set",
+        "ix_onboarding_attachments_inbound",
+        "fk_oat_file",
+        "fk_oat_answer_set",
+        "fk_oat_inbound",
+        "ck_oat_owner",
+        "ck_oat_source",
+        "ck_oat_source_owner",
+    },
+    "onboarding_import_rows": {
+        "uq_onboarding_import_rows_row",
+        "ix_onboarding_import_rows_action",
+        "fk_oir_import",
+        "fk_oir_airport",
+        "ck_oir_sheet",
+        "ck_oir_action",
+        "ck_oir_skip_reason",
+    },
+}
+CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS
+TABLES = set(CONSTRAINTS)
 
 _MYSQL = mysql.dialect()
 _TYPE_ALIASES = {"integer": "int", "bool": "tinyint(1)"}  # SQLAlchemy's name -> information_schema.COLUMN_TYPE
@@ -119,9 +337,9 @@ def _db_columns(connection, table: str) -> dict[str, dict]:
     )
     columns = {}
     for r in rows:
-        is_text = r.COLUMN_TYPE.startswith(("char", "varchar"))
+        is_text = r.CHARACTER_SET_NAME is not None  # MySQL names a character set for character columns only
         columns[r.COLUMN_NAME] = {
-            "type": r.COLUMN_TYPE,
+            "type": r.COLUMN_TYPE.replace(" ", ""),  # "tinyint unsigned"; the model side drops spaces too
             "nullable": r.IS_NULLABLE == "YES",
             "charset": r.CHARACTER_SET_NAME if is_text else None,
             "collation": r.COLLATION_NAME if is_text else None,
@@ -160,17 +378,46 @@ def _db_tables(connection) -> set[str]:
     return set(inspect(connection).get_table_names())
 
 
+def _db_trigger_count(connection) -> int:
+    sql = "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()"
+    return connection.execute(text(sql)).scalar_one()
+
+
+def _db_version(connection) -> str | None:
+    return connection.execute(text(f"SELECT version_num FROM {VERSION_TABLE}")).scalar_one_or_none()
+
+
+def _db_foreign_keys(connection) -> set[tuple[str, str]]:
+    sql = (
+        "SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'FOREIGN KEY'"
+    )
+    return {tuple(row) for row in connection.execute(text(sql))}
+
+
+def _model_foreign_keys() -> set[tuple[str, str]]:
+    return {(table.name, fk.name) for table in Base.metadata.tables.values() for fk in table.foreign_key_constraints}
+
+
+def _assert_full_schema(connection, *extra_tables: str) -> None:
+    """All 27 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``0001``."""
+    assert _db_tables(connection) == TABLES | {VERSION_TABLE, *extra_tables}
+    assert _db_foreign_keys(connection) == _model_foreign_keys()  # includes the four §9 keys
+    assert _db_trigger_count(connection) == 6
+    assert _db_version(connection) == "0001"
+
+
 # --- Tables, columns, constraints ----------------------------------------------------------------
 
 
-def test_core_tables_exist(test_engine: Engine):
+def test_27_tables_exist(test_engine: Engine):
+    assert len(TABLES) == 27
     with test_engine.connect() as connection:
-        tables = _db_tables(connection)
-    assert tables >= CORE_TABLES
-    assert tables - {VERSION_TABLE} == set(Base.metadata.tables)
+        _assert_full_schema(connection)
+    assert set(Base.metadata.tables) == TABLES
 
 
-@pytest.mark.parametrize("table", sorted(CORE_TABLES))
+@pytest.mark.parametrize("table", sorted(TABLES))
 def test_columns_equal_the_model(test_engine: Engine, table: str):
     with test_engine.connect() as connection:
         db_columns = _db_columns(connection, table)
@@ -179,26 +426,51 @@ def test_columns_equal_the_model(test_engine: Engine, table: str):
     assert db_columns == model_columns
 
 
-@pytest.mark.parametrize("table", sorted(CORE_TABLES))
+@pytest.mark.parametrize("table", sorted(TABLES))
 def test_constraint_names(test_engine: Engine, table: str):
     with test_engine.connect() as connection:
         db_names = _db_constraint_names(connection, table)
-    assert db_names == CORE_CONSTRAINTS[table]
-    assert _model_constraint_names(table) == CORE_CONSTRAINTS[table]
+    assert db_names == CONSTRAINTS[table]
+    assert _model_constraint_names(table) == CONSTRAINTS[table]
 
 
 def test_downgrade_base_leaves_no_table_and_upgrade_restores(test_engine: Engine, alembic_config: Config):
     command.downgrade(alembic_config, "base")
     try:
         with test_engine.connect() as connection:
-            assert _db_tables(connection) - {VERSION_TABLE} == set()
-            assert connection.execute(text(f"SELECT COUNT(*) FROM {VERSION_TABLE}")).scalar_one() == 0
-            triggers = "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()"
-            assert connection.execute(text(triggers)).scalar_one() == 0
+            assert _db_tables(connection) == {VERSION_TABLE}
+            assert _db_version(connection) is None
+            assert _db_trigger_count(connection) == 0
     finally:
         command.upgrade(alembic_config, "head")
     with test_engine.connect() as connection:
-        assert _db_tables(connection) >= CORE_TABLES
+        _assert_full_schema(connection)
+
+
+def test_leftover_clean_up_recovers_a_half_applied_schema(
+    test_engine: Engine, alembic_config: Config, rebuild_schema: Callable[[], None]
+):
+    migration = ScriptDirectory.from_config(alembic_config).get_revision("0001").module
+    command.downgrade(alembic_config, "base")
+    try:
+        with test_engine.connect() as connection:
+            connection.execute(text("CREATE TABLE keep_me (id INT PRIMARY KEY)"))  # not ours: must survive
+            # A migration that stopped after four tables and one trigger (MySQL committed each statement).
+            for statement in (*migration.CORE_TABLES[:4], migration.HISTORY_TRIGGERS[0]):
+                connection.execute(text(statement))
+        with pytest.raises(DBAPIError, match="already exists"):
+            command.upgrade(alembic_config, "head")
+
+        rebuild_schema()
+
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection, "keep_me")
+    except BaseException:
+        rebuild_schema()  # leave a usable schema for the other tests
+        raise
+    finally:
+        with test_engine.connect() as connection:
+            connection.execute(text("DROP TABLE IF EXISTS keep_me"))
 
 
 def test_migrations_set_a_short_lock_wait_timeout(test_engine: Engine, alembic_config: Config):
@@ -226,9 +498,11 @@ def test_fresh_connection_runs_in_utc(own_engine: Engine):
 # --- Refusals (core part) -------------------------------------------------------------------------
 
 
-def _assert_refused(session: Session, row: object, constraint: str) -> None:
+def _assert_refused(session: Session, row: object | None, constraint: str) -> None:
+    """Flushing ``row`` (or, with None, the pending changes) fails on ``constraint``; the session stays usable."""
     with pytest.raises(DBAPIError) as excinfo, session.begin_nested():
-        session.add(row)
+        if row is not None:
+            session.add(row)
         session.flush()
     assert constraint in str(excinfo.value.orig)
 
@@ -275,6 +549,260 @@ def test_view_permission_stored_as_false_refused(db_session: Session):
     db_session.add(CorePermissionDefault(id=new_id(), allowed=True, **view))
     db_session.add(CoreAdminPermission(id=new_id(), admin_user_id="7", allowed=True, **view))
     db_session.flush()
+
+
+# --- Refusals (onboarding part) -------------------------------------------------------------------
+# Rows are added and flushed one at a time (``_add``): the models have no relationships, so a single flush would not
+# order the inserts by their foreign keys.
+
+
+def _add(session: Session, *rows: object) -> None:
+    for row in rows:
+        session.add(row)
+        session.flush()
+
+
+def _airport(icao: str, **values) -> OnboardingAirport:
+    defaults = {
+        "id": new_id(),
+        "icao_code": icao,
+        "name": f"{icao} Test Airport",
+        "operator_name": "Test Operator",
+        "operator_type": "aai",
+        "state": "Test State",
+        "city": "Test City",
+        "atc_satco_applicable": False,
+        "email_contactable": True,
+        "source": "manual",
+    }
+    return OnboardingAirport(**(defaults | values))
+
+
+def _cycle(airport: OnboardingAirport, **values) -> OnboardingCycle:
+    defaults = {
+        "id": new_id(),
+        "airport_id": airport.id,
+        "cycle_number": 1,
+        "purpose": "first_request",
+        "status": "awaiting_answer",
+        "started_at": clock.utcnow(),
+    }
+    return OnboardingCycle(**(defaults | values))
+
+
+def _email(airport: OnboardingAirport, cycle: OnboardingCycle | None, **values) -> OnboardingEmail:
+    defaults = {
+        "id": new_id(),
+        "airport_id": airport.id,
+        "cycle_id": cycle.id if cycle else None,
+        "kind": "request",
+        "triggered_by": "system",
+        "template_key": "onboarding_request",
+        "template_version": "v3",
+        "render_context": {},
+        "subject": "Test subject",
+        "form_token_hash": os.urandom(32),
+        "reply_token_hash": os.urandom(32),
+        "link_expires_at": clock.utcnow(),
+        "message_id": f"<{uuid.uuid4().hex}@pyservices.test>",
+        "status": "queued",
+        "settings_snapshot": {"ignoreWindow": False},
+    }
+    return OnboardingEmail(**(defaults | values))
+
+
+def _answer_set(airport: OnboardingAirport, **values) -> OnboardingAnswerSet:
+    defaults = {
+        "id": new_id(),
+        "airport_id": airport.id,
+        "questionnaire_version": "v3",
+        "channel": "hosted_form",
+        "parse_method": "form",
+        "status": "needs_review",
+    }
+    return OnboardingAnswerSet(**(defaults | values))
+
+
+def _recipient(airport: OnboardingAirport, email: str, **values) -> OnboardingRecipient:
+    defaults = {
+        "id": new_id(),
+        "airport_id": airport.id,
+        "designation": "apd",
+        "email": email,
+        "mail_role": "to",
+        "source": "manual",
+    }
+    return OnboardingRecipient(**(defaults | values))
+
+
+def _file(**values) -> CoreFile:
+    file_id = new_id()
+    defaults = {
+        "id": file_id,
+        "module": "onboarding",
+        "purpose": "excel_import",
+        "storage_backend": "local",
+        "storage_key": f"test/{file_id}",
+        "original_filename": "test.xlsx",
+        "content_type": "application/octet-stream",
+        "size_bytes": 10,
+        "sha256": bytes(32),
+        "enc_key_id": "k1",
+    }
+    return CoreFile(**(defaults | values))
+
+
+@pytest.mark.parametrize("icao", ["vomm", "VOM1"])
+def test_invalid_icao_refused(db_session: Session, icao: str):
+    _assert_refused(db_session, _airport(icao), "ck_oa_icao")
+
+
+@pytest.mark.parametrize("iata", ["maa", "MA1"])
+def test_invalid_iata_refused(db_session: Session, iata: str):
+    _assert_refused(db_session, _airport("VOMM", iata_code=iata), "ck_oa_iata")
+
+
+def test_duplicate_icao_refused_even_when_soft_deleted(db_session: Session):
+    _add(db_session, _airport("VOMM", deleted_at=clock.utcnow()))
+    _assert_refused(db_session, _airport("VOMM"), "uq_onboarding_airports_icao")
+
+
+def test_duplicate_iata_refused(db_session: Session):
+    _add(db_session, _airport("VOMM", iata_code="MAA"))
+    _assert_refused(db_session, _airport("VOBL", iata_code="MAA"), "uq_onboarding_airports_iata")
+    _add(db_session, _airport("VOBG"), _airport("VOHS"))  # several airports without IATA are fine
+
+
+def test_not_contactable_without_reason_refused(db_session: Session):
+    _assert_refused(db_session, _airport("VOMM", email_contactable=False), "ck_oa_not_contactable_reason")
+    _add(db_session, _airport("VOMM", email_contactable=False, not_contactable_reason="No email address"))
+
+
+def test_paused_until_without_pause_code_refused(db_session: Session):
+    airport = _airport("VOMM")
+    _add(db_session, airport)
+    mailing = {"airport_id": airport.id, "auto_mailing_enabled": True, "paused_until": clock.utcnow()}
+    refused = OnboardingAirportMailing(id=new_id(), **mailing)
+    _assert_refused(db_session, refused, "ck_oam_pause_until_needs_code")
+    _add(db_session, OnboardingAirportMailing(id=new_id(), **mailing, pause_code="admin", pause_source="admin"))
+
+
+def test_second_live_recipient_with_same_email_refused_but_allowed_after_soft_delete(db_session: Session):
+    airport = _airport("VOMM")
+    first = _recipient(airport, "apd@example.com")
+    _add(db_session, airport, first)
+    _assert_refused(db_session, _recipient(airport, " APD@Example.com "), "uq_onboarding_recipients_live_email")
+
+    first.deleted_at = clock.utcnow()
+    db_session.flush()
+    _add(db_session, _recipient(airport, " APD@Example.com "))
+
+
+def test_second_open_cycle_refused(db_session: Session):
+    airport = _airport("VOMM")
+    _add(db_session, airport, _cycle(airport))
+    _assert_refused(
+        db_session, _cycle(airport, cycle_number=2, status="answer_received"), "uq_onboarding_cycles_one_open"
+    )
+    _add(db_session, _cycle(airport, cycle_number=3, status="closed", closed_at=clock.utcnow()))  # closed: fine
+
+
+def test_email_pointing_to_another_airports_cycle_refused(db_session: Session):
+    airport, other = _airport("VOMM"), _airport("VOBL")
+    other_cycle = _cycle(other)
+    _add(db_session, airport, other, other_cycle)
+    _assert_refused(db_session, _email(airport, other_cycle), "fk_oe_cycle")
+    _add(db_session, _email(other, other_cycle))
+
+
+def test_request_email_without_cycle_refused(db_session: Session):
+    airport = _airport("VOMM")
+    _add(db_session, airport)
+    _assert_refused(db_session, _email(airport, None), "ck_oe_cycle_required")
+
+
+def test_current_answer_set_of_another_airport_refused(db_session: Session):
+    airport, other = _airport("VOMM"), _airport("VOBL")
+    own_set, other_set = _answer_set(airport), _answer_set(other)
+    _add(db_session, airport, other, own_set, other_set)
+
+    airport.current_answer_set_id = other_set.id
+    _assert_refused(db_session, None, "fk_oa_current_answer_set")
+
+    airport.current_answer_set_id = own_set.id
+    db_session.flush()
+
+
+def test_based_on_answer_set_of_another_airport_refused(db_session: Session):
+    airport, other = _airport("VOMM"), _airport("VOBL")
+    own_set, other_set = _answer_set(airport), _answer_set(other)
+    _add(db_session, airport, other, own_set, other_set)
+    _assert_refused(db_session, _answer_set(airport, based_on_answer_set_id=other_set.id), "fk_oas_based_on")
+    _add(db_session, _answer_set(airport, based_on_answer_set_id=own_set.id))
+
+
+def test_hosted_form_with_rules_refused(db_session: Session):
+    airport = _airport("VOMM")
+    _add(db_session, airport)
+    _assert_refused(db_session, _answer_set(airport, parse_method="rules"), "ck_oas_channel_method")
+
+
+def test_confirmed_answer_set_without_version_refused(db_session: Session):
+    airport = _airport("VOMM")
+    _add(db_session, airport)
+    _assert_refused(db_session, _answer_set(airport, status="confirmed"), "ck_oas_version_iff_confirmed")
+    _add(db_session, _answer_set(airport, status="confirmed", version_number=1))
+
+
+def test_slot_request_contact_without_email_refused(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    _add(db_session, airport, answer_set)
+    contact = {"answer_set_id": answer_set.id, "category": "slot_request", "position": 1, "phone": "044 2256 0551"}
+    _assert_refused(db_session, OnboardingAnswerContact(id=new_id(), **contact), "ck_oac_slot_request_email")
+    _add(db_session, OnboardingAnswerContact(id=new_id(), **contact, email="slots@example.com"))
+
+
+def test_phone_digits_keeps_only_digits(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    contact = OnboardingAnswerContact(
+        id=new_id(), answer_set_id=answer_set.id, category="atc", position=1, phone="+91 98-765 43210"
+    )
+    _add(db_session, airport, answer_set, contact)
+    db_session.refresh(contact)
+    assert contact.phone_digits == "919876543210"
+
+
+def test_bank_aai_ans_position_2_refused(db_session: Session):
+    airport = _airport("VOMM")
+    answer_set = _answer_set(airport)
+    _add(db_session, airport, answer_set)
+
+    def account(purpose: str, position: int) -> OnboardingAnswerBankAccount:
+        return OnboardingAnswerBankAccount(
+            id=new_id(), answer_set_id=answer_set.id, purpose=purpose, position=position, enc_key_id="k1"
+        )
+
+    _assert_refused(db_session, account("bank_aai_ans", 2), "ck_oba_position")
+    _add(db_session, account("bank_aai_ans", 1), account("other_agency_fees", 2))
+
+
+def test_attachment_over_5_mib_refused(db_session: Session):
+    _assert_refused(db_session, _file(purpose="attachment", size_bytes=5 * 1024 * 1024 + 1), "ck_cf_size")
+    _add(db_session, _file(purpose="attachment", size_bytes=5 * 1024 * 1024))
+
+
+def test_second_open_import_refused(db_session: Session):
+    files = [_file(), _file(), _file()]
+    _add(db_session, *files)
+
+    def new_import(file: CoreFile, status: str) -> OnboardingImport:
+        return OnboardingImport(id=new_id(), file_id=file.id, sheet_format_version="1", status=status)
+
+    _add(db_session, new_import(files[0], "uploaded"))
+    _assert_refused(db_session, new_import(files[1], "preview_ready"), "uq_onboarding_imports_one_open")
+    _add(db_session, new_import(files[2], "applied"))  # not open: fine
 
 
 # --- UTC datetimes and the application clock (§6) -------------------------------------------------
