@@ -1,0 +1,724 @@
+// PyServices — onboarding database (27 tables), generated from prd-database.md v2.2 (DDL verified on MySQL 8.0.46)
+// Paste into https://dbdiagram.io . Ids are UUIDv7 CHAR(36); times are UTC DATETIME(6).
+
+Table core_settings {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  setting_key varchar(100) [not null, note: 'ascii_bin']
+  value json [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (module, setting_key) [unique, name: 'uq_core_settings_module_key']
+  }
+}
+
+Table core_permission_defaults {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  permission_key varchar(100) [not null, note: 'ascii_bin']
+  allowed boolean [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (module, permission_key) [unique, name: 'uq_core_permission_defaults_module_key']
+  }
+}
+
+Table core_admin_permissions {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  admin_user_id varchar(255) [not null]
+  permission_key varchar(100) [not null, note: 'ascii_bin']
+  allowed boolean [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (module, admin_user_id, permission_key) [unique, name: 'uq_core_admin_permissions_module_user_key']
+    admin_user_id [name: 'ix_core_admin_permissions_user']
+  }
+}
+
+Table core_change_sets {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  occurred_at datetime(6) [not null]
+  actor_type varchar(10) [not null, note: 'ascii_bin; one of: admin,system,airport']
+  actor_user_id varchar(255)
+  actor_name varchar(255)
+  actor_email varchar(254)
+  actor_role varchar(20)
+  source varchar(20) [not null, note: 'ascii_bin; one of: admin_edit,review_confirmed,review_rejected,airport_submission,settings,permissions,superadmins,system,excel_import,restore,access']
+  reason varchar(2000)
+  timeline_type varchar(50) [note: 'ascii_bin']
+  timeline_id char(36) [note: 'ascii_bin']
+  related_type varchar(50) [note: 'ascii_bin']
+  related_id char(36) [note: 'ascii_bin']
+  restore_of_change_set_id char(36) [note: 'ascii_bin']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (timeline_type, timeline_id, occurred_at) [name: 'ix_core_change_sets_timeline']
+    (module, occurred_at) [name: 'ix_core_change_sets_module_occurred']
+    actor_user_id [name: 'ix_core_change_sets_actor']
+    source [name: 'ix_core_change_sets_source']
+    (related_type, related_id) [name: 'ix_core_change_sets_related']
+  }
+}
+
+Table core_change_set_ips {
+  change_set_id char(36) [pk, not null, note: 'ascii_bin']
+  ip_address varchar(45) [not null]
+  delete_after datetime(6) [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    delete_after [name: 'ix_core_change_set_ips_delete_after']
+  }
+}
+
+Table core_field_changes {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  change_set_id char(36) [not null, note: 'ascii_bin']
+  entity_type varchar(50) [not null, note: 'ascii_bin']
+  entity_id char(36) [not null, note: 'ascii_bin']
+  entity_label varchar(255)
+  field varchar(100) [note: 'ascii_bin']
+  action varchar(10) [not null, note: 'ascii_bin; one of: added,changed,removed,viewed,exported']
+  old_value json
+  new_value json
+  is_sensitive boolean [not null, default: false]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    change_set_id [name: 'ix_core_field_changes_change_set']
+    (entity_type, entity_id) [name: 'ix_core_field_changes_entity']
+  }
+}
+
+Table core_field_change_secrets {
+  field_change_id char(36) [pk, not null, note: 'ascii_bin']
+  old_value_enc varbinary(1536)
+  new_value_enc varbinary(1536)
+  enc_key_id varchar(20) [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    enc_key_id [name: 'ix_core_field_change_secrets_key']
+  }
+}
+
+Table core_files {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  purpose varchar(30) [not null, note: 'ascii_bin; one of: attachment,raw_email,excel_import']
+  storage_backend varchar(10) [not null, note: 'ascii_bin; one of: local,s3']
+  storage_key varchar(500) [not null]
+  original_filename varchar(255) [not null]
+  content_type varchar(100) [not null]
+  size_bytes int [not null]
+  sha256 binary(32) [not null]
+  enc_key_id varchar(20) [not null]
+  scan_status varchar(15) [not null, default: 'not_scanned', note: 'ascii_bin; one of: not_scanned,clean,infected,error']
+  scanned_at datetime(6)
+  delete_after datetime(6)
+  content_deleted_at datetime(6)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    storage_key [unique, name: 'uq_core_files_storage_key']
+    sha256 [name: 'ix_core_files_sha256']
+    (delete_after, content_deleted_at) [name: 'ix_core_files_retention']
+    enc_key_id [name: 'ix_core_files_key']
+  }
+}
+
+Table core_ai_calls {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  purpose varchar(50) [not null, note: 'ascii_bin']
+  related_type varchar(50) [note: 'ascii_bin']
+  related_id char(36) [note: 'ascii_bin']
+  provider varchar(20) [not null, note: 'ascii_bin; one of: anthropic,openai']
+  model varchar(100) [not null]
+  status varchar(20) [not null, note: 'ascii_bin; one of: success,error,skipped_budget']
+  input_tokens int
+  cached_input_tokens int
+  output_tokens int
+  estimated_cost_usd "decimal(10,6)"
+  price_snapshot json
+  masked_values_count smallint
+  duration_ms int
+  error varchar(1000)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (module, created_at) [name: 'ix_core_ai_calls_module_created']
+    (related_type, related_id) [name: 'ix_core_ai_calls_related']
+  }
+}
+
+Table core_job_runs {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  module varchar(50) [not null, note: 'ascii_bin']
+  job varchar(50) [not null, note: 'ascii_bin; one of: scheduler,sender,inbox_reader,bank_validation,retention_cleanup,reencryption']
+  run_trigger varchar(10) [not null, note: 'ascii_bin; one of: schedule,manual']
+  requested_by varchar(255)
+  status varchar(15) [not null, default: 'queued', note: 'ascii_bin; one of: queued,running,succeeded,failed,skipped']
+  queued_manual_marker tinyint [note: 'generated: IF(run_trigger = "manual" AND status = "queued", 1, NULL)']
+  started_at datetime(6)
+  finished_at datetime(6)
+  summary json
+  error varchar(1000)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (module, job, queued_manual_marker) [unique, name: 'uq_core_job_runs_one_queued_manual']
+    (module, job, created_at) [name: 'ix_core_job_runs_module_job_created']
+    status [name: 'ix_core_job_runs_status']
+  }
+}
+
+Table core_superadmins {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  admin_user_id varchar(255) [not null]
+  active boolean [not null]
+  reason varchar(500) [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    admin_user_id [unique, name: 'uq_core_superadmins_user']
+  }
+}
+
+Table onboarding_imports {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  file_id char(36) [not null, note: 'ascii_bin']
+  sheet_format_version varchar(20) [not null]
+  status varchar(15) [not null, note: 'ascii_bin; one of: uploaded,preview_ready,applying,applied,cancelled,failed']
+  uploaded_by_user_id varchar(255)
+  applied_by_user_id varchar(255)
+  cancelled_by_user_id varchar(255)
+  applied_at datetime(6)
+  cancelled_at datetime(6)
+  preview_fingerprint binary(32)
+  rows_total int [not null, default: 0]
+  rows_added int [not null, default: 0]
+  rows_updated int [not null, default: 0]
+  rows_unchanged int [not null, default: 0]
+  rows_skipped int [not null, default: 0]
+  rows_conflicts int [not null, default: 0]
+  changes_sheet_imported boolean [not null, default: false]
+  change_set_id char(36) [note: 'ascii_bin']
+  error varchar(1000)
+  open_marker tinyint [note: 'generated: IF(status IN ("uploaded","preview_ready","applying"), 1, NULL)']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    open_marker [unique, name: 'uq_onboarding_imports_one_open']
+    created_at [name: 'ix_onboarding_imports_created']
+  }
+}
+
+Table onboarding_airports {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  icao_code char(4) [not null, note: 'ascii_bin']
+  iata_code char(3) [note: 'ascii_bin']
+  name varchar(200) [not null]
+  operator_name varchar(255) [not null]
+  operator_type varchar(30) [not null, note: 'ascii_bin; one of: aai,private,state_govt,psu,defence,civil_defence_joint,other']
+  state varchar(100) [not null]
+  city varchar(150) [not null]
+  atc_satco_applicable boolean [not null]
+  email_contactable boolean [not null]
+  not_contactable_reason varchar(255)
+  is_active boolean [not null, default: true]
+  current_answer_set_id char(36) [note: 'ascii_bin']
+  last_confirmed_at datetime(6)
+  source varchar(20) [not null, note: 'ascii_bin; one of: excel_import,manual']
+  source_import_id char(36) [note: 'ascii_bin']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  deleted_at datetime(6)
+  deleted_by varchar(255)
+  indexes {
+    icao_code [unique, name: 'uq_onboarding_airports_icao']
+    iata_code [unique, name: 'uq_onboarding_airports_iata']
+    state [name: 'ix_onboarding_airports_state']
+    operator_type [name: 'ix_onboarding_airports_operator_type']
+    (is_active, email_contactable) [name: 'ix_onboarding_airports_active_contactable']
+    (current_answer_set_id, id) [name: 'ix_onboarding_airports_current_set']
+  }
+}
+
+Table onboarding_airport_mailing {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  airport_id char(36) [not null, note: 'ascii_bin']
+  auto_mailing_enabled boolean [not null]
+  interval_days_override smallint
+  paused_until datetime(6)
+  pause_code varchar(20) [note: 'ascii_bin']
+  pause_reason varchar(255)
+  pause_source varchar(10) [note: 'ascii_bin']
+  next_send_due_at datetime(6)
+  next_send_kind varchar(10) [note: 'ascii_bin']
+  last_sent_at datetime(6)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    airport_id [unique, name: 'uq_onboarding_airport_mailing_airport']
+    (auto_mailing_enabled, next_send_due_at) [name: 'ix_onboarding_airport_mailing_due']
+  }
+}
+
+Table onboarding_recipients {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  airport_id char(36) [not null, note: 'ascii_bin']
+  name varchar(150)
+  designation varchar(30) [not null, note: 'ascii_bin; one of: apd,terminal_manager,other']
+  designation_other varchar(100)
+  email varchar(254) [not null]
+  email_normalized varchar(254) [not null, note: 'generated: LOWER(TRIM(email))']
+  phone varchar(20)
+  mail_role varchar(10) [not null, note: 'ascii_bin; one of: to,cc,none']
+  do_not_contact boolean [not null, default: false]
+  do_not_contact_reason varchar(255)
+  bounced_at datetime(6)
+  bounce_reason varchar(500)
+  bounce_count smallint [not null, default: 0]
+  source varchar(20) [not null, note: 'ascii_bin; one of: excel_import,manual']
+  source_import_id char(36) [note: 'ascii_bin']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  deleted_at datetime(6)
+  deleted_by varchar(255)
+  alive_marker tinyint [note: 'generated: IF(deleted_at IS NULL, 1, NULL)']
+  indexes {
+    (airport_id, email_normalized, alive_marker) [unique, name: 'uq_onboarding_recipients_live_email']
+    email_normalized [name: 'ix_onboarding_recipients_email']
+    (airport_id, mail_role) [name: 'ix_onboarding_recipients_airport_role']
+  }
+}
+
+Table onboarding_cycles {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  airport_id char(36) [not null, note: 'ascii_bin']
+  cycle_number smallint [not null]
+  purpose varchar(20) [not null, note: 'ascii_bin; one of: first_request,revalidation']
+  status varchar(20) [not null, note: 'ascii_bin; one of: awaiting_answer,answer_received,closed,no_response,cancelled']
+  started_at datetime(6) [not null]
+  closed_at datetime(6)
+  reminders_sent smallint [not null, default: 0]
+  last_reminder_at datetime(6)
+  closing_answer_set_id char(36) [note: 'ascii_bin']
+  cancel_reason varchar(255)
+  open_marker tinyint [note: 'generated: IF(status IN ("awaiting_answer","answer_received"), 1, NULL)']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (id, airport_id) [unique, name: 'uq_onboarding_cycles_id_airport']
+    (airport_id, cycle_number) [unique, name: 'uq_onboarding_cycles_airport_number']
+    (airport_id, open_marker) [unique, name: 'uq_onboarding_cycles_one_open']
+    (closing_answer_set_id, airport_id) [name: 'ix_onboarding_cycles_closing_set']
+  }
+}
+
+Table onboarding_emails {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  airport_id char(36) [not null, note: 'ascii_bin']
+  cycle_id char(36) [note: 'ascii_bin']
+  answer_set_id char(36) [note: 'ascii_bin']
+  kind varchar(25) [not null, note: 'ascii_bin; one of: request,reminder,bank_validation_notice']
+  sequence_in_cycle smallint
+  triggered_by varchar(10) [not null, note: 'ascii_bin; one of: system,admin']
+  triggered_by_user_id varchar(255)
+  template_key varchar(50) [not null, note: 'ascii_bin']
+  template_version varchar(20) [not null]
+  render_context json [not null]
+  subject varchar(500) [not null]
+  form_token_hash binary(32) [not null]
+  reply_token_hash binary(32) [not null]
+  link_expires_at datetime(6) [not null]
+  message_id varchar(255) [not null]
+  status varchar(20) [not null, note: 'ascii_bin; one of: awaiting_approval,queued,sending,sent,failed,unknown,discarded']
+  approved_by_user_id varchar(255)
+  approved_at datetime(6)
+  discarded_by_user_id varchar(255)
+  discarded_at datetime(6)
+  discard_reason varchar(500)
+  queued_at datetime(6)
+  sending_started_at datetime(6)
+  sent_at datetime(6)
+  failed_at datetime(6)
+  attempt_count smallint [not null, default: 0]
+  last_error varchar(1000)
+  html_size_bytes int
+  settings_snapshot json [not null]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (id, airport_id) [unique, name: 'uq_onboarding_emails_id_airport']
+    message_id [unique, name: 'uq_onboarding_emails_message_id']
+    form_token_hash [unique, name: 'uq_onboarding_emails_form_token']
+    reply_token_hash [unique, name: 'uq_onboarding_emails_reply_token']
+    (status, queued_at) [name: 'ix_onboarding_emails_status_queued']
+    sent_at [name: 'ix_onboarding_emails_sent']
+    (airport_id, sent_at) [name: 'ix_onboarding_emails_airport_sent']
+    (cycle_id, airport_id) [name: 'ix_onboarding_emails_cycle']
+    (answer_set_id, airport_id) [name: 'ix_onboarding_emails_answer_set']
+  }
+}
+
+Table onboarding_email_recipients {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  email_id char(36) [not null, note: 'ascii_bin']
+  recipient_id char(36) [note: 'ascii_bin']
+  role varchar(5) [not null, note: 'ascii_bin; one of: to,cc']
+  email_address varchar(254) [not null]
+  bounced_at datetime(6)
+  bounce_reason varchar(500)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (email_id, email_address) [unique, name: 'uq_onboarding_email_recipients_email_address']
+    recipient_id [name: 'ix_onboarding_email_recipients_recipient']
+  }
+}
+
+Table onboarding_inbound_emails {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  received_via varchar(15) [not null, note: 'ascii_bin; one of: imap,webhook']
+  mailbox varchar(254)
+  folder varchar(100)
+  imap_uidvalidity bigint
+  imap_uid bigint
+  provider_event_id varchar(255)
+  message_id varchar(255) [not null]
+  in_reply_to varchar(255)
+  references_header text
+  kind varchar(15) [not null, note: 'ascii_bin; one of: reply,auto_reply,bounce,other']
+  from_address varchar(254) [not null]
+  from_name varchar(200)
+  from_normalized varchar(254) [not null, note: 'generated: LOWER(TRIM(from_address))']
+  to_addresses json [not null]
+  cc_addresses json
+  subject varchar(1000)
+  received_at datetime(6) [not null]
+  fetched_at datetime(6) [not null]
+  match_status varchar(15) [not null, note: 'ascii_bin; one of: matched,unmatched,ambiguous,ignored']
+  matched_by varchar(15) [note: 'ascii_bin']
+  matched_by_user_id varchar(255)
+  matched_airport_id char(36) [note: 'ascii_bin']
+  matched_email_id char(36) [note: 'ascii_bin']
+  processing_status varchar(25) [not null, note: 'ascii_bin; one of: received,parsed,answer_set_created,failed,ignored']
+  processing_error varchar(1000)
+  parse_method varchar(10) [note: 'ascii_bin']
+  rules_fields_found smallint
+  ai_call_id char(36) [note: 'ascii_bin']
+  text_body_enc mediumblob
+  html_body_enc mediumblob
+  raw_file_id char(36) [note: 'ascii_bin']
+  skipped_attachments json
+  enc_key_id varchar(20)
+  content_delete_after datetime(6)
+  content_deleted_at datetime(6)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (mailbox, folder, imap_uidvalidity, imap_uid) [unique, name: 'uq_onboarding_inbound_emails_imap']
+    provider_event_id [unique, name: 'uq_onboarding_inbound_emails_event']
+    message_id [unique, name: 'uq_onboarding_inbound_emails_message_id']
+    (match_status, received_at) [name: 'ix_onboarding_inbound_emails_match']
+    processing_status [name: 'ix_onboarding_inbound_emails_processing']
+    from_normalized [name: 'ix_onboarding_inbound_emails_from']
+    content_delete_after [name: 'ix_onboarding_inbound_emails_retention']
+    (matched_airport_id, received_at) [name: 'ix_onboarding_inbound_emails_airport']
+    (matched_email_id, matched_airport_id) [name: 'ix_onboarding_inbound_emails_matched_email']
+  }
+}
+
+Table onboarding_inbox_state {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  mailbox varchar(254) [not null]
+  folder varchar(100) [not null]
+  uidvalidity bigint
+  last_seen_uid bigint
+  last_checked_at datetime(6)
+  last_success_at datetime(6)
+  last_error varchar(1000)
+  consecutive_failures smallint [not null, default: 0]
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (mailbox, folder) [unique, name: 'uq_onboarding_inbox_state_mailbox_folder']
+  }
+}
+
+Table onboarding_answer_sets {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  airport_id char(36) [not null, note: 'ascii_bin']
+  cycle_id char(36) [note: 'ascii_bin']
+  email_id char(36) [note: 'ascii_bin']
+  inbound_email_id char(36) [note: 'ascii_bin']
+  based_on_answer_set_id char(36) [note: 'ascii_bin']
+  questionnaire_version varchar(20) [not null]
+  channel varchar(20) [not null, note: 'ascii_bin; one of: hosted_form,email_reply,admin_edit']
+  parse_method varchar(10) [not null, note: 'ascii_bin; one of: form,rules,rules_ai,manual']
+  status varchar(15) [not null, note: 'ascii_bin; one of: needs_review,confirmed,rejected']
+  version_number int
+  submitted_at datetime(6)
+  submitted_by_email varchar(254)
+  raw_payload_enc mediumblob
+  raw_payload_delete_after datetime(6)
+  raw_payload_deleted_at datetime(6)
+  extra_answers json
+  field_meta json
+  reviewed_by_user_id varchar(255)
+  reviewed_at datetime(6)
+  review_note varchar(2000)
+  enc_key_id varchar(20)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    (id, airport_id) [unique, name: 'uq_onboarding_answer_sets_id_airport']
+    (airport_id, version_number) [unique, name: 'uq_onboarding_answer_sets_airport_version']
+    (status, submitted_at) [name: 'ix_onboarding_answer_sets_status_submitted']
+    (airport_id, status) [name: 'ix_onboarding_answer_sets_airport_status']
+    inbound_email_id [name: 'ix_onboarding_answer_sets_inbound']
+    (cycle_id, airport_id) [name: 'ix_onboarding_answer_sets_cycle']
+    (email_id, airport_id) [name: 'ix_onboarding_answer_sets_email']
+    raw_payload_delete_after [name: 'ix_onboarding_answer_sets_raw_retention']
+    (based_on_answer_set_id, airport_id) [name: 'ix_onboarding_answer_sets_based_on']
+  }
+}
+
+Table onboarding_answers {
+  answer_set_id char(36) [pk, not null, note: 'ascii_bin']
+  slot_format boolean
+  slot_followup boolean
+  ppr_mandatory boolean
+  landing_parking_restrictions varchar(500)
+  atc_satco_not_applicable boolean
+  security_team_required boolean
+  gha_none_available boolean
+  catering_none_available boolean
+  mro_none_available boolean
+}
+
+Table onboarding_answer_contacts {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  answer_set_id char(36) [not null, note: 'ascii_bin']
+  category varchar(20) [not null, note: 'ascii_bin; one of: slot_request,slot_followup,aocc,atc,satco,security_org,gha,catering,mro']
+  position smallint [not null]
+  organization_name varchar(200)
+  contact_person varchar(150)
+  email varchar(254)
+  email_normalized varchar(254) [note: 'generated: LOWER(TRIM(email))']
+  phone varchar(20)
+  phone_digits varchar(20) [note: 'generated: REGEXP_REPLACE(phone, "[^0-9]", "")']
+  indexes {
+    (answer_set_id, category, position) [unique, name: 'uq_onboarding_answer_contacts_position']
+    (category, email_normalized) [name: 'ix_onboarding_answer_contacts_email']
+    phone_digits [name: 'ix_onboarding_answer_contacts_phone']
+  }
+}
+
+Table onboarding_answer_bank_accounts {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  answer_set_id char(36) [not null, note: 'ascii_bin']
+  purpose varchar(40) [not null, note: 'ascii_bin; one of: bank_aai_ans,bank_landing_parking_housing,other_agency_fees']
+  position smallint [not null]
+  account_holder_enc varbinary(1200)
+  bank_branch_enc varbinary(1200)
+  account_number_enc varbinary(128)
+  ifsc_enc varbinary(128)
+  billing_email_enc varbinary(512)
+  fee_description_enc varbinary(1200)
+  account_hmac binary(32)
+  hmac_key_id varchar(20)
+  enc_key_id varchar(20) [not null]
+  validation_status varchar(15) [not null, default: 'not_validated', note: 'ascii_bin; one of: not_validated,queued,pending,valid,invalid,name_mismatch,error,skipped_budget']
+  latest_validation_id char(36) [note: 'ascii_bin']
+  validated_at datetime(6)
+  mismatch_ack_by_user_id varchar(255)
+  mismatch_ack_at datetime(6)
+  mismatch_ack_reason varchar(500)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (answer_set_id, purpose, position) [unique, name: 'uq_onboarding_answer_bank_accounts_position']
+    account_hmac [name: 'ix_onboarding_answer_bank_accounts_hmac']
+    latest_validation_id [name: 'ix_onboarding_answer_bank_accounts_latest']
+    enc_key_id [name: 'ix_onboarding_answer_bank_accounts_key']
+  }
+}
+
+Table onboarding_bank_validations {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  bank_account_id char(36) [not null, note: 'ascii_bin']
+  method varchar(15) [not null, note: 'ascii_bin; one of: ifsc_lookup,provider,manual,carry_over']
+  provider varchar(30) [note: 'ascii_bin']
+  status varchar(15) [not null, note: 'ascii_bin; one of: queued,pending,valid,invalid,name_mismatch,error,skipped_budget']
+  name_at_bank_enc varbinary(1200)
+  name_match_score tinyint_unsigned
+  ifsc_bank_name varchar(200)
+  ifsc_branch_name varchar(200)
+  provider_reference_enc varbinary(512)
+  error_code varchar(50) [note: 'ascii_bin']
+  error_message varchar(1000)
+  cost_inr "decimal(10,2)"
+  triggered_by varchar(10) [not null, note: 'ascii_bin; one of: system,admin']
+  triggered_by_user_id varchar(255)
+  requested_at datetime(6) [not null]
+  completed_at datetime(6)
+  enc_key_id varchar(20)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    bank_account_id [name: 'ix_onboarding_bank_validations_account']
+    (status, requested_at) [name: 'ix_onboarding_bank_validations_status_requested']
+    requested_at [name: 'ix_onboarding_bank_validations_requested']
+  }
+}
+
+Table onboarding_attachments {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  file_id char(36) [not null, note: 'ascii_bin']
+  answer_set_id char(36) [note: 'ascii_bin']
+  inbound_email_id char(36) [note: 'ascii_bin']
+  source varchar(20) [not null, note: 'ascii_bin; one of: form_upload,email_attachment']
+  question_key varchar(50)
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  created_by varchar(255)
+  updated_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  updated_by varchar(255)
+  lock_version int [not null, default: 1]
+  indexes {
+    file_id [unique, name: 'uq_onboarding_attachments_file']
+    answer_set_id [name: 'ix_onboarding_attachments_answer_set']
+    inbound_email_id [name: 'ix_onboarding_attachments_inbound']
+  }
+}
+
+Table onboarding_import_rows {
+  id char(36) [pk, not null, note: 'ascii_bin']
+  import_id char(36) [not null, note: 'ascii_bin']
+  sheet varchar(50) [not null, note: 'ascii_bin; one of: airports,changes']
+  excel_row int [not null]
+  icao_code varchar(10)
+  action varchar(10) [not null, note: 'ascii_bin; one of: add,update,unchanged,skip,conflict']
+  skip_reason varchar(255)
+  diffs json
+  raw_values json [not null]
+  airport_id char(36) [note: 'ascii_bin']
+  created_at datetime(6) [not null, default: `CURRENT_TIMESTAMP(6)`]
+  indexes {
+    (import_id, sheet, excel_row) [unique, name: 'uq_onboarding_import_rows_row']
+    (import_id, action) [name: 'ix_onboarding_import_rows_action']
+  }
+}
+
+// Foreign keys (many-to-one). Composite keys keep child rows on the same airport.
+Ref fk_ccs_restore_of: core_change_sets.restore_of_change_set_id ?> core_change_sets.id
+Ref fk_ccsip_change_set: core_change_set_ips.change_set_id - core_change_sets.id
+Ref fk_cfc_change_set: core_field_changes.change_set_id > core_change_sets.id
+Ref fk_cfcs_field_change: core_field_change_secrets.field_change_id - core_field_changes.id
+Ref fk_oim_file: onboarding_imports.file_id > core_files.id
+Ref fk_oim_change_set: onboarding_imports.change_set_id ?> core_change_sets.id
+Ref fk_oa_source_import: onboarding_airports.source_import_id ?> onboarding_imports.id
+Ref fk_oam_airport: onboarding_airport_mailing.airport_id - onboarding_airports.id
+Ref fk_orc_airport: onboarding_recipients.airport_id > onboarding_airports.id
+Ref fk_orc_source_import: onboarding_recipients.source_import_id ?> onboarding_imports.id
+Ref fk_ocy_airport: onboarding_cycles.airport_id > onboarding_airports.id
+Ref fk_oe_airport: onboarding_emails.airport_id > onboarding_airports.id
+Ref fk_oe_cycle: onboarding_emails.(cycle_id, airport_id) > onboarding_cycles.(id, airport_id)
+Ref fk_oer_email: onboarding_email_recipients.email_id > onboarding_emails.id
+Ref fk_oer_recipient: onboarding_email_recipients.recipient_id ?> onboarding_recipients.id
+Ref fk_oie_airport: onboarding_inbound_emails.matched_airport_id ?> onboarding_airports.id
+Ref fk_oie_email: onboarding_inbound_emails.(matched_email_id, matched_airport_id) ?> onboarding_emails.(id, airport_id)
+Ref fk_oie_ai_call: onboarding_inbound_emails.ai_call_id ?> core_ai_calls.id
+Ref fk_oie_raw_file: onboarding_inbound_emails.raw_file_id ?> core_files.id
+Ref fk_oas_airport: onboarding_answer_sets.airport_id > onboarding_airports.id
+Ref fk_oas_cycle: onboarding_answer_sets.(cycle_id, airport_id) > onboarding_cycles.(id, airport_id)
+Ref fk_oas_email: onboarding_answer_sets.(email_id, airport_id) > onboarding_emails.(id, airport_id)
+Ref fk_oas_inbound: onboarding_answer_sets.inbound_email_id ?> onboarding_inbound_emails.id
+Ref fk_oas_based_on: onboarding_answer_sets.(based_on_answer_set_id, airport_id) > onboarding_answer_sets.(id, airport_id)
+Ref fk_oan_answer_set: onboarding_answers.answer_set_id - onboarding_answer_sets.id
+Ref fk_oac_answer_set: onboarding_answer_contacts.answer_set_id > onboarding_answer_sets.id
+Ref fk_oba_answer_set: onboarding_answer_bank_accounts.answer_set_id > onboarding_answer_sets.id
+Ref fk_obv_account: onboarding_bank_validations.bank_account_id > onboarding_answer_bank_accounts.id
+Ref fk_oat_file: onboarding_attachments.file_id - core_files.id
+Ref fk_oat_answer_set: onboarding_attachments.answer_set_id ?> onboarding_answer_sets.id
+Ref fk_oat_inbound: onboarding_attachments.inbound_email_id ?> onboarding_inbound_emails.id
+Ref fk_oir_import: onboarding_import_rows.import_id > onboarding_imports.id
+Ref fk_oir_airport: onboarding_import_rows.airport_id ?> onboarding_airports.id
+Ref fk_oa_current_answer_set: onboarding_airports.(current_answer_set_id, id) > onboarding_answer_sets.(id, airport_id)
+Ref fk_ocy_closing_answer_set: onboarding_cycles.(closing_answer_set_id, airport_id) > onboarding_answer_sets.(id, airport_id)
+Ref fk_oe_answer_set: onboarding_emails.(answer_set_id, airport_id) > onboarding_answer_sets.(id, airport_id)
+Ref fk_oba_latest_validation: onboarding_answer_bank_accounts.latest_validation_id ?> onboarding_bank_validations.id
+
+TableGroup core {
+  core_settings
+  core_permission_defaults
+  core_admin_permissions
+  core_change_sets
+  core_change_set_ips
+  core_field_changes
+  core_field_change_secrets
+  core_files
+  core_ai_calls
+  core_job_runs
+  core_superadmins
+}
+TableGroup onboarding {
+  onboarding_imports
+  onboarding_airports
+  onboarding_airport_mailing
+  onboarding_recipients
+  onboarding_cycles
+  onboarding_emails
+  onboarding_email_recipients
+  onboarding_inbound_emails
+  onboarding_inbox_state
+  onboarding_answer_sets
+  onboarding_answers
+  onboarding_answer_contacts
+  onboarding_answer_bank_accounts
+  onboarding_bank_validations
+  onboarding_attachments
+  onboarding_import_rows
+}

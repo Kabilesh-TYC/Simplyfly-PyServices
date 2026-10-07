@@ -1,0 +1,2327 @@
+# PRD — PyServices onboarding API and worker (build specification)
+
+| | |
+|---|---|
+| Version | 2.2 · 2026-10-07 · replaces 2.1 (2026-10-06) |
+| Status | Approved design — **build exactly as written** |
+| Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
+| Depends on | [`prd-database.md`](prd-database.md) v2.2 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
+| Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.2 (2026-10-07)
+
+Review of v2.1; decisions B9–B17 in `decisions.md`.
+
+- B9 Sending: tokens and Message-ID fixed per email and reused on every attempt; a timeout or lost connection during
+  or after the message data → `unknown` (never retried automatically); the mailer reports a structured `MailSendError`,
+  does not retry by itself and uses the given Message-ID; `FakeMailer` for tests (§2, §10.5, §23.3, §24.1, §24.3, §25).
+- B10 Inbox reader: first read of a folder covers the last 30 days; a real `UIDVALIDITY` change re-reads 30 days; one
+  bad message is logged and skipped, never blocking the folder; folders without a state row count as work; fresh
+  (non-reply) mail is not stored — stated; reply token lowercased before hashing (§23.1, §23.4).
+- B11 Concurrency and paid calls: one lock order (airport → cycle → email → answer set) for API and worker; scheduler
+  isolates each airport; MySQL duplicate-key / deadlock errors map to 409; provider and AI calls happen only after a
+  commit; an older bank result never overwrites a newer one (§3.3, §3.4, §3.6, §7.6, §9, §23.2, §23.3, §23.5–§23.7).
+- B12 History: contacts recorded per field; validation status path `bank_status.<purpose>.<position>` (not sensitive);
+  masking of every sensitive history value defined; shortened values and `deleted_at`/`deleted_by` never restorable;
+  settings-restore wording fixed (§4.8, §11.4, §11.5, §15.4, §15.5, §23.7).
+- B13 A reply that answers only part of the questionnaire: the rest is filled from the airport's current set,
+  marked `carried` (§4.5, §23.5).
+- B14 Bank carry-over needs the same account holder name (§23.7).
+- B15 MySQL 8.4 LTS for production (§28, §29).
+- B16 Optional `.env` keys; separate-transaction sessions from `get_session_factory`; job tests on the test
+  connection; email validator ASCII-only, ≤ 254, fixed error text; 422 details never echo input (§2, §3.1, §19.5, §25).
+- B17 Smaller rules: airport delete uses the normal reject helper and cancels in the allowed order; queued validations
+  of rejected sets are withdrawn; a rejected set returns its cycle to `awaiting_answer` only when no other set of that
+  cycle waits for review; a cycle whose request never went out is cancelled after `reminders.interval_days`; scheduler
+  reminders get `sequence_in_cycle`; `use_cc` respected by `mailingState` and the `no_to_recipient` blocker; retention
+  keeps reply content while its set is in review; `retention_cleanup` retries a failed day at most hourly; `Date`
+  values use `mailing.timezone`; §9.2 first-send rule left to the scheduler; AI masking covers grouped and
+  letter-digit numbers (§0, §4.2, §7.6, §9.2, §11.6, §23.1, §23.2, §23.6–§23.8).
+
+### Changes in v2.1 (2026-10-06)
+
+- B2 Restore of settings / permission / superadmin changes needs a confirmed superadmin: 403 `superadmin_required` (§3.3, §15.5).
+- B3 No airport staff data in history columns: airport actor without name/email; display label; Excel change-log reason fixed, texts sensitive; unmapped change-log field → `excel_description` only + preview warning (§4.8, §19.2, §19.5, §21.4, §23.5, F14).
+- B4 Excel conflicts default `keep_current`; `decisions_missing` removed; import mainly a one-time seed (§3.4, §19).
+- B5 Confirm and admin edit record answer differences (§11.5 step 11, §11.9).
+- B6 Unrecognised operator → decidable `operator_type` in the preview; mapping tokens listed, matched as whole words (§19.2–§19.5).
+- B7 Bank results in history: only carry-overs and notice-producing results; scheduler records business events only (§23.2, §23.7).
+- B8 Questionnaire module per version (§2, §10.3, §23.5, §24.2–§24.4).
+- A29/P3/P6 Transport, routing, log and Swagger rules (§3.7, §28). H5/S7 S3 IAM + SSE, `privacy.record_ip` (§28).
+- E3 Template key never drives logic (§24.1). E1 Gmail SMTP details (§2, §24.3). E6 rules for `bank_notice` (§24.4).
+- V1 `ManualVerifier` and the `BankVerifier` interface (§12.5, §12.6, §23.7). R6 `aiSkippedBudget` flag + filter (§4.5, §11.2).
+- Same-file import warning `same_file_already_imported` (§19.1). H3 Master-file import expectation (§19.5, MS3, §25). M7 Manual reminder daily-limit formula (§9.6, §9.8).
+- "For now, build" per open item (§29).
+- AI settings wiring (§23.6). Form upload `FileService.save` call (§21.3). Inbound row values (§23.4). ASCII contact emails in the parser (§23.5).
+- Validate refused when validation is off (§12.5). Health `version` (§5.1). F16, F17, typed `expectedLockVersion` (§0.1, §15.5).
+- Notice approve needs a usable To (§12.8). Airport-restore reason ≤ 255 (§3.1). Job run has no body; import cancel writes a change set (§3.6, §19.6, §22).
+- Permission override `lockVersion` (§16). Milestones renamed MS1–MS10 (§0, §26–§28). DB F3/F7 references (§23.1, §24.1).
+- Form intro text source (§5.4, §21.1). Dev routes listed (§22). `AnswerItem.questionKey` note (§4.5). No DB changes for API convenience (§0). Tests (§25).
+
+---
+
+## 0. How to use this document (agents read first)
+
+1. **Follow it literally**: paths, field names, types, status codes, error codes, side effects and algorithms are
+   requirements. Do not add endpoints, fields or behaviour that are not here; do not leave any out.
+2. **Do not ask the user about anything specified here.** If something is genuinely missing or contradictory, stop and
+   report the section numbers.
+3. Build milestone by milestone ([§27](#27-milestones)); each milestone's tests must pass before the next starts.
+4. Repository rules from `CLAUDE.md` apply (never read `.env`, never log secrets, no network in tests except the
+   local MySQL test database, `uv add`, ruff 120, commit only when asked).
+5. Notation in this document:
+   - Module paths are written **relative to `/api/v1/onboarding`**: `GET /airports` means
+     `GET /api/v1/onboarding/airports`. Global paths are written in full (`/api/v1/health`, `/api/v1/me`).
+   - Schemas use `name: type` lines. `T?` = the key is **always present** and may be `null`. Keys are never omitted
+     unless the text says "omitted when …". `Id` = UUID string; `DateTime` = `"2026-10-05T06:12:00.123Z"`
+     (`clock.iso_z`); `Date` = `"YYYY-MM-DD"` meaning that local date in the zone of setting `mailing.timezone` (default Asia/Kolkata;
+     every Date input and output, filter and pause date uses that one zone, B17); `int`, `number`, `bool`, `string`.
+   - "Change set (source X, timeline airport)" = record through `ChangeRecorder` (DB §10.6) with that source and
+     `timeline=("airport", airport_id)`.
+   - Milestones are **MS1–MS10** (§27); `M1`–`M11` are mailing decision ids in `decisions.md`, not milestones.
+6. **Never change the DB model for API convenience** (A12). If the API seems to need a schema change, use the existing
+   columns and statuses; a real need is a later migration with a new decision.
+
+### 0.1 Details fixed by this specification
+
+| # | Detail |
+|---|---|
+| F8 | **All** `/api/v1` responses carry `Cache-Control: no-store` (simpler and stricter than per-endpoint). |
+| F9 | Email detail lists its addresses as `addresses` (the list item keeps the counts in `recipients`). |
+| F10 | Reminders reuse the request template with the subject prefixed `Reminder: `; template versions are a code map `TEMPLATES[template_key][version] → file` (version `"1"` = today's files). |
+| F11 | Bank validation notice: new template `bank_notice` v1 with the draft wording in §24.4 (to be approved by the client before `mailing.enabled` is switched on; a wording change = version 2). |
+| F12 | Excel import: all rows of an ICAO that appears more than once in the file are skipped; an IATA that is invalid or already used by another airport is imported as empty with a warning in the row's `rawValues._warnings`. |
+| F13 | The airport timeline shows change sets whose timeline is the airport **or** that contain field changes of the airport, its recipients or its mailing row (so one import change set appears on every airport it touched). |
+| F14 | Excel "Changes" sheet email fields, descriptions and new-entry texts are recorded as sensitive history values (`onboarding_airports`: `apd_email`, `terminal_manager_email`, `excel_description`, `excel_new_value` in `SENSITIVE_FIELDS`; pseudo-fields used only by the change-log import, §19.5). |
+| F15 | `answerSetId` on a reply = the newest answer set created from it. |
+| F16 | `Meta.questions[].section` is an `int` (the section number) and `answerTypes` a `string[]` — deliberate (one question can take several answer kinds). |
+| F17 | Excel apply writes **one** change set for the airports sheet plus **one per Changes-sheet row** — deliberate: each change-log row is its own history entry on its airport's timeline. |
+
+---
+
+## 1. Goal and users
+
+**Goal:** email about 209 Indian airports automatically on a configurable schedule; read their replies (or form
+submissions); turn them into answers (rules first, AI fallback with masking); check bank accounts; let people review
+and confirm every answer with an unchangeable history; give superadmins control and admins only what they are granted.
+
+**Success measures (proposed, to confirm with the client):** ≥ 70 % of contactable airports confirmed within 3 months
+of go-live · ≥ 90 % of replies matched automatically · ≥ 85 % of answer fields read correctly before review · < 1 % of
+emails `failed`/`unknown` · 0 bank values exposed outside the permitted endpoints.
+
+| User | Uses |
+|---|---|
+| Confirmed superadmin | Everything, plus settings, permissions, superadmins, full bank export, jobs |
+| Admin | Dashboard, review, reply matching, reminders, notice approval; more only if granted |
+| Airport staff | Receive emails; reply, or use the hosted form (token link, no login) |
+| Bank provider | Webhook (once a provider is chosen) |
+| Ops | Health check, worker, logs |
+
+**Out of scope:** any Node change; production admin screens (only the sample view, §26); inbound mail webhooks; virus
+scanning; admin attachment upload; manual `.eml` upload; in-app notifications.
+
+---
+
+## 2. Code layout (create exactly these; existing files are extended, not replaced)
+
+```
+pyproject.toml                         # + dependencies below
+pyservices/main.py                     # + middleware, error handlers, /api/v1/me, health checks
+pyservices/core/auth.py                # token verification, current_user, permission dependencies   (§3.2)
+pyservices/core/http.py                # request-id + access-log middleware, error handlers, Page model, camel base models (§3)
+pyservices/core/mailer.py              # existing; reworked: caller's Message-ID, cc/reply_to, no internal retry, MailSendError (§24.3)
+pyservices/core/imap.py                # IMAP client wrapper (imaplib, read-only)                     (§23.4)
+pyservices/core/ai/__init__.py, base.py, anthropic.py, openai.py, fake.py, masking.py                  (§23.6)
+pyservices/worker.py                   # worker entry point and loop                                 (§23.1)
+pyservices/modules/onboarding/
+  router.py                            # includes the group routers below
+  routers/platform.py, dashboard.py, airports.py, recipients.py, mailing.py, emails.py, answers.py, bank.py,
+          files.py, replies.py, history.py, permissions.py, settings.py, usage.py, imports.py, exports.py,
+          public_form.py, jobs.py
+  schemas/  (pydantic request/response models, one file per router)
+  services/ airports.py, recipients.py, mailing.py, status.py, emails.py, answers.py, bank.py, replies.py,
+            history_views.py, restore.py, imports.py, exports.py, public_form.py, dashboard.py
+  jobs/     scheduler.py, sender.py, inbox_reader.py, parsing.py, matching.py, bank_validation.py,
+            retention.py, reencryption.py
+  bank/     base.py (BankVerifier, VerificationResult), manual.py, fake.py, ifsc.py (IfscLookup)
+  questions/__init__.py                # CURRENT = v3; get(version: str) -> module (KeyError for unknown); re-exports CURRENT's names
+  questions/v3.py                      # today's questions.py moved here unchanged; + QUESTIONNAIRE_VERSION = "v3" and QUESTION_STORAGE (§4.6)
+  templates/email/bank_notice.html.j2, bank_notice.txt.j2                                              (§24.4)
+  templates/public/form.html.j2, static/public/form.js, static/public/form.css                         (§21)
+tests/api/…  tests/jobs/…              # see §25
+```
+
+Configuration (`core/config.py` + `.env.example`, values never logged). **Already exist:** `ENVIRONMENT`,
+`FRONTEND_URL`, `PUBLIC_BASE_URL`, `DEV_API_KEY`, `MAIL_BACKEND`, `SMTP_*`, `MAIL_FROM_NAME`, `MAIL_FROM_ADDRESS`,
+`MAIL_FILE_DIR`, `ONBOARDING_*` (company details, class `OnboardingSettings` in `modules/onboarding/settings.py`).
+**Add:** the DB PRD §3 keys and `IMAP_HOST` (default `imap.gmail.com`), `IMAP_PORT` (993), `IMAP_USERNAME`,
+`IMAP_PASSWORD` (both default to the SMTP values), `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `IFSC_DATA_FILE` (optional
+path). Every new key is optional in `Settings` and checked where it is used (`ConfigMissing`, DB §3, B16), so existing
+code and tests that build `Settings(_env_file=None, …)` without them keep working.
+
+Questionnaire versions (D13 as refined by B8): one module per version under `questions/` (`v3.py` today); a wording
+change adds `v4.py` and moves `CURRENT`; a released module is never edited or removed. New answer sets, `/meta` and the
+form use `questions.CURRENT`; anything re-rendered from a stored email (§10.3, §24.3) uses
+`questions.get(render_context.questionnaireVersion)`. Email templates do **not** use version folders: they use the
+version map `TEMPLATES` (F10, §24.1) — this supersedes D13's `templates/<template>/v<N>/` wording.
+
+Mail (E1, for now): Gmail SMTP `smtp.gmail.com:587` with STARTTLS, account `postsmtp23@gmail.com`, sender name
+`SIMPLYFLY.AERO` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`); the Gmail app
+password only in `.env` (`SMTP_PASSWORD`), never logged or written anywhere else. Every send goes through the
+`core/mailer.py` `Mailer` interface (SMTP and file mailers), so a move to Office 365 (O12) is a configuration/adapter
+change only.
+
+Dependencies to add: `uv add "pyjwt>=2.9" "openpyxl>=3.1" "msoffcrypto-tool>=5.4" "anthropic>=0.40" "openai>=1.55"
+"nh3>=0.2"` (`nh3` sanitises reply HTML, `msoffcrypto-tool` password-protects the full bank export).
+
+---
+
+## 3. Conventions (apply to every endpoint)
+
+### 3.1 Request and response format
+
+- JSON only (except uploads `multipart/form-data`, downloads, the form page and the email preview). Requests with
+  another content type on a JSON endpoint → 415 `unsupported_media_type`.
+- Field names and query parameters are **camelCase**; Python/DB are snake_case. Base classes in `core/http.py`:
+  `CamelModel(BaseModel)` with `ConfigDict(alias_generator=to_camel, populate_by_name=True)`; request models add
+  `extra="forbid"` (unknown fields → 422). Responses are serialised `by_alias=True`. Identifier **values** (setting
+  keys, permission keys, question keys, status values) keep their own form (`mailing.daily_limit`, `slot_format`).
+- **Input normalisation (all request strings):** trim; `""` → `null`; required strings that end up `null` → 422.
+  ICAO/IATA/IFSC uppercased; emails trimmed (case kept, compared lowercased).
+- Email address rule: `core.validators.EmailAddress` (exists today; **extend it**, B16): ASCII only, at most 254
+  characters, and its error message is the fixed text `invalid email address` — it never contains the input. Phone rule:
+  `^\+?[0-9 ()\-]{6,19}$` (≤ 20 characters in total). Reason rule: 1–2000 characters (`reason`, `reviewNote`),
+  **except** reasons stored in shorter columns: pause, cycle-cancel, do-not-contact and airport-restore (copied into
+  `pause_reason`, §7.7) reasons ≤ 255; notice discard,
+  mismatch acknowledgement and superadmin reasons ≤ 500 (422 above).
+- **422 details never echo input** (B16): each entry is built from the field location and a fixed message only;
+  pydantic's `input`, `ctx` and `url` are dropped, so no address, name or bank value appears in an error body or log.
+- `extraAnswers` (where accepted): object of ≤ 20 keys matching `^[a-z0-9_]{1,80}$`, values string ≤ 500, bool or
+  null; never bank data.
+- Times out: `DateTime` UTC with `Z`. Date filters `xFrom`/`xTo` are `Date`, inclusive, converted with
+  `clock.day_bounds_utc` in `mailing.timezone`.
+- Money: JSON numbers (`costInr`, `estimatedCostUsd`), rounded to 2 / 6 decimals.
+
+### 3.2 Authentication and permissions (`core/auth.py`)
+
+```python
+def current_user(request: Request, session: Session = Depends(get_session)) -> AuthUser
+def require(permission: str) -> Callable[..., AuthUser]              # e.g. Depends(require("answers.review"))
+def require_any(*permissions: str) -> Callable[..., AuthUser]
+def require_superadmin() -> Callable[..., AuthUser]                  # confirmed superadmin only
+```
+
+`current_user` steps, exactly:
+
+1. Header `Authorization: Bearer <token>` (case-insensitive scheme). Missing/other scheme → **403**. Cookies are never
+   read.
+2. `jwt.decode(token, ACCESS_TOKEN_SECRET, algorithms=["HS256"], options={"require": ["exp"]})`.
+   `ExpiredSignatureError` → **401 with body exactly `{"error":"expired token"}`** (no other keys). Any other error → 403.
+3. Payload must have `userId` of type `str` and `type == "access"`, else 403.
+4. `NodeAdminDirectory.lookup_live(userId)` (DB §10.10): `None` → 403; `role` not `admin`/`superadmin` → 403.
+5. `superadmin_confirmed` = `core_superadmins` row with `admin_user_id = userId AND active = TRUE`.
+6. Build `AuthUser` (DB §10.9); store on `request.state.user` (the access log reads `user_id`). The request's
+   `Actor` = `Actor(type="admin", user_id, name=display_name, email, role, ip=request.client.host)`.
+
+`require(p)` → `PermissionService.has(user, p)` else 403. `require_superadmin()` → `user.role == "superadmin"` else 403.
+The permission check runs **before** any body processing or database change.
+
+### 3.3 Errors
+
+Body for every error except the expired token:
+
+```json
+{ "error": "…", "message": "…", "code": "…", "details": [], "requestId": "…" }
+```
+
+`error` and `message` hold the same human-readable text (safe: no secrets, values or personal data). `code` always
+present. `details` present only where listed (validation, some conflicts). `requestId` always present.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | Malformed JSON, invalid path id format |
+| 401 | — | Expired token (exact Node body) |
+| 403 | `forbidden` | Not logged in, invalid token, missing permission |
+| 403 | `superadmin_required` | Restore (preview) of a settings, permission or superadmin change by a user who is not a confirmed superadmin (§15.5) |
+| 404 | `not_found` | Unknown id, or a deleted airport for users without `records.delete`, or another module's record |
+| 404 | `no_current_answers` | `GET /airports/{id}/answers` when the airport has no confirmed set |
+| 409 | see each endpoint | Conflicts and wrong states (complete list in §3.4) |
+| 410 | `content_deleted`, `link_expired` | Retention removed the content; expired form link |
+| 413 | `file_too_large` | Upload above its limit |
+| 415 | `unsupported_media_type` | Wrong content type |
+| 422 | `validation_failed` | Body/query validation; `details: [{"field": "recipients.0.email", "message": "…"}]` (camelCase dotted path; query params by name) |
+| 422 | `invalid_settings` | Settings change; `details: [{"field": "<setting key>", "message": "…"}]` |
+| 429 | — | nginx rate limit (not produced by the app) |
+| 500 | `internal_error` | Unhandled exception (logged with the request id; body never contains the exception text) |
+| 503 | — | Health check failing (health body, §5.1) |
+
+Domain exceptions (DB §10.14) map exactly: `StaleRecord` → 409 `stale`; `WrongState` → 409 `wrong_state`; `NotFound` →
+404 `not_found`; `PlaintextTooLong`, `InvalidBankValue`, `UnknownPermission`, `PermissionInvalid` → 422
+`validation_failed` with `details: [{field, message}]`; `SettingInvalid`/`SettingsInvalid` → 422 `invalid_settings`;
+`FileTooLarge` → 413 `file_too_large`; `FileContentDeleted` → 410 `content_deleted`; `DecryptionFailed`, `BlobMissing`
+→ 500 `internal_error` (logged with the request id). `ConfigMissing` → 500 `internal_error` (logged with the key name).
+`details` is always an **array**.
+
+**Database races (B11)** — a uniqueness or locking error that the endpoint's own checks did not catch (two requests at
+the same moment) never becomes a 500. `IntegrityError` with MySQL error 1062: the key name is read from the server
+message (`… for key '<table>.<key>'`; the duplicated value in that message is never logged or returned) and mapped:
+`uq_onboarding_airports_icao` → `icao_exists`, `uq_onboarding_airports_iata` → `iata_exists`,
+`uq_onboarding_recipients_live_email` → `recipient_exists`, `uq_onboarding_cycles_one_open` → `cycle_open`,
+`uq_onboarding_imports_one_open` → `import_in_progress`; any other key → 409 `conflict`. `OperationalError` 1213
+(deadlock) or 1205 (lock wait timeout) → 409 `conflict`. The message of `conflict` is "The record was changed at the
+same time. Reload and try again." The transaction is rolled back first.
+
+### 3.4 Conflict codes (409)
+
+`stale` (lockVersion out of date) · `wrong_state` · `icao_exists` · `airport_deleted` (`details: [{"airportId": …}]`) ·
+`iata_exists` (IATA uniqueness includes deleted airports) · `email_sending` · `recipient_exists` · `cycle_open` · `not_mailable` · `paused` · `no_to_recipient` ·
+`mailing_disabled` · `daily_limit` · `no_open_cycle` · `max_reminders` · `already_queued` ·
+`mismatch_ack_required` (`details: [{"bankAccountId": …}]`) · `data_changed` · `validation_pending` · `no_provider` ·
+`budget_reached` · `answer_set_exists` · `not_restorable` · `last_superadmin` · `not_node_superadmin` ·
+`import_in_progress` · `infected` · `conflict` (race fallback, §3.3). (403 codes: `forbidden`, `superadmin_required` — §3.3.)
+
+### 3.5 Lists
+
+Query `page` (int ≥ 1, default 1), `limit` (1–100, default 50), `sort` (one of the endpoint's values; `-` prefix =
+descending). Response `Page<T>`: `{ "items": T[], "total": int, "page": int, "limit": int, "totalPages": int }`
+(`totalPages = ceil(total / limit)`, 0 when empty). Comma-list filters accept values separated by `,`; unknown values →
+422. Every list has a deterministic tie-breaker `id` ascending.
+
+### 3.6 Edits and actions
+
+- Every edit of an existing record sends `lockVersion` (int); stale → 409 `stale`. Loaded `FOR UPDATE`, checked and
+  bumped with `locking.check_and_bump` (DB §10.7).
+- **No `lockVersion`** (they only add rows or change counters/background columns): send-reminder, start cycle,
+  bank validate / manual validation, import uploads, decisions, decide-all, rebuild and cancel, job run, reveals.
+  Import decisions and job runs write no change set (operational data); import cancel writes one (§19.6).
+- State changes are `POST /…/{id}/<action>`; each checks its permission, runs in **one transaction**, and records
+  **one change set**.
+- No SMTP, IMAP, AI or bank-provider call inside a request: such actions write a queued row and return **202** with
+  its id.
+- **Lock order (B11, DB §8.10):** every transaction that changes an airport's mailing row, cycles, emails or answer
+  sets first locks the airport row (`SELECT … FROM onboarding_airports WHERE id = :id FOR UPDATE`), then the cycle,
+  then the emails (`FOR UPDATE`), then the answer sets, and runs its checks **after** taking the locks. This applies to
+  §7.5–§7.7, §8 (recipient changes run §8.8 on the airport), §9.2–§9.8, §10.4, §10.5, §11.4–§11.9, §12.5–§12.9, §13.3,
+  §14.5–§14.7, §21.4, and to the worker (scheduler per airport §23.2, sender per email §23.3, inbox reader and parser
+  per reply §23.4–§23.5, bank worker per account §23.7).
+
+### 3.7 Headers, middleware, logging
+
+- `X-Request-ID`: incoming value used if it matches `^[A-Za-z0-9-]{8,64}$`, else a new `uuid4().hex`; echoed on every
+  response and in error bodies.
+- `Cache-Control: no-store` on every response (F8). Downloads add `X-Content-Type-Options: nosniff`.
+- CORS: only if `FRONTEND_URL` is a different origin (O13): allow exactly that origin, `Allow-Credentials: true`,
+  methods `GET, POST, PATCH, OPTIONS`, headers `Authorization, Content-Type, X-Request-ID`, expose `X-Request-ID,
+  X-Export-Password, Content-Disposition`. Never `*`.
+- Access log: one JSON line per request — `ts, level, msg="request", requestId, method, route` (the **route
+  template**, e.g. `/api/v1/onboarding/public/forms/{token}`, never the raw path), `status, durationMs, userId`.
+  Never: query strings, bodies, headers, tokens.
+- Swagger/OpenAPI at `/api/v1/docs` (and its schema) only when `ENVIRONMENT=development`; otherwise not mounted (P6).
+- **Routing (P3):** nginx routes exactly the prefix `/api/v1/` to PyServices (never `/api/`, which Node's frontend
+  pages use); Node keeps its routes and must not add any under `/api/v1/`.
+- **Transport (A29):** HTTPS only, TLS 1.2 or newer; HTTP → HTTPS `301` redirect; `Strict-Transport-Security:
+  max-age=31536000` set by nginx; uvicorn binds `127.0.0.1` only (nginx → uvicorn over localhost). Bank values, reply
+  text and secrets never travel in URLs (the form-link token in the path is the only token in a URL); nothing sensitive
+  in any log. `GET /replies?from=` and `GET /admins?q=` carry email addresses in the query string, so the nginx
+  access-log format for `/api/v1/` logs `$uri` (path without query, form-token path masked, §28), and the app log
+  uses the route template (above).
+
+### 3.8 Users in responses
+
+`UserRef { userId: string, name: string? }` — name = `NodeAdminDirectory.lookup_any(userId).display_name` (cached),
+`null` if not found. A `null` `UserRef` means "done by the system".
+
+---
+
+## 4. Shared schemas
+
+### 4.1 Basic
+
+```
+AirportRef      { id: Id, icaoCode: string, name: string }
+Page<T>         { items: T[], total: int, page: int, limit: int, totalPages: int }
+Option          { value: string, label: string }
+RecipientCounts { to: int, cc: int, bounced: int }     # usable To, usable CC, live recipients with an uncleared bounce
+```
+
+### 4.2 Calculated statuses (`services/status.py`, used by lists, filters, detail and dashboard)
+
+`answerStatus` — first matching rule wins:
+
+| Value | Rule |
+|---|---|
+| `not_contactable` | `email_contactable = FALSE` |
+| `in_review` | the airport has an answer set with `status = 'needs_review'` |
+| `awaiting_answer` | the open cycle has `status = 'awaiting_answer'` |
+| `up_to_date` | `current_answer_set_id IS NOT NULL` and no open cycle |
+| `no_response` | the newest cycle (highest `cycle_number`) has `status = 'no_response'` |
+| `never_asked` | otherwise |
+
+`mailingState` — first matching rule wins:
+
+| Value | Rule |
+|---|---|
+| `deleted` | `deleted_at IS NOT NULL` |
+| `inactive` | `is_active = FALSE` |
+| `not_contactable` | `email_contactable = FALSE` |
+| `off` | `auto_mailing_enabled = FALSE` |
+| `paused` | paused (DB §8.3) |
+| `no_recipient` | no usable `to` recipient (DB §8.4), unless `bounce.no_to_action = 'use_cc'` and a usable `cc` recipient exists (B17) |
+| `scheduled` | `next_send_due_at IS NOT NULL` |
+| `idle` | otherwise |
+
+Both are computed in SQL for lists (subqueries / `EXISTS`) so that filtering and paging happen in the database.
+
+`blockers` (per airport, why nothing would go out now; order as listed; empty = would go out when due):
+`mailing_disabled` (setting `mailing.enabled` false) · `inactive` · `not_contactable` · `auto_off` · `paused`
+(`until` = `paused_until`) · `no_to_recipient` (same rule as `no_recipient` above, so `use_cc` airports with a usable
+CC are not blocked) · `outside_window` (`until` = next window opening, UTC) ·
+`blackout_date` (`until` = next non-blackout window opening) · `daily_limit_reached` (`until` = next local midnight) ·
+`max_reminders_reached` (open cycle `awaiting_answer`, `reminders_sent >= max_per_cycle`, `after_max <> keep_reminding`).
+`Blocker { code: string, until: DateTime? }`.
+
+### 4.3 Airports and recipients
+
+```
+AirportListItem {
+  id: Id, icaoCode: string, iataCode: string?, name: string, city: string, state: string,
+  operatorType: string, operatorName: string, isActive: bool, emailContactable: bool,
+  answerStatus: string, lastConfirmedAt: DateTime?,
+  mailing: { state: string, nextSendDueAt: DateTime?, nextSendKind: "request"|"reminder"?, pausedUntil: DateTime?, pauseCode: string? },
+  recipients: RecipientCounts, deletedAt: DateTime?
+}
+Airport {                                   # detail
+  …all AirportListItem keys except "mailing"…,
+  notContactableReason: string?, atcSatcoApplicable: bool, source: "excel_import"|"manual", sourceImportId: Id?,
+  mailing: AirportMailing,
+  currentAnswerSet: { id: Id, versionNumber: int, confirmedAt: DateTime }?,     # confirmedAt = reviewed_at
+  openCycle: Cycle?,
+  createdAt: DateTime, createdBy: UserRef?, updatedAt: DateTime, updatedBy: UserRef?, deletedBy: UserRef?,
+  lockVersion: int
+}
+AirportMailing {
+  autoMailingEnabled: bool, intervalDaysOverride: int?, effectiveIntervalDays: int,
+  pausedUntil: DateTime?, pauseCode: string?, pauseReason: string?, pauseSource: "admin"|"system"?,
+  nextSendDueAt: DateTime?, nextSendKind: string?, lastSentAt: DateTime?,
+  state: string, blockers: Blocker[], lockVersion: int
+}
+Recipient {
+  id: Id, airportId: Id, name: string?, designation: "apd"|"terminal_manager"|"other", designationOther: string?,
+  email: string, phone: string?, mailRole: "to"|"cc"|"none", doNotContact: bool, doNotContactReason: string?,
+  bounce: { bouncedAt: DateTime?, reason: string?, count: int },
+  usable: bool, source: "excel_import"|"manual", createdAt: DateTime, updatedAt: DateTime, lockVersion: int,
+  deletedAt: DateTime?
+}
+```
+
+### 4.4 Cycles and emails
+
+```
+Cycle {
+  id: Id, airportId: Id, cycleNumber: int, purpose: "first_request"|"revalidation",
+  status: "awaiting_answer"|"answer_received"|"closed"|"no_response"|"cancelled",
+  startedAt: DateTime, closedAt: DateTime?, remindersSent: int, lastReminderAt: DateTime?,
+  closingAnswerSetId: Id?, cancelReason: string?, emailCount: int, lockVersion: int
+}
+CycleDetail = Cycle + { emails: EmailListItem[] }          # oldest first
+EmailListItem {
+  id: Id, airport: AirportRef, cycleId: Id?, answerSetId: Id?, kind: "request"|"reminder"|"bank_validation_notice",
+  sequenceInCycle: int?, status: string, subject: string, templateKey: string, templateVersion: string,
+  triggeredBy: { type: "system"|"admin", user: UserRef? },
+  queuedAt: DateTime?, sentAt: DateTime?, failedAt: DateTime?, attemptCount: int,
+  recipients: RecipientCounts,                             # to/cc = rows written; bounced = rows with bounced_at
+  createdAt: DateTime
+}
+EmailDetail = EmailListItem + {
+  addresses: [{ id: Id, role: "to"|"cc", emailAddress: string, recipientId: Id?, bouncedAt: DateTime?, bounceReason: string? }],
+  approvedBy: UserRef?, approvedAt: DateTime?, discardedBy: UserRef?, discardedAt: DateTime?, discardReason: string?,
+  messageId: string, linkExpiresAt: DateTime, sendingStartedAt: DateTime?, lastError: string?,
+  htmlSizeBytes: int?, settingsSnapshot: object, lockVersion: int
+}
+```
+
+### 4.5 Answers
+
+```
+AnswerItem   { questionKey: AnswerKey, value: bool|string|null, source: "form"|"rules"|"ai"|"admin"|"carried"?, confidence: "high"|"low"? }
+Contact      { category: ContactCategory, position: int, organizationName: string?, contactPerson: string?, email: string?, phone: string? }
+AnswerSetFlags { bankWarnings: int, lowConfidenceFields: int, dataChangedSinceArrival: bool, bankValidationPending: int, bankNoticeAwaitingApproval: bool, aiSkippedBudget: bool }
+AnswerSetListItem {
+  id: Id, airport: AirportRef, status: "needs_review"|"confirmed"|"rejected", channel: string, parseMethod: string,
+  versionNumber: int?, submittedAt: DateTime?, submittedByEmail: string?, cycleId: Id?,
+  reviewedAt: DateTime?, reviewedBy: UserRef?, flags: AnswerSetFlags, createdAt: DateTime
+}
+AnswerSet = AnswerSetListItem + {
+  questionnaireVersion: string, emailId: Id?, inboundEmailId: Id?, basedOnAnswerSetId: Id?,
+  answers: AnswerItem[],              # always the 9 AnswerKeys, in the order of §4.6
+  contacts: Contact[],                # ordered by category (order of §4.6), then position
+  contactMeta: { [category]: { source, confidence } },
+  bankAccounts: BankAccountMasked[],  # ordered by purpose (order of §4.6), then position
+  extraAnswers: object, attachments: Attachment[], reviewNote: string?, updatedAt: DateTime, lockVersion: int,
+  comparison: Comparison?             # only on GET /answer-sets/{id}
+}
+Comparison {
+  against: "current"|"previous"|"answer_set", againstAnswerSetId: Id?,
+  answers: [{ questionKey, current: any, received: any, changed: bool }],
+  contacts: [{ category, changed: bool, current: Contact[], received: Contact[] }],
+  bankAccounts: [{ purpose, position, sameAccount: bool?, changedFields: string[] }]   # never values
+}
+```
+
+Flags: `bankWarnings` = accounts with `validation_status IN ('invalid','name_mismatch','error')`;
+`lowConfidenceFields` = `field_meta` entries with `confidence = 'low'`; `dataChangedSinceArrival` = status
+`needs_review` and `based_on_answer_set_id` is not the airport's `current_answer_set_id` (both NULL counts as equal);
+`bankValidationPending` = accounts `queued`/`pending`; `bankNoticeAwaitingApproval` = a notice email for this set in
+`awaiting_approval`; `aiSkippedBudget` = the set's inbound email has `ai_call_id` pointing to a `core_ai_calls` row with
+`status = 'skipped_budget'` (AI fallback was needed but skipped for the monthly budget; always false for form and admin
+sets).
+
+`source = "carried"` (B13; also in `contactMeta` and per bank account in `field_meta`): the reply did not answer this
+part, so it was copied from the airport's current set when the set was created (§23.5).
+
+`AnswerItem.questionKey` holds an **answer key** (§4.6), not always a question key: four answer keys differ from their
+question key — `atc_satco_not_applicable` (question `atc_satco_contacts`), `gha_none_available` (`gha_contacts`),
+`catering_none_available` (`catering_contacts`), `mro_none_available` (`mro_contacts`); the other five equal their
+question key.
+
+Comparison: `current` = the airport's current set; `previous` = for a confirmed set version N the confirmed set
+N − 1, otherwise `based_on_answer_set_id`; `{answerSetId}` = that set (same airport, else 404). No comparable set →
+`againstAnswerSetId: null` and every `current` null/empty. `changed` compares normalised values (trimmed strings,
+lowercased emails, digits-only phones); contact lists are compared in position order. `sameAccount` = equal `account_hmac` (null if either is missing);
+`changedFields` = names among `accountHolder, bankBranch, accountNumber, ifsc, billingEmail, feeDescription` whose
+decrypted values differ (computed server-side, values never returned).
+
+### 4.6 Questionnaire mapping (`questions/v3.py` `QUESTION_STORAGE`, served by `GET /meta`)
+
+`AnswerKey` order: `slot_format, slot_followup, ppr_mandatory, landing_parking_restrictions, atc_satco_not_applicable,
+security_team_required, gha_none_available, catering_none_available, mro_none_available` (types: `landing_parking_restrictions`
+text ≤ 500, all others yes/no).
+
+| # | Question key | Answer keys | Contact categories | Bank purpose | Attachments |
+|---|---|---|---|---|---|
+| 1.1 | `slot_format` | `slot_format` | — | — | yes |
+| 1.2 | `slot_request_emails` | — | `slot_request` (email required) | — | no |
+| 1.3 | `slot_followup` | `slot_followup` | `slot_followup` (phone required) | — | no |
+| 1.4 | `ppr_mandatory` | `ppr_mandatory` | — | — | no |
+| 2.1 | `aocc_contacts` | — | `aocc` | — | no |
+| 2.2 | `landing_parking_restrictions` | `landing_parking_restrictions` | — | — | no |
+| 2.3 | `atc_satco_contacts` | `atc_satco_not_applicable` | `atc`, `satco` | — | no |
+| 2.4 | `security_team_required` | `security_team_required` | `security_org` | — | no |
+| 3.1 | `gha_contacts` | `gha_none_available` | `gha` | — | no |
+| 3.2 | `catering_contacts` | `catering_none_available` | `catering` | — | no |
+| 3.3 | `mro_contacts` | `mro_none_available` | `mro` | — | no |
+| 4.1 | `bank_aai_ans` | — | — | `bank_aai_ans` (one) | yes |
+| 4.2 | `bank_landing_parking_housing` | — | — | `bank_landing_parking_housing` (one) | yes |
+| 4.3 | `other_agency_fees` | — | — | `other_agency_fees` (many, ≤ 10) | yes |
+
+Limits: ≤ 10 contacts per category; ≤ 10 `other_agency_fees` accounts. Bank questions are the "bank questions" for
+attachment permissions (§13).
+
+### 4.7 Bank
+
+Masking (DB §10.5): account number `••••4321`; IFSC `SBIN0••••••`; holder `R•••• K••••`; billing email
+`a•••@example.org`; bank/branch and fee description in full.
+
+```
+BankAccountMasked {
+  id: Id, purpose: string, position: int,
+  accountHolder: string?, bankBranch: string?, accountNumber: string?, ifsc: string?, billingEmail: string?, feeDescription: string?,
+  validation: { status: string, method: string?, nameMatchScore: int?, ifscBank: string?, ifscBranch: string?,
+                validatedAt: DateTime?, carriedOver: bool, mismatchAck: { by: UserRef, at: DateTime, reason: string }? },
+  alsoUsedBy: [{ airportId: Id, icaoCode: string, answerSetId: Id }]    # same account_hmac on other airports' sets, max 10, newest first
+}
+BankValidation {
+  id: Id, method: string, provider: string?, status: string, nameAtBank: string?,   # masked like a holder name
+  nameMatchScore: int?, ifscBank: string?, ifscBranch: string?, providerReference: string?,   # "••••" when present
+  errorCode: string?, costInr: number?, triggeredBy: { type: string, user: UserRef? },
+  requestedAt: DateTime, completedAt: DateTime?
+}
+```
+
+`validation.method`/`carriedOver` come from the latest validation (`carriedOver` = method `carry_over`).
+
+### 4.8 Files, replies, history, admin
+
+```
+Attachment {
+  id: Id, originalFilename: string, contentType: string, sizeBytes: int, scanStatus: string,
+  source: "form_upload"|"email_attachment", questionKey: string?, answerSetId: Id?, inboundEmailId: Id?,
+  deleteAfter: DateTime?, contentDeleted: bool, createdAt: DateTime, lockVersion: int
+}
+ReplyListItem {
+  id: Id, receivedAt: DateTime, kind: string, fromAddress: string, fromName: string?, subject: string?,
+  matchStatus: string, matchedBy: string?, airport: AirportRef?, matchedEmailId: Id?, processingStatus: string,
+  answerSetId: Id?, attachmentCount: int, contentDeleted: bool
+}
+ReplyDetail = ReplyListItem + {
+  toAddresses: string[], ccAddresses: string[],           # "+onb-<token>" shown as "+onb-••••"
+  messageId: string, inReplyTo: string?, folder: string?, matchedByUser: UserRef?, processingError: string?,
+  parseMethod: string?, rulesFieldsFound: int?,
+  aiCall: { provider, model, status, inputTokens: int?, outputTokens: int?, estimatedCostUsd: number? }?,
+  attachments: Attachment[], skippedAttachments: [{ filename: string, sizeBytes: int, reason: string }],
+  answerSets: [{ id: Id, status: string, createdAt: DateTime }], lockVersion: int
+}
+ChangeSetItem {
+  id: Id, occurredAt: DateTime, actor: { type: string, userId: string?, name: string?, role: string? },   # airport: see below
+  source: string, reason: string?, timeline: { type: string, id: Id, label: string }?, related: { type: string, id: Id }?,
+  restoreOf: Id?, fieldChangeCount: int, summary: string[]       # ≤ 5 lines "<label>: <field> <old> → <new>", sensitive values "••••"
+}
+FieldChange {
+  id: Id, entityType: string, entityId: Id, entityLabel: string?, field: string?, action: string,
+  oldValue: any, newValue: any, isSensitive: bool, restorable: bool    # sensitive values masked, table below
+}
+JobRun { id: Id, job: string, runTrigger: "schedule"|"manual", requestedBy: UserRef?, status: string,
+         requestedAt: DateTime, startedAt: DateTime?, finishedAt: DateTime?, summary: object?, error: string? }
+```
+
+`timeline.label` = the airport's ICAO.
+
+**Masking of sensitive history values** (B12; in `FieldChange`, `ChangeSetItem.summary` and restore previews; the
+last path segment, or the field, decides; DB §10.5 functions):
+
+| Field | Shown as |
+|---|---|
+| `name`, `contact_person`, `account_holder`, `name_at_bank` | `mask_name` |
+| `email`, `billing_email`, `submitted_by_email`, `apd_email`, `terminal_manager_email` | `mask_email` |
+| `phone` | `mask_phone` |
+| `account_number` | `mask_account_number` |
+| `ifsc` | `mask_ifsc` |
+| `organization_name`, `bank_branch`, `fee_description` | in full (organisation / bank names, as in §4.7) |
+| anything else (`excel_description`, `excel_new_value`, `provider_reference`, …) | `••••` |
+
+A truncated value (DB §10.6 rule 4) is masked the same way; its reveal (§15.4) adds `truncated: true`.
+
+Airport actor (B3): change sets with `actor_type = 'airport'` store no `actor_user_id`, `actor_name` or `actor_email`.
+`actor.name` is computed for display from `source` + related answer set: channel `email_reply` → `"Airport reply"`,
+`hosted_form` → `"Airport web form"`; `userId`/`role` null. The sender's address is read from the related answer set
+(`submitted_by_email`) or its reply (`from_address`) — ordinary, erasable rows — never from the history.
+
+---
+
+## 5. Group 1 — Platform
+
+### 5.1 `GET /api/v1/health`
+
+No login. **200** when all checks are `ok`, else **503**; same body either way:
+
+```
+Health { status: "ok"|"fail", version: string, checks: { database: "ok"|"fail", nodeAdmins: "ok"|"fail", worker: "ok"|"fail" } }
+```
+
+- `version` = `importlib.metadata.version("pyservices")` (the `pyproject.toml` package version).
+- `database`: `SELECT 1` on the app engine.
+- `nodeAdmins`: `NodeAdminDirectory.check_schema()`.
+- `worker`: a `core_job_runs` row with `job='scheduler'`, `status='succeeded'`, `finished_at` within the last 15 min.
+- No error text, ever. The existing `{"status":"ok"}` health route is replaced by this one.
+- Also at start-up (`create_app`): run `check_schema()`; on failure log `ERROR node_admins_schema_unreadable` (the app
+  still starts).
+
+### 5.2 `GET /api/v1/me`
+
+Any logged-in admin (`current_user`). **200**:
+
+```
+Me { userId: string, firstName: string?, lastName: string?, email: string?, role: "admin"|"superadmin",
+     nodeRole: "admin"|"superadmin", superadminConfirmed: bool }
+```
+
+### 5.3 `GET /my-permissions`
+
+Any logged-in admin. **200** `{ permissions: string[], superadminCapabilities: string[] }` — `permissions` = keys
+without the `onboarding.` prefix the user has, sorted; `superadminCapabilities` = DB §10.9 `capabilities(user)`.
+
+### 5.4 `GET /meta`
+
+`view`. **200**:
+
+```
+Meta {
+  questionnaireVersion: "v3",
+  sections: [{ number: int, title: string, intro: string? }],
+  questions: [{ section: int, number: string, key: string, label: string, shortLabel: string, answerTypes: string[],
+                answerKeys: string[], contactCategories: string[], bankPurpose: string?, multipleAccounts: bool,
+                attachments: bool }],
+  answerKeys: [{ key: string, label: string, type: "yes_no"|"text", maxLength: int?, question: string }],
+  contactCategories: Option[], bankPurposes: Option[], operatorTypes: Option[], designations: Option[],
+  mailRoles: Option[], answerStatuses: Option[], mailingStates: Option[], blockerCodes: Option[],
+  emailKinds: Option[], emailStatuses: Option[], cyclePurposes: Option[], cycleStatuses: Option[],
+  answerSetStatuses: Option[], channels: Option[], parseMethods: Option[], validationStatuses: Option[],
+  matchStatuses: Option[], processingStatuses: Option[], replyKinds: Option[], historySources: Option[], jobs: Option[]
+}
+```
+
+`sections`, `questions` and `questionnaireVersion` come from `questions.CURRENT` (labels verbatim; `intro` =
+the section's intro text in that module, used verbatim by the form page §21.1) plus `QUESTION_STORAGE` (§4.6);
+`section`/`answerTypes` shapes per F16. Each option list contains
+**every** value of its source, in that order: `validationStatuses` ← `ck_oba_validation_status` (includes
+`not_validated`); `parseMethods` ← `ck_oas_parse_method`; `answerStatuses`, `mailingStates`, `blockerCodes` ← §4.2;
+`jobs` ← `ck_cjr_job`; every other list ← the CHECK of the column of the same meaning. Labels (exact):
+
+- answerKeys: `slot_format` "Specific slot format required", `slot_followup` "Slot approval follow-up needed",
+  `ppr_mandatory` "PPR mandatory", `landing_parking_restrictions` "Landing / parking restrictions",
+  `atc_satco_not_applicable` "ATC / SATCO not applicable", `security_team_required` "Approved security team required",
+  `gha_none_available` "No approved GHAs", `catering_none_available` "No approved catering providers",
+  `mro_none_available` "No approved MRO providers".
+- contactCategories: Slot request email, Slot follow-up phone, AOCC, ATC, SATCO, Security organisation, Ground
+  handling agency, Catering provider, MRO provider. bankPurposes: "AAI & ANS charges", "Landing, parking & housing
+  charges", "Other agency fees".
+- operatorTypes: AAI, Private, State government, Public sector, Defence, Civil–defence joint, Other. designations:
+  "Airport Director (APD)", "Terminal Manager", "Other". mailRoles: To, CC, "Not included".
+- All other labels: the value with `_` replaced by a space and the first letter capitalised (`awaiting_answer` →
+  "Awaiting answer").
+
+---
+
+## 6. Group 2 — Dashboard
+
+### 6.1 `GET /dashboard`
+
+`view`. Computed live. **200**:
+
+```
+Dashboard {
+  generatedAt: DateTime,
+  mailing: { enabled: bool, today: { date: Date, addressesSent: int, dailyLimit: int }, windowOpen: bool,
+             nextWindowAt: DateTime?, queued: int, unknown: int, failedLast7Days: int, bouncedRecipients: int,
+             pausedAirports: int },
+  airports: { total: int, byAnswerStatus: { neverAsked, awaitingAnswer, inReview, upToDate, noResponse, notContactable: int } },
+  review: { needsReview: int, oldestSubmittedAt: DateTime?, bankWarnings: int, bankNoticesAwaitingApproval: int },
+  replies: { unmatched: int },                    # match_status IN ('unmatched','ambiguous')
+  inbox: { lastCheckAt: DateTime?, lastSuccessAt: DateTime?, consecutiveFailures: int },   # worst folder
+  jobs: [{ job: string, lastRunAt: DateTime?, lastStatus: string? }],                      # omitted when not a confirmed superadmin
+  aiSpend: { month: "YYYY-MM", spentUsd: number, spentInr: number, budgetUsd: number },     # omitted without ai_spend.view
+  bankValidationSpend: { month: "YYYY-MM", spentInr: number, budgetInr: number }            # omitted without bank.validate
+}
+```
+
+Definitions: `addressesSent` = count of `onboarding_email_recipients` of emails with status `sending`/`sent`/`unknown`
+whose `sending_started_at` is in today (local); `windowOpen` per §23.3 window rule; `queued`/`unknown` = email counts;
+`failedLast7Days` = emails `failed_at` in the last 7×24 h; `bouncedRecipients` = live recipients with `bounced_at`;
+`pausedAirports` = live airports paused; `airports.total` = live airports; `bankWarnings` = accounts with warnings in
+`needs_review` sets; `spentUsd` = sum of `estimated_cost_usd` this local month; `spentInr` = `spentUsd × ai.usd_to_inr`;
+bank spend = sum of `cost_inr` of validations requested this local month.
+
+---
+
+## 7. Group 3 — Airports
+
+| Method and path | Permission |
+|---|---|
+| `GET /airports` | `view` |
+| `GET /airports/facets` | `view` |
+| `GET /airports/{id}` | `view` |
+| `POST /airports` | `airports.edit` |
+| `PATCH /airports/{id}` | `airports.edit` |
+| `POST /airports/{id}/delete` | `records.delete` |
+| `POST /airports/{id}/restore` | `records.delete` |
+
+### 7.1 `GET /airports`
+
+Query: `q` (contains, case-insensitive, over ICAO, IATA, name, city; 1–100 chars) · `icaoCode` (exact) · `state`,
+`operatorType`, `answerStatus`, `mailingState` (comma lists) · `isActive`, `emailContactable` (`true`/`false`) ·
+`deleted` = `exclude` (default) | `only` (requires `records.delete`, else 403) · `sort` = `icaoCode` (default) | `name` |
+`state` | `lastConfirmedAt` | `nextSendDueAt` (± prefix; NULLs last) · `page`, `limit`.
+**200** `Page<AirportListItem>`.
+
+### 7.2 `GET /airports/facets`
+
+Same filters as the list except `page`, `limit`, `sort`. **200**
+`{ state: [{value, count}], operatorType: [...], answerStatus: [...], mailingState: [...] }` — counts under the other
+filters, values with count 0 omitted, sorted by value.
+
+### 7.3 `GET /airports/{id}`
+
+**200** `Airport`. A deleted airport → 404 unless the user has `records.delete`.
+
+### 7.4 `POST /airports`
+
+Body:
+
+| Field | Type | Req | Rules |
+|---|---|---|---|
+| `icaoCode` | string | yes | uppercased; `^[A-Z]{4}$` |
+| `iataCode` | string? | no | uppercased; `^[A-Z]{3}$` |
+| `name` | string | yes | ≤ 200 |
+| `operatorName` | string | yes | ≤ 255 |
+| `operatorType` | string | yes | operator type value |
+| `state` | string | yes | ≤ 100 |
+| `city` | string | yes | ≤ 150 |
+| `atcSatcoApplicable` | bool? | no | null/omitted → default from operator type (DB §8.2) |
+| `emailContactable` | bool | yes | |
+| `notContactableReason` | string? | if `emailContactable` false | ≤ 255 |
+| `isActive` | bool | no | default true |
+| `recipients` | RecipientCreate[] | no | ≤ 10; same rules as §8.2; duplicate emails inside the list → 422 |
+| `mailing` | `{ autoMailingEnabled: bool }` | no | needs `airport_mailing.edit` |
+
+**201** `Airport`, header `Location: /api/v1/onboarding/airports/{id}`.
+**Errors:** 409 `icao_exists` (live airport) · 409 `airport_deleted` with `details: [{"airportId": "…"}]` (deleted
+airport with that ICAO) · 409 `iata_exists` (also when a deleted airport holds the IATA) · 422 · 403 (incl. `mailing`/`mailRole` without `airport_mailing.edit`).
+**Effects (one transaction):**
+1. Insert airport (`source='manual'`), mailing row, recipients (`source='manual'`, default roles per DB §8.4).
+2. `auto_mailing_enabled` = `mailing.autoMailingEnabled` if sent, else `true` when a usable `to` recipient exists,
+   else `false`. If enabled and the airport is contactable, active and has a usable `to`: `next_send_due_at = now`,
+   `next_send_kind = 'request'` (first email right away; the scheduler queues it on its next run).
+3. One change set (source `admin_edit`, timeline airport): `added` for airport, mailing and each recipient.
+
+### 7.5 `PATCH /airports/{id}`
+
+Body: `lockVersion` (req) + any of `iataCode`, `name`, `operatorName`, `operatorType`, `state`, `city`,
+`atcSatcoApplicable`, `emailContactable`, `notContactableReason`, `isActive`; optional `reason`.
+Rules: `icaoCode` in the body → 422 "ICAO cannot be changed"; `iataCode` only when the stored value is NULL, else 422
+"IATA cannot be changed"; `notContactableReason` required when the result has `emailContactable = false`.
+**200** `Airport`. **Errors:** 404 · 409 `stale` · 409 `iata_exists` · 422.
+**Effects:** one change set (`admin_edit`) with `changed` per field; if `emailContactable` or `isActive` changed, the
+scheduler re-evaluates on its next run (no immediate mail).
+
+### 7.6 `POST /airports/{id}/delete`
+
+Body `{ lockVersion: int, reason: string }`. **200** `Airport` (with `deletedAt`).
+**Errors:** 404 · 409 `stale` · 409 `wrong_state` (already deleted) · 409 `email_sending` (an email of the airport is
+`sending`).
+**Effects (one transaction, lock order §3.6 — airport, cycle, emails `FOR UPDATE` (the `email_sending` check runs
+after the lock), answer sets; one change set `admin_edit` with the reason):**
+1. `deleted_at/by` set.
+2. Answer sets `needs_review` → rejected through `reject_answer_set(set, "airport deleted", user, recorder)` (§11.6:
+   attachments `delete_after = now + 180 days`; an `answer_received` cycle goes back to `awaiting_answer`). Their
+   `queued` bank validations are withdrawn by the bank worker (§23.7 step 2).
+3. Open cycle (now `awaiting_answer`) → `cancelled`, `cancel_reason='airport deleted'`, `closed_at=now` (DB §8.5:
+   cancel only from `awaiting_answer`, which step 2 guarantees).
+4. Notices `awaiting_approval` → `discarded`, `discard_reason='airport deleted'`.
+5. Emails `queued` → `failed`, `failed_at=now`, `last_error='withdrawn: airport deleted'`.
+6. Mailing: `next_send_due_at/kind` cleared. Recipients untouched (hidden with the airport).
+
+### 7.7 `POST /airports/{id}/restore`
+
+Body `{ lockVersion: int, reason: string }`. **200** `Airport`. **Errors:** 404 · 409 `stale` · 409 `wrong_state`
+(not deleted).
+**Effects:** `deleted_at/by` cleared; mailing paused: `pause_code='restored'`, `paused_until=NULL`,
+`pause_source='system'`, `pause_reason=<reason>`; one change set (`admin_edit`).
+
+---
+
+## 8. Group 4 — Recipients
+
+| Method and path | Permission |
+|---|---|
+| `GET /airports/{id}/recipients` | `view` (`deleted=include` needs `records.delete`) |
+| `POST /airports/{id}/recipients` | `airports.edit` (+ `airport_mailing.edit` if `mailRole` sent) |
+| `PATCH /recipients/{id}` | `airports.edit` |
+| `POST /recipients/{id}/mail-role` | `airport_mailing.edit` |
+| `POST /recipients/{id}/do-not-contact` | `airport_mailing.edit` |
+| `POST /recipients/{id}/clear-bounce` | `airport_mailing.edit` |
+| `POST /recipients/{id}/delete` | `records.delete` |
+
+All recipient endpoints return 404 when the recipient's airport is deleted (except the list with
+`deleted=include`, which still requires the airport to be visible to the user).
+
+### 8.1 `GET /airports/{id}/recipients`
+
+Query `deleted` = `exclude` (default) | `include`. **200** `{ items: Recipient[] }` (not paged; order: `mailRole` to,
+cc, none, then `createdAt`).
+
+### 8.2 `POST /airports/{id}/recipients`
+
+Body `RecipientCreate`: `name` string? ≤ 150 · `designation` (req) · `designationOther` (req when `other`, ≤ 100) ·
+`email` (req) · `phone` string? · `mailRole` optional (default `to` for `apd`, else `cc`).
+**201** `Recipient` + optional `warnings: [{"code": "email_used_by_other_airport", "icaoCodes": ["VOXX"]}]` (the
+address is live on another live airport). **Errors:** 404 · 409 `recipient_exists` · 422.
+**Effects:** insert; change set (`admin_edit`); then **§8.8 rules**.
+
+### 8.3 `PATCH /recipients/{id}`
+
+Body `lockVersion` + any of `name`, `designation`, `designationOther`, `phone`; optional `reason`. `email` in the body
+→ 422 "email cannot be changed". **200** `Recipient`. Effects: change set; §8.8 rules (designation does not change
+`mailRole`).
+
+### 8.4 `POST /recipients/{id}/mail-role`
+
+Body `{ mailRole: "to"|"cc"|"none", lockVersion: int, reason: string? }`. **200** `Recipient`. Effects: change set;
+§8.8.
+
+### 8.5 `POST /recipients/{id}/do-not-contact`
+
+Body `{ doNotContact: bool, reason: string? (required when true), lockVersion: int }`. Turning off clears
+`do_not_contact_reason`. **200** `Recipient`. Effects: change set; §8.8.
+
+### 8.6 `POST /recipients/{id}/clear-bounce`
+
+Body `{ reason: string, lockVersion: int }`. 409 `wrong_state` when `bounced_at` is NULL. Clears `bounced_at`,
+`bounce_reason` (keeps `bounce_count`). **200** `Recipient`. Effects: change set; §8.8.
+
+### 8.7 `POST /recipients/{id}/delete`
+
+Body `{ reason: string, lockVersion: int }`. 409 `wrong_state` if already deleted. Soft delete. **200** `Recipient`.
+Effects: change set; §8.8.
+
+### 8.8 Rules after every recipient change (same transaction)
+
+1. Count usable `to` recipients of the airport.
+2. **None left** and the airport is live, active, contactable and not already paused:
+   - `bounce.no_to_action = pause_airport` → pause: `pause_code='no_to_recipient'`, `paused_until=NULL`,
+     `pause_source='system'`, `pause_reason='No usable To recipient'`; recorded in the same change set.
+   - `use_cc` → nothing (the sender uses CC recipients as To).
+3. **At least one** usable `to` and `pause_code = 'no_to_recipient'` → pause cleared (all four columns NULL); recorded.
+   Other pause codes are never lifted automatically.
+4. Addresses for queued emails are resolved when the sender takes them, so no email row is changed here.
+
+---
+
+## 9. Group 5 — Airport mailing and cycles
+
+| Method and path | Permission |
+|---|---|
+| `GET /airports/{id}/mailing` | `view` |
+| `PATCH /airports/{id}/mailing` | `airport_mailing.edit` |
+| `POST /airports/{id}/mailing/pause` | `airport_mailing.edit` |
+| `POST /airports/{id}/mailing/resume` | `airport_mailing.edit` |
+| `GET /airports/{id}/cycles` | `view` |
+| `GET /cycles/{id}` | `view` |
+| `POST /airports/{id}/cycles` | `airport_mailing.edit` |
+| `POST /cycles/{id}/cancel` | `airport_mailing.edit` |
+| `POST /airports/{id}/send-reminder` | `reminders.send` |
+
+### 9.1 `GET /airports/{id}/mailing` → **200** `AirportMailing`.
+
+### 9.2 `PATCH /airports/{id}/mailing`
+
+Body `{ autoMailingEnabled?: bool, intervalDaysOverride?: int|null (1–730), lockVersion: int, reason?: string }`.
+**200** `AirportMailing`. Effects: change set; then `scheduler.recalculate_airport(airport_id)` (§23.2 step 3) in the
+same transaction (B17: the first date of an airport never asked comes only from §23.2 step 3 rule 2 — `now`, or
+`last_confirmed_at + I` when it already has confirmed answers).
+
+### 9.3 `POST /airports/{id}/mailing/pause`
+
+Body `{ until: Date|null, reason: string, lockVersion: int }`. `until` must be after today (local) else 422.
+Sets `pause_code='admin'`, `pause_source='admin'`, `pause_reason=reason`, `paused_until` = `local_midnight_utc(until)`
+or NULL. Replaces any existing pause. **200** `AirportMailing`. Change set.
+
+### 9.4 `POST /airports/{id}/mailing/resume`
+
+Body `{ lockVersion: int, reason?: string }`. 409 `wrong_state` when not paused. Clears the four pause columns (any
+code); recalculates (a send that fell due is due now; window still applies). **200** `AirportMailing`. Change set.
+
+### 9.5 `GET /airports/{id}/cycles` → **200** `{ items: Cycle[] }` newest first. `GET /cycles/{id}` → **200** `CycleDetail`.
+
+### 9.6 `POST /airports/{id}/cycles` — start a new cycle now
+
+Body `{ reason: string }`. First locks the airport row (§3.6); the checks run after the lock, so two clicks or a
+click racing the scheduler give one cycle and one 409 `cycle_open`. Checks in this order → 409: `not_mailable` (deleted, inactive or not contactable) ·
+`cycle_open` · `paused` · `no_to_recipient` (no usable `to` and `bounce.no_to_action = pause_airport`, or no usable
+recipient at all) · `mailing_disabled` · `daily_limit` (today's addresses — To + CC of emails in
+`sending`/`sent`/`unknown` with `sending_started_at` since local midnight — + the airport's usable addresses >
+`mailing.daily_limit`).
+**Effects (one transaction):** create cycle (`cycle_number` = max + 1, `purpose` = `first_request` if the airport has
+no cycle else `revalidation`, `status='awaiting_answer'`, `started_at=now`); queue a request email (§24.1, `sequence_in_cycle = 1`) with
+`triggered_by='admin'`, user id, `ignoreWindow=true`; mailing `next_send_due_at/kind` cleared; change set
+(`admin_edit`, related email). **202** `{ cycleId: Id, emailId: Id }`.
+
+### 9.7 `POST /cycles/{id}/cancel`
+
+Body `{ reason: string, lockVersion: int }`. Locks airport, cycle, then the cycle's emails `FOR UPDATE` (§3.6). 409
+`wrong_state` unless `awaiting_answer`; 409 `email_sending` if an email of the cycle is `sending`. Effects: `cancelled`, `cancel_reason`, `closed_at=now`; queued emails of the cycle → `failed`
+(`withdrawn: cycle cancelled`); recalculate (next request = cancel date + interval). **200** `Cycle`. Change set.
+
+### 9.8 `POST /airports/{id}/send-reminder`
+
+Body `{ reason?: string }`. First locks the airport row, then the open cycle (§3.6); the checks run after the locks,
+so two clicks queue one reminder and `reminders_sent` never passes the limit. Checks → 409: `mailing_disabled` · `paused` · `no_open_cycle` (no cycle `awaiting_answer`) ·
+`already_queued` (a request/reminder of that cycle is `queued` or `sending`) · `max_reminders`
+(`reminders_sent >= reminders.max_per_cycle` and `after_max <> keep_reminding`) · `no_to_recipient` · `daily_limit`
+(same count as §9.6: addresses (To + CC) of emails in `sending`/`sent`/`unknown` whose `sending_started_at` is since
+local midnight in `mailing.timezone`, + this reminder's usable addresses, > `mailing.daily_limit`). A manual reminder
+counts towards the max reminders and the daily/hourly limits (M7).
+Effects: queue reminder (§24.1, `sequence_in_cycle` = count of the cycle's request/reminder emails + 1,
+`ignoreWindow=true`, `triggered_by='admin'`); cycle `reminders_sent += 1`, `last_reminder_at = now`; change set.
+**202** `{ emailId: Id }`.
+
+---
+
+## 10. Group 6 — Emails
+
+| Method and path | Permission |
+|---|---|
+| `GET /emails` | `view` |
+| `GET /emails/{id}` | `view` |
+| `GET /emails/{id}/preview` | `view` |
+| `POST /emails/{id}/mark-sent` | `airport_mailing.edit` |
+| `POST /emails/{id}/requeue` | `airport_mailing.edit` |
+
+### 10.1 `GET /emails`
+
+Query: `airportId`, `cycleId` · `kind`, `status`, `triggeredBy` (comma lists) · `hasBounces` (bool) · `sentFrom`,
+`sentTo` (Date) · `sort` = `-createdAt` (default) | `createdAt` | `sentAt` | `-sentAt` · paging. Emails of deleted
+airports are included only for users with `records.delete`. **200** `Page<EmailListItem>`.
+
+### 10.2 `GET /emails/{id}` → **200** `EmailDetail`.
+
+### 10.3 `GET /emails/{id}/preview`
+
+Re-renders `TEMPLATES[template_key][template_version]` with `render_context` and the questionnaire
+`questions.get(render_context.questionnaireVersion)` (request/reminder), the form URL and reply address replaced by
+`••••` placeholders (`https://••••`, `••••@••••`), bank notices with masked account values. **200**
+`text/html; charset=utf-8` with header `Content-Security-Policy: sandbox; default-src 'none'; img-src data: https:;
+style-src 'unsafe-inline'`. `?format=text` → `text/plain` (the text part). Nothing is logged as access.
+
+### 10.4 `POST /emails/{id}/mark-sent`
+
+Body `{ reason: string, lockVersion: int }`. Only `unknown` (else 409 `wrong_state`). Sets `sent`, `sent_at =
+sending_started_at`; mailing `last_sent_at` updated if later; recalculate. **200** `EmailDetail`. Change set.
+
+### 10.5 `POST /emails/{id}/requeue`
+
+Body `{ reason: string, lockVersion: int }`. Only `unknown` or `failed` (else 409 `wrong_state`). 409 `not_mailable`
+when the airport is deleted, or (request/reminder) the cycle is not open. Sets `queued`, `queued_at=now`,
+`last_error=NULL`, `settings_snapshot.ignoreWindow=false`. The email keeps its tokens and `message_id` (DB F3, B9),
+so a copy that did arrive earlier keeps working and the airport may receive the same email twice. **202**
+`{ emailId: Id }`. Change set.
+
+---
+
+## 11. Group 7 — Answers and review
+
+| Method and path | Permission |
+|---|---|
+| `GET /answer-sets` | `view` |
+| `GET /answer-sets/{id}` | `view` |
+| `PATCH /answer-sets/{id}` | `answers.review` (+ `bank.reveal` if `bankAccounts` sent) |
+| `POST /answer-sets/{id}/confirm` | `answers.review` |
+| `POST /answer-sets/{id}/reject` | `answers.review` |
+| `GET /airports/{id}/answers` | `view` |
+| `GET /airports/{id}/answer-sets` | `view` |
+| `POST /airports/{id}/answer-sets` | `answers.edit` (+ `bank.reveal` if `bankAccounts` sent) |
+
+### 11.1 Shared input shapes
+
+```
+AnswerInput   { questionKey: AnswerKey, value: bool|string|null }       # string only for landing_parking_restrictions (≤ 500)
+ContactInput  { organizationName?: string (≤ 200), contactPerson?: string (≤ 150), email?: Email, phone?: Phone }
+ContactsInput { [category: ContactCategory]: ContactInput[] }            # ≤ 10 per category; positions = list order (1…)
+BankInput     { purpose, position: int, keepCurrent?: bool,
+                accountHolder?: string, bankBranch?: string, accountNumber?: string, ifsc?: string,
+                billingEmail?: Email, feeDescription?: string }
+```
+
+Contact rules: email or phone required (422); `slot_request` requires email; `slot_followup` requires phone. Bank
+rules: `position` 1 unless `other_agency_fees` (1–10); `accountNumber` normalised (DB §10.4) 1–20 chars; `ifsc`
+normalised and valid; names/branch/fee description ≤ 800 UTF-8 bytes; `feeDescription` only for `other_agency_fees`;
+`keepCurrent: true` must not be combined with value fields and copies the encrypted values of the current set's
+account with the same purpose/position (422 if none).
+
+### 11.2 `GET /answer-sets`
+
+Query: `status` (comma list, default `needs_review`) · `airportId` · `channel`, `parseMethod` (comma lists) ·
+`hasBankWarnings`, `hasLowConfidence`, `aiSkippedBudget` (bool, filters on the flag of the same name) · `submittedFrom`, `submittedTo` (Date) · `sort` = `submittedAt`
+(default, oldest first) | `-submittedAt` | `createdAt` | `-createdAt` · paging. Sets of deleted airports excluded.
+**200** `Page<AnswerSetListItem>`.
+
+### 11.3 `GET /answer-sets/{id}`
+
+Query `compareTo` = `current` (default) | `previous` | `<answerSetId>`. **200** `AnswerSet` with `comparison` (§4.5).
+The raw payload is never returned.
+
+### 11.4 `PATCH /answer-sets/{id}` — corrections during review
+
+Body `{ lockVersion: int, answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[], extraAnswers?:
+object, reason?: string }`. Only while `needs_review` (409 `wrong_state`).
+**Effects (one transaction):** answers updated per key; each category present in `contacts` replaced entirely (rows
+deleted and re-inserted — allowed while `needs_review`); each `bankAccounts` entry replaces/creates the account at
+purpose/position (encrypt, HMAC); if account number or IFSC changed → new validation chain queued (§23.7 step 1);
+`field_meta[key] = {source: "admin", confidence: "high"}` for every changed key; answer set `lock_version` bumped;
+change set (`admin_edit`, related answer set) with one `changed` per field (`answers.<key>`,
+`contacts.<category>.<position>.<field>`, `bank.<purpose>.<position>.<field>` — contacts and bank sensitive; DB §10.6
+rule 7). **200** `AnswerSet` (without `comparison`).
+
+### 11.5 `POST /answer-sets/{id}/confirm`
+
+Body `{ lockVersion: int, bankMismatchAcks?: [{ bankAccountId: Id, reason: string }], acknowledgeDataChanged?: bool,
+reason?: string }`.
+**Errors (in this order):** 409 `wrong_state` (not `needs_review`) · 409 `stale` · 409 `mismatch_ack_required`
+(`details` = accounts with status `name_mismatch` not acknowledged in this request or earlier) · 409 `data_changed`
+(`dataChangedSinceArrival` and `acknowledgeDataChanged` is not `true`).
+**Transaction (READ COMMITTED, exact order):**
+1. `SELECT … FROM onboarding_airports WHERE id = :airport FOR UPDATE`.
+2. Load the set `FOR UPDATE`; re-check status and `lockVersion`.
+3. `SELECT MAX(version_number) FROM onboarding_answer_sets WHERE airport_id = :airport FOR UPDATE` → `n`.
+4. Store acknowledgements (`mismatch_ack_by_user_id/at/reason`).
+5. Set `status='confirmed'`, `version_number = (n or 0) + 1`, `reviewed_by_user_id`, `reviewed_at=now`, bump.
+6. Airport: `current_answer_set_id = set`, `last_confirmed_at = now`.
+7. Cycle: if the airport has an open cycle → `closed`, `closed_at=now`, `closing_answer_set_id = set` (late answers
+   close the open cycle too). If the set's own cycle is a different, already closed cycle, it is left unchanged.
+8. Mailing: `scheduler.recalculate_airport` (next request = now + effective interval when anchor `confirmed`).
+9. Attachments of the set: `core_files.delete_after = NULL`.
+10. Change set (`review_confirmed`, timeline airport, related answer set): `changed status`, `version_number`, airport
+    `current_answer_set_id`, acks, **plus the answer differences** (B5, step 11).
+11. **Answer differences** (same recorder; so the airport timeline reads field, old → new, who, when): flatten the
+    previous current set (the airport's `current_answer_set_id` read in step 1, before step 6) and the confirmed set to
+    `{field path: value}` with the answer-set paths `answers.<key>`, `contacts.<category>.<position>.<field>` (one
+    value per contact field, B12), `bank.<purpose>.<position>.<field>` (decrypted, field without `_enc`),
+    `extra_answers.<key>`; then
+    `recorder.diff("onboarding_answer_sets", <confirmed set id>, "<ICAO>: answers v<N>", before, after)` → one
+    `changed` row per differing path (`contacts.*`, `bank.*` sensitive → values only in secrets). No previous current
+    set → `recorder.added(...)` of the confirmed set's non-null paths instead. The `added` rows written at submission
+    (§23.5) stay as they are.
+Not blocking: `queued`/`pending`/`invalid`/`error`/`skipped_budget` validations. **200** `AnswerSet`.
+
+### 11.6 `POST /answer-sets/{id}/reject`
+
+Body `{ lockVersion: int, reviewNote: string }`. Only `needs_review`. Effects: `rejected`, `review_note`, reviewer,
+bump; the set's cycle (if `answer_received`) → `awaiting_answer` (reminders resume, scheduler recalculates);
+attachments of the set: `delete_after = now + 180 days`; change set (`review_rejected`). **200** `AnswerSet`.
+
+**Every rejection** (this endpoint, airport delete §7.6, reply reassignment §14.5, newer form submission §21.4) goes
+through one helper `reject_answer_set(set, note, reviewer_user_id | None, recorder)`: status, note, reviewer, cycle back
+to `awaiting_answer` when it was `answer_received` for this set **and no other `needs_review` set of that cycle remains**
+(B17 — otherwise reminders would restart while an answer still waits for review), attachments `delete_after = now + 180
+days`.
+
+### 11.7 `GET /airports/{id}/answers` → **200** `AnswerSet` (the current set, no `comparison`) or 404 `no_current_answers`.
+
+### 11.8 `GET /airports/{id}/answer-sets` → **200** `{ items: AnswerSetListItem[] }`, newest first (all statuses).
+
+### 11.9 `POST /airports/{id}/answer-sets` — admin edit
+
+Body `{ basedOnAnswerSetId: Id|null, answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[],
+extraAnswers?: object, reason: string, closeOpenCycle?: bool (default false), bankMismatchAcks?: [{ bankAccountId: Id,
+reason: string }] }` (acks refer to the based-on set's account ids and are copied to the new accounts; 409
+`mismatch_ack_required` as §11.5).
+409 `stale` when `basedOnAnswerSetId` ≠ the airport's current set (null = the airport has none). 404 for a deleted
+airport.
+**Effects (one transaction):** new set `channel='admin_edit'`, `parse_method='manual'`, `submitted_at=now`,
+`based_on_answer_set_id`; everything not sent is copied from the based-on set (answers, contacts, bank accounts with
+their encrypted values and HMAC; their validation via §23.7 step 1); `field_meta` source
+`admin` for sent keys; then **confirmed exactly as §11.5 steps 1–9**, except step 7 closes the open cycle only when
+`closeOpenCycle` is true. New/changed bank accounts start validation (§23.7). **One** change set, source `admin_edit`
+(§11.5 step 10's separate `review_confirmed` change set is not used), containing the set's `added` rows, the
+confirmation rows and the answer differences of §11.5 step 11 (against the based-on set).
+**201** `AnswerSet`.
+
+---
+
+## 12. Group 8 — Bank
+
+| Method and path | Permission |
+|---|---|
+| `GET /bank-accounts/{id}` | `view` |
+| `POST /bank-accounts/{id}/reveal` | `bank.reveal` |
+| `GET /bank-accounts/{id}/validations` | `view` |
+| `POST /bank-validations/{id}/reveal` | `bank.reveal` |
+| `POST /bank-accounts/{id}/validate` | `bank.validate` |
+| `POST /bank-accounts/{id}/manual-validation` | `bank.validate` |
+| `GET /bank-notices` | `view` |
+| `POST /bank-notices/{emailId}/approve` | `bank_notices.approve` |
+| `POST /bank-notices/{emailId}/discard` | `bank_notices.approve` |
+| `POST /webhooks/bank-validation/{provider}` | provider signature (no login) |
+
+### 12.1 `GET /bank-accounts/{id}` → **200** `BankAccountMasked`.
+
+### 12.2 `POST /bank-accounts/{id}/reveal`
+
+Body `{ field: "accountNumber"|"ifsc"|"accountHolder"|"billingEmail" }`. **200**
+`{ field: string, value: string?, hideAfterSeconds: 30 }`. Effects: change set (`access`, timeline airport) with
+`viewed` on `onboarding_answer_bank_accounts`, field = snake_case field name. Committed even though it is a GET-like
+action.
+
+### 12.3 `GET /bank-accounts/{id}/validations` → **200** `{ items: BankValidation[] }` newest first.
+
+### 12.4 `POST /bank-validations/{id}/reveal`
+
+Body `{ field: "nameAtBank"|"providerReference" }`. Same response and logging as §12.2 (entity
+`onboarding_bank_validations`).
+
+### 12.5 `POST /bank-accounts/{id}/validate`
+
+Body `{ method: "ifsc_lookup"|"provider", reason: string }`. Errors 409: `wrong_state` with message "bank validation is
+switched off" (`bank_validation.enabled = false`, any method; or `method = ifsc_lookup` and
+`bank_validation.ifsc_lookup = false`) · `validation_pending` (a validation of the
+account is `queued`/`pending`, including a `manual` `pending` row — record it with §12.6) · `no_provider` (`provider` requested and `bank_validation.provider = none`) ·
+`budget_reached` (`provider` and the price is null or this month's spend + price > budget) · 422 when the account has no account number or
+IFSC. Effects: insert validation (`status='queued'`, `triggered_by='admin'`, user, `requested_at=now`, `provider` =
+setting for provider method); account `validation_status='queued'`, `latest_validation_id`; change set. **202**
+`{ validationId: Id }`. Allowed on confirmed sets (validation columns stay editable).
+
+### 12.6 `POST /bank-accounts/{id}/manual-validation`
+
+Body `{ status: "valid"|"invalid"|"name_mismatch", reason: string }`. Effects: if the account's latest validation is
+a `manual` row in `pending` (written by `ManualVerifier`, §23.7) → that row gets `status`, `completed_at=now`; else a
+new validation row `method='manual'`, `status`, `requested_at = completed_at = now`, `triggered_by='admin'`, admin user (it becomes the latest); account `validation_status`, `latest_validation_id`, `validated_at`; if
+status in `bank_validation.notice_on` → draft a notice (§23.7 step 6); change set. **201** `BankValidation`.
+
+### 12.7 `GET /bank-notices`
+
+Query `status` comma list (default `awaiting_approval`; allowed `awaiting_approval, queued, sending, sent, failed,
+unknown, discarded`) · `airportId` · paging · `sort` = `-createdAt` (default) | `createdAt`. **200**
+`Page<EmailListItem & { answerSetId: Id, purposes: string[] }>` (`purposes` from `render_context.accounts`).
+
+### 12.8 `POST /bank-notices/{emailId}/approve`
+
+Body `{ lockVersion: int }`. 404 unless the email is a notice; 409 `wrong_state` unless `awaiting_approval`; 409
+`not_mailable` (airport deleted, inactive or not contactable; or no usable **To** recipient — with
+`bounce.no_to_action = 'use_cc'`, a usable CC recipient is enough, as the sender then uses CC as To, §23.3 step 4c). Effects: `status='queued'`,
+`queued_at=now`, `approved_by_user_id/at`; `ignoreWindow=false`; change set. **202** `{ emailId: Id }`.
+
+### 12.9 `POST /bank-notices/{emailId}/discard`
+
+Body `{ reason: string, lockVersion: int }`. Only `awaiting_approval`. Effects: `discarded`, `discarded_by/at`,
+`discard_reason`; change set. **200** `EmailDetail`.
+
+### 12.10 `POST /webhooks/bank-validation/{provider}`
+
+No login. `provider` must be a registered adapter with `handle_callback` (else 404). The adapter verifies the signature
+from the raw body and headers (invalid → 403, nothing written). It returns `(reference, VerificationResult)`. The
+handler loads validations with `status='pending'` and `provider=:provider`, decrypts `provider_reference_enc` to find
+the match (pending rows are few); none → 200 `{ "status": "ignored" }` and a WARNING log `bank_webhook_unknown_reference`
+(no reference value logged). Match → write the result exactly as §23.7 step 5 (database only, same transaction; the account is updated only while
+its `latest_validation_id` is this validation, B11) and
+return 200 `{ "status": "ok" }`. Notice drafting is left to the worker (§23.7 step 6 runs for results without a notice).
+
+---
+
+## 13. Group 9 — Files
+
+| Method and path | Permission |
+|---|---|
+| `GET /attachments/{id}` | `view` |
+| `GET /attachments/{id}/download` | `view`; `bank.reveal` when `questionKey` is a bank question (§4.6) |
+| `POST /attachments/{id}/assign` | `answers.review` |
+
+### 13.1 `GET /attachments/{id}` → **200** `Attachment`.
+
+### 13.2 `GET /attachments/{id}/download`
+
+Query `inline` (bool, default false; `true` allowed only for `application/pdf`, `image/png`, `image/jpeg`, else 422).
+**200** the decrypted bytes, `Content-Type` = stored type, `Content-Disposition: attachment; filename*=UTF-8''<pct-encoded
+name>` (or `inline` + `Content-Security-Policy: sandbox`), `X-Content-Type-Options: nosniff`. Errors: 410
+`content_deleted`; 409 `infected` when `scan_status='infected'`. Effects: change set (`access`, timeline airport when
+known) with `viewed` on `onboarding_attachments` (field `download`); bank-question downloads appear in the bank access
+log (§15.6).
+
+### 13.3 `POST /attachments/{id}/assign`
+
+Body `{ answerSetId: Id, questionKey: string|null, lockVersion: int, reason?: string }`. `questionKey` must be a
+question key with `attachments: true` (§4.6). The answer set must be `needs_review` (409 `wrong_state`) and must have
+the same `inbound_email_id` as the attachment (form uploads: the same set) else 422. Effects: set both columns;
+`core_files.delete_after = NULL` (set in review); change set. **200** `Attachment`.
+
+---
+
+## 14. Group 10 — Replies
+
+| Method and path | Permission |
+|---|---|
+| `GET /replies` | `view` |
+| `GET /replies/{id}` | `view` |
+| `GET /replies/{id}/body` | `answers.review` |
+| `GET /replies/{id}/raw` | `answers.review` |
+| `POST /replies/{id}/assign` | `replies.match` |
+| `POST /replies/{id}/ignore` | `replies.match` |
+| `POST /replies/{id}/reprocess` | `replies.match` |
+| `GET /inbox` | `view` |
+
+### 14.1 `GET /replies`
+
+Query `matchStatus` (comma list, default `unmatched,ambiguous`) · `processingStatus`, `kind` (comma lists) ·
+`airportId` · `from` (exact, compared normalised) · `receivedFrom`, `receivedTo` · `sort` = `-receivedAt` (default) |
+`receivedAt` · paging. **200** `Page<ReplyListItem>`.
+
+### 14.2 `GET /replies/{id}` → **200** `ReplyDetail`.
+
+### 14.3 `GET /replies/{id}/body`
+
+Query `format` = `text` (default) | `html`. **200** `text/plain; charset=utf-8` (decrypted text body; if none, text
+extracted from the HTML) or `text/html; charset=utf-8` (HTML sanitised with `nh3`: no scripts, no event handlers, no
+remote images — `img` tags removed — links kept with `rel="noopener noreferrer"`) with `Content-Security-Policy:
+sandbox; default-src 'none'; style-src 'unsafe-inline'`. 410 `content_deleted`. Effects: change set (`access`) `viewed`
+on `onboarding_inbound_emails`, field `body`.
+
+### 14.4 `GET /replies/{id}/raw` → the decrypted `.eml` as `message/rfc822` download (`reply-<id>.eml`); 410 after
+retention; logged like §14.3 with field `raw`.
+
+### 14.5 `POST /replies/{id}/assign`
+
+Body `{ airportId: Id, emailId: Id|null, reason: string, lockVersion: int }`. The airport must be live (404); `emailId`
+must belong to that airport (422). Allowed for any `match_status` and `kind` `reply`/`auto_reply`/`other` (409
+`wrong_state` for `bounce`).
+**Effects (one transaction):**
+1. Newest answer set from this reply: `needs_review` → `rejected` with note `reply moved to <ICAO>` (cycle of the old
+   airport back to `awaiting_answer` if it was `answer_received` for that set); `confirmed` → unchanged, response gets
+   `warnings: [{"code": "confirmed_answer_set_stays", "airportId": …, "answerSetId": …}]`.
+2. Reply: `match_status='matched'`, `matched_by='admin'`, `matched_by_user_id`, `matched_airport_id`,
+   `matched_email_id`, `kind='reply'` (if it was `other` or `auto_reply`), `processing_status='received'`,
+   `processing_error=NULL`.
+3. Change set (`admin_edit`, timeline new airport, related inbound email).
+4. The inbox reader job processes it on its next tick (§23.4 step 7). **202** `ReplyDetail` (+ `warnings` when
+   applicable).
+
+### 14.6 `POST /replies/{id}/ignore`
+
+Body `{ reason: string, lockVersion: int }`. 409 `answer_set_exists` while its newest answer set is `needs_review`.
+Sets `match_status='ignored'`, `processing_status='ignored'`. **200** `ReplyDetail`. Change set. Undone by assign.
+
+### 14.7 `POST /replies/{id}/reprocess`
+
+Body `{ kind?: "reply"|null, reason: string, lockVersion: int }`. 409 `answer_set_exists` while its newest set is
+`needs_review`; 410 `content_deleted`; 409 `wrong_state` when not matched. Sets `kind` if given,
+`processing_status='received'`. **202** `ReplyDetail`. Change set.
+
+### 14.8 `GET /inbox` → **200** `{ items: [{ mailbox, folder, lastCheckedAt, lastSuccessAt, consecutiveFailures,
+lastError }] }` (`lastError` is a safe class/category text, §23.4).
+
+---
+
+## 15. Group 11 — History
+
+| Method and path | Permission |
+|---|---|
+| `GET /history` | `history.view` |
+| `GET /airports/{id}/timeline` | `history.view` |
+| `GET /change-sets/{id}` | `history.view` |
+| `POST /field-changes/{id}/reveal` | `bank.reveal` |
+| `POST /restore/preview` | `history.restore` |
+| `POST /restore` | `history.restore` |
+| `GET /history/bank-access` | `bank_access_log.view` |
+
+### 15.1 `GET /history`
+
+Query `actorUserId` · `actorType` · `source` (comma list; `access` included only when explicitly listed) · `airportId`
+(timeline rule F13) · `entityType` · `occurredFrom`, `occurredTo` · paging · sort fixed newest first.
+Module = `onboarding`. **200** `Page<ChangeSetItem>`.
+
+### 15.2 `GET /airports/{id}/timeline` → same as §15.1 with `airportId = id` (F13). Works for deleted airports when
+the user has `records.delete`.
+
+### 15.3 `GET /change-sets/{id}` → **200** `ChangeSetItem + { fieldChanges: FieldChange[] }`.
+
+`restorable` is true when §15.5 allows the field and the action is `changed`/`added`/`removed`.
+
+### 15.4 `POST /field-changes/{id}/reveal`
+
+Body `{ which: "old"|"new" }`. Only sensitive field changes (else 422). **200** `{ value: any, truncated: bool,
+hideAfterSeconds: 30 }` (`truncated` = the stored value was shortened, DB §10.6 rule 4; `value` is then the shortened
+text).
+Logged as `access`/`viewed` on `core_field_changes`.
+
+### 15.5 `POST /restore/preview` and `POST /restore`
+
+Body (one of; `expectedLockVersion: int | null` — the record's current `lockVersion`, `null` only for settings and
+permission rows, below; `null` for any other entity → 422):
+- `{ fieldChangeIds: Id[] (1–50), expectedLockVersion: int|null, reason: string }` — those fields back to their
+  `old_value` (all must belong to one entity, else 422);
+- `{ entityType: string, entityId: Id, asOfChangeSetId: Id, expectedLockVersion: int|null, reason: string }` — the
+  record's restorable fields as they were right after that change set (replay of field changes up to it).
+
+**Who (B2):** `history.restore` is enough for business records (A27). When the entity is `core_settings`,
+`core_admin_permissions`, `core_permission_defaults` or `core_superadmins`, the user must **also** be a confirmed
+superadmin, else 403 `superadmin_required` (checked first, before any other rule; applies to preview and restore).
+
+Restorable: `onboarding_airports` (not `icao_code`, `deleted_at`, `deleted_by`; `iata_code` only back to a non-null
+value when currently NULL), `onboarding_recipients` (not `email`, `deleted_at`, `deleted_by`),
+`onboarding_airport_mailing` (`auto_mailing_enabled`, `interval_days_override`, pause columns), `core_settings`,
+`core_admin_permissions` and `core_permission_defaults` (these three by `fieldChangeIds` only, below). Deletion and
+restore of airports and recipients go only through their own endpoints (§7.6, §7.7, §8.7; `records.delete`, restored
+pause), never through history (B12). A field change whose stored value was **truncated** (DB §10.6 rule 4) is never
+restorable. Answer sets: `entityType='onboarding_answer_sets'`, `asOfChangeSetId` = the change set
+that confirmed version N → creates an `admin_edit` set copying version N (as §11.9 with `basedOnAnswerSetId` = current).
+Settings and permission rows are restored **by `fieldChangeIds` only** (their row may have been deleted by a reset): the key gets the old value, or is reset when the old value was the default/absent; `expectedLockVersion` is `null` for them. Answer-set restores accept `bankMismatchAcks` as §11.9. `core_superadmins` changes are not restorable (use §16 confirm/revoke). Everything else → 409 `not_restorable`.
+Validation as a normal edit (422), 409 `stale` on `expectedLockVersion`.
+- preview → **200** `{ entityType, entityId, fields: [{ field, current, restored }] }` (sensitive values masked);
+  nothing saved.
+- restore → applies; change set `source='restore'`, `restore_of_change_set_id` = the change set of the (first) field
+  change or `asOfChangeSetId`, reason required. **200** `{ changeSetId: Id }`. Restoring a recipient's role or a
+  deletion runs §8.8.
+
+### 15.6 `GET /history/bank-access`
+
+Query `actorUserId`, `airportId`, `occurredFrom`, `occurredTo`, paging. Returns `access`/`exported` change sets whose
+field changes concern bank accounts, bank validations, bank-question attachments, reply bodies/raw, sensitive history
+reveals, or bank exports. **200** `Page<{ id, occurredAt, actor, airport: AirportRef?, what: "bank_reveal"|
+"validation_reveal"|"attachment_download"|"reply_body"|"reply_raw"|"history_reveal"|"bank_export", entityId: Id,
+field: string?, rowCount: int? }>`. Never values.
+
+---
+
+## 16. Group 12 — Permissions and superadmins
+
+| Method and path | Permission |
+|---|---|
+| `GET /permissions/catalog` | superadmin |
+| `GET /permissions/defaults` | superadmin |
+| `PATCH /permissions/defaults` | superadmin |
+| `GET /admins` | superadmin |
+| `GET /admins/{userId}/permissions` | superadmin |
+| `PATCH /admins/{userId}/permissions` | superadmin |
+| `GET /superadmins` | superadmin |
+| `POST /superadmins/{userId}/confirm` | superadmin |
+| `POST /superadmins/{userId}/revoke` | superadmin |
+
+(superadmin = confirmed superadmin, capabilities `permissions.manage` / `superadmins.manage`.) Permission keys in all
+bodies and responses are **without** the `onboarding.` prefix (stored with it).
+
+- `GET /permissions/catalog` → `{ items: [{ key, label, description, adminDefault, alwaysOn, group }] }` (DB §12 order).
+- `GET /permissions/defaults` → `{ items: [{ key, allowed, source: "database"|"code", lockVersion: int? }] }`.
+- `PATCH /permissions/defaults` body `{ changes: [{ key, allowed: bool|null, lockVersion: int|null }], reason: string }`
+  (`null` deletes the default row → code default); all-or-nothing; `view` false → 422; unknown key → 422; stale → 409. Change set `permissions`. **200** as GET.
+- `GET /admins` query `q` (name/email contains) → `{ items: [{ userId, name, email, nodeRole, role,
+  superadminConfirmed, overrideCount, lastActivityAt }] }` from `NodeAdminDirectory.list_live()`; `lastActivityAt` =
+  newest change set by that user.
+- `GET /admins/{userId}/permissions` → `{ userId, role, items: [{ key, allowed, source, lockVersion: int? }] }`
+  (`lockVersion` of the override row, `null` when there is none; 404 if not a live admin).
+- `PATCH /admins/{userId}/permissions` body `{ changes: [{ key, allowed: bool|null, lockVersion: int|null }], reason:
+  string }`; `null` `allowed` deletes the override; `lockVersion` = the override row's version, `null` = no override
+  row yet. Mismatch (row exists but `null` sent, row missing but a number sent, or a different number) → 409 `stale`;
+  all-or-nothing. Target must be a live Node admin (404). Change set `permissions`. **200** as GET.
+- `GET /superadmins` → `{ items: [{ userId, name, active, reason, nodeRole: string?, flagged: bool, updatedAt,
+  updatedBy, lockVersion }] }` — `nodeRole` null when not a live Node admin; `flagged` = active and `nodeRole` is not
+  `superadmin`.
+- `POST /superadmins/{userId}/confirm` body `{ reason, lockVersion?: int }` (required when a row exists) → 409 `not_node_superadmin` unless a live Node superadmin;
+  upsert active; change set `superadmins`. **200** item.
+- `POST /superadmins/{userId}/revoke` body `{ reason, lockVersion }` → 409 `last_superadmin` if it is the only active
+  row; 409 `wrong_state` if not active. **200** item.
+
+---
+
+## 17. Group 13 — Settings
+
+Who: a confirmed superadmin sees and changes every key. An admin holding `mailing.toggle`, `mailing_settings.edit` or
+`ai_settings.edit` sees and changes **only the keys of that group** (DB §11 `group`: `mailing_toggle` →
+`mailing.toggle`, `mailing` → `mailing_settings.edit`, `ai` → `ai_settings.edit`; `superadmin` → nobody but
+superadmins). An admin with none of the three → 403 on all three endpoints.
+
+| Method and path | Response |
+|---|---|
+| `GET /settings` | `{ items: [{ key, value, isDefault: bool, updatedAt: DateTime?, updatedBy: UserRef?, lockVersion: int? }] }` — visible keys only, catalogue order |
+| `GET /settings/options` | `{ items: [{ key, type, default, min?, max?, choices?, nullable, group, description }] }` — visible keys only (`min`/`max`/`choices` omitted when not set) |
+| `PATCH /settings` | body `{ changes: [{ key, value?: any, reset?: bool, lockVersion: int|null }], reason: string }` → **200** as `GET /settings` |
+
+`PATCH` rules: any key outside the user's groups → 403 for the whole request (nothing written); unknown key → 422;
+`value` and `reset` mutually exclusive; validation errors → 422 `invalid_settings` with all errors; stale → 409; one
+change set (`settings`). After a change the worker uses new values on its next tick; `mailing.enabled = false` stops
+queuing and sending (queued emails wait). `bank_validation.provider` choices = `none` + registered adapters (`fake`
+only when `ENVIRONMENT=development`).
+
+---
+
+## 18. Group 14 — AI usage and bank validation spend
+
+| Method and path | Permission | Response |
+|---|---|---|
+| `GET /ai/usage?month=YYYY-MM` | `ai_spend.view` | `{ month, provider, model, calls, succeeded, errors, skippedBudget, inputTokens, cachedInputTokens, outputTokens, estimatedCostUsd, estimatedCostInr, budgetUsd, budgetLeftUsd, byDay: [{ date, calls, costUsd }], byModel: [{ provider, model, calls, costUsd }] }` |
+| `GET /ai/calls` | `ai_spend.view` | `Page<{ id, occurredAt, provider, model, status, inputTokens, cachedInputTokens, outputTokens, estimatedCostUsd, maskedValuesCount, durationMs, related: { type, id }? }>`; filters `month`, `status`; newest first |
+| `GET /bank-validation/usage?month=YYYY-MM` | `bank.validate` | `{ month, checks, byStatus: { [status]: int }, byMethod: { [method]: int }, costInr, budgetInr, budgetLeftInr }` |
+
+`month` defaults to the current local month; boundaries via `clock.month_bounds_utc` in `mailing.timezone`.
+`provider`/`model` = current settings. Never content.
+
+---
+
+## 19. Group 15 — Excel import
+
+The Excel import is **mainly the one-time initial seed** of the 209 airports (B4). Re-import is supported but rare;
+keep it simple: PyServices values win by default, nothing is ever deleted.
+
+All endpoints `import.upload`.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /imports` | Upload + preview (multipart field `file`) |
+| `GET /imports` | List (`Page<Import>`, newest first) |
+| `GET /imports/{id}` | `Import` |
+| `GET /imports/{id}/rows` | `Page<ImportRow>`; filters `sheet`, `action` (comma list) |
+| `PATCH /imports/{id}/rows/{rowId}` | Change conflict decisions / the operator type of one row |
+| `POST /imports/{id}/decide-all` | Set every conflict decision |
+| `POST /imports/{id}/preview` | Rebuild the preview |
+| `POST /imports/{id}/apply` | Apply |
+| `POST /imports/{id}/cancel` | Cancel |
+| `GET /imports/{id}/file` | Download the uploaded file (logged as `access`) |
+
+```
+Import { id, status, sheetFormatVersion, file: { id, originalFilename, sizeBytes }, uploadedBy: UserRef?, uploadedAt: DateTime,
+         appliedBy: UserRef?, appliedAt: DateTime?, cancelledBy: UserRef?, cancelledAt: DateTime?,
+         counts: { total, added, updated, unchanged, skipped, conflicts: int },
+         changesSheetRows: int, changesSheetImported: bool, changeSetId: Id?, error: string?,
+         warnings: [{ code: "same_file_already_imported", importId: Id, appliedAt: DateTime }], lockVersion: int }
+ImportRow { id, sheet: "airports"|"changes", excelRow: int, icaoCode: string?, action: string, skipReason: string?,
+            diffs: [{ field, excelValue, currentValue, decision: string? }], airportId: Id?, rawValues: object }
+```
+
+`diffs[].decision`: `"use_excel"` / `"keep_current"` for compared fields; for the `operator_type` entry (B6, §19.2
+step 5) one of the operator types `aai, private, state_govt, psu, defence, civil_defence_joint, other`. `warnings` is
+computed on read (§19.1), empty when none.
+
+### 19.1 Upload and preview (`POST /imports`)
+
+`multipart/form-data`, one field `file`, `.xlsx` only (sniffed, else 422), ≤ 5 MiB (413). 409 `import_in_progress` if
+an import is `uploaded`/`preview_ready`/`applying`. Stores the file (`FileService.save`, purpose `excel_import`), inserts
+the import (`uploaded`), builds the preview (§19.2) in the request, sets `preview_ready` and the fingerprint. **201**
+`Import`. On a parse error: `status='failed'`, `error` = safe text, **201** still returned (the screen shows the error).
+**Same-file warning:** when the stored file's `core_files.sha256` equals the `sha256` of the file of an earlier
+import with `status='applied'`, `warnings` contains `{"code": "same_file_already_imported", "importId": <newest such
+import>, "appliedAt": …}`. Not blocking.
+
+### 19.2 Parsing rules (sheet format `2026-10-v1`)
+
+**Airports sheet** = the sheet named `Airports & Landing Strips` (else the first sheet). Header row = the first row
+(within the first 10) whose first cell is `Serial Number`. Columns by exact header text:
+`ICAO Code`, `IATA Code`, `Airport Name`, `Name of Airport Operator`, `State in which airport is located`,
+`City in which the airport is located`, `Email ID of APD`, `Email ID of Terminal Manager` (missing column → import
+`failed`, error names the column). Empty rows are ignored. For each row, `excel_row` = the 1-based sheet row number,
+`raw_values` = the eight cells as strings (`null` for empty), `icao_code` = the trimmed cell cut to 10 characters.
+
+1. ICAO: trim, uppercase. Not `^[A-Z]{4}$` → `skip` "invalid ICAO". Appears more than once in the file → every such
+   row `skip` "duplicate ICAO in file" (F12).
+2. IATA: trim, uppercase; `None`/`N/A`/empty → NULL; not `^[A-Z]{3}$` → NULL + warning; used by another row of the file
+   or by another airport → NULL + warning (`rawValues._warnings`).
+3. Emails (APD, Terminal Manager): split the cell on `,`, `;`, `/`, whitespace; keep parts matching the email rule; a
+   cell with no valid address (e.g. `N/A (Military Base)`) gives no recipient.
+4. `email_contactable` = at least one valid address in either column; when false, `not_contactable_reason` = the APD
+   cell text (≤ 255), or `No email address in the master list`.
+5. Operator type from the trimmed `Name of Airport Operator` (same mapping as DB §8.2; first rule that matches wins).
+   Tokens match **case-insensitively as whole words**, never as substrings: "contains `T`" = `T` with no letter or
+   digit directly before or after it (`(?<![A-Za-z0-9])` + `re.escape(T)` + `(?![A-Za-z0-9])`, `re.IGNORECASE`), so
+   `HAL` does not match `Bhalla`, `State` not `Statesman`, `AAI` not `KAAI`, `SAIL` not `GUJSAIL`; "starts with" = the
+   same match at position 0. Token groups:
+   **JOINT_DEFENCE** = `IAF`, `Air Force`, `Navy`, `INS`, `Coast Guard`; **DEFENCE** = JOINT_DEFENCE + `Army`, `Defence`;
+   **AAI** = `AAI`, `Airports Authority`; **STATE** = `Govt`, `Government`, `MADC`, `GUJSAIL`, `KSIIDC`, `PSCA`,
+   `APADCL`, `State`; **PSU** = `SAIL`, `HAL`, `NLC`, `BPCL`, `ONGC`, `Limited (PSU)`; **PRIVATE** = `Ltd`, `Limited`,
+   `Private`, `GMR`, `Adani`, `BIAL`, `CIAL`, `Tata`, `MIAL`, `DIAL`, `HIAL`. A **civil token** ("a private/state
+   operator") = any AAI, STATE or PRIVATE token, anywhere in the text.
+   1. a JOINT_DEFENCE token **and** a civil token → `civil_defence_joint`;
+   2. a DEFENCE token and no civil token → `defence`;
+   3. contains `Airports Authority of India`, or the whole text equals `AAI` → `aai`;
+   4. starts with `Govt` / `Government`, or contains `MADC`, `GUJSAIL`, `KSIIDC`, `PSCA`, `APADCL` or `State` →
+      `state_govt`;
+   5. a PSU token → `psu`;
+   6. a PRIVATE token → `private`;
+   7. otherwise → `other`.
+   `atc_satco_applicable` from the result (`defence`, `civil_defence_joint` → true). **Unrecognised (B6):** an `add` row
+   whose result is `other` gets a decidable diff entry `{"field": "operator_type", "excelValue": <operator text>,
+   "currentValue": null, "decision": "other"}`; the person may set `decision` to any operator type (§19.3); untouched
+   it stays `other`. (Existing airports' operator type is never changed by an import.)
+6. **New ICAO** (no airport, live or deleted) → `add`. **ICAO of a deleted airport** → `skip` "airport is deleted —
+   restore it first". **Existing live airport** → compare `name`, `operator_name`, `state`, `city`, `iata_code` (only
+   when stored NULL), APD and TM email sets:
+   - equal → `unchanged`;
+   - a field differs and the field was changed in PyServices (a `core_field_changes` row for that airport and field
+     whose change set source is not `excel_import`) → `conflict` with a diff entry, `decision: "keep_current"` (B4:
+     the PyServices value wins by default; the row is flagged as `conflict` in the preview and a person may switch
+     single fields to `use_excel`, §19.3);
+   - otherwise → `update` with diff entries `decision: "use_excel"`. Email-set changes are always `update`.
+7. **Changes sheet** (`Changes`, header row = first row whose first cell is `S.No`; columns `S.No`, `Airport Name`,
+   `ICAO / IATA`, `State`, `Change Type`, `Field / Column Changed`, `Previous Value`, `New Value`, `Description /
+   Reason`; sheet missing → no changes rows; a column missing → import `failed`): each row `add` when its ICAO (text before ` / ` in
+   `ICAO / IATA`) is in the file or the database, else `skip` "airport not found"; all rows `skip` "change log already
+   imported" when any applied import has `changes_sheet_imported = TRUE`. An `add` row whose `Field / Column Changed`
+   is outside the §19.5 step 4 mapping (and not `All Fields (New Entry)`) gets the warning "field not mapped — recorded
+   as description only" in `rawValues._warnings`.
+8. Counts and `preview_fingerprint` = SHA-256 of the canonical JSON (sorted keys) of all rows' `raw_values` plus, for
+   every existing airport touched, its compared values and `lock_version`.
+
+### 19.3 Decisions
+
+`PATCH /imports/{id}/rows/{rowId}` body `{ decisions?: { [field]: "use_excel"|"keep_current" }, operatorType?: string }`
+(at least one key; `decisions` fields must be compared diff fields of a `conflict` row; `operatorType` only for a row
+with an `operator_type` entry (§19.2 step 5), value one of the operator types; 422 otherwise);
+`POST /imports/{id}/decide-all` body `{ decision: "use_excel"|"keep_current" }` sets every compared conflict field of the
+import (the `operator_type` entries are not touched). Both only while `preview_ready` (409 `wrong_state`).
+**200** `ImportRow` / `Import`. No change set (operational data, §3.6).
+
+### 19.4 Rebuild preview (`POST /imports/{id}/preview`)
+
+Only `preview_ready`. Re-runs §19.2 on the stored file; keeps a decision (including an `operator_type` choice) when the
+same row/field has the same excel and current values; new conflicts start at `keep_current`. **200** `Import`.
+
+### 19.5 Apply (`POST /imports/{id}/apply`)
+
+Body `{ reason: string, startMailing: bool, lockVersion: int }`. 409 `wrong_state` unless `preview_ready`; 409
+`data_changed` (fingerprint differs — rebuild). Conflicts never block (each has a decision, default `keep_current`).
+Status `applying` in its own short transaction, then **one transaction**:
+1. `add` rows: insert airport (`source='excel_import'`, `source_import_id`; `operator_type` = the row's
+   `operator_type` decision when present, else the mapped type), mailing row, recipients (APD → `to`,
+   TM → `cc`, `source='excel_import'`). Mailing `auto_mailing_enabled = startMailing AND` a usable `to` exists; when
+   true and contactable: `next_send_due_at = now`, kind `request`.
+2. `update`/`conflict` rows: apply the `use_excel` fields (`keep_current` fields stay); email changes: new address → new recipient (APD `to`,
+   TM `cc`); an address no longer in the file → that recipient `mail_role='none'` (not deleted). Then §8.8 per airport.
+3. One change set `source='excel_import'`, `related=("import", id)`, reason = request reason, with all field changes
+   (timeline null; airports find it through F13).
+4. Changes sheet `add` rows: one change set per row (F17), `source='excel_import'`, timeline airport, related
+   `("import", id)`, `occurred_at = now`, reason **exactly** `From Excel change log (original date unknown)` (fixed
+   text, no sheet text — B3); field changes on the airport (`onboarding_airports`, the airport's id):
+   field from `Field / Column Changed` mapped (`IATA Code`→`iata_code`, `Airport Name`→`name`, `Name of Airport Operator`→`operator_name`,
+   `State…`→`state`, `City…`→`city`, `Email ID of APD`→`apd_email`, `Email ID of Terminal Manager`→
+   `terminal_manager_email` (sensitive, F14)) → `changed` with old = `Previous Value`, new = `New Value`;
+   `All Fields (New Entry)` → `recorder.added("onboarding_airports", id, label, {"excel_new_value": <New Value>})`
+   (sensitive, F14; not `added_record`, whose value would be stored in clear). `Description / Reason`, when not empty →
+   `recorder.added(..., {"excel_description": <text>})` in the same change set (sensitive, F14). A `Field / Column
+   Changed` value outside this mapping (and not `All Fields (New Entry)`) → **no** field change on a real column; the
+   row is recorded only as `excel_description` (sensitive), text = `<Field / Column Changed>: <Previous Value> → <New
+   Value>`, then ` — <Description / Reason>` when not empty (one `excel_description` row, not two). ICAO = text before
+   ` / ` in `ICAO / IATA`. Set `changes_sheet_imported = TRUE`.
+5. Import `applied`, counts, `applied_by/at`, `change_set_id`.
+Airports missing from the file are left alone (never deleted, paused or changed).
+On exception: rollback; a separate transaction (a session from the `get_session_factory` dependency, DB §10.1, so
+tests can bind it to the test connection — B16) sets `failed` with `error` = exception class name. **200** `Import`.
+
+**Expected result for the master file (H3):** 209 data rows on the airports sheet; skipped — every row of the
+duplicate ICAOs `VOKN`, `VEPU`, `VOHS`, `VIKG` ("duplicate ICAO in file") and the invalid ICAOs `VAHJR`, `VEKQI`
+("invalid ICAO"); all other rows `add` on a first import.
+
+### 19.6 Cancel (`POST /imports/{id}/cancel`)
+
+Body `{ reason: string }`. Allowed for `uploaded`/`preview_ready`, and for `applying` whose `updated_at` is older than
+30 minutes (a crashed apply; nothing was committed because apply is one transaction); else 409 `wrong_state`. Sets
+`cancelled`, `cancelled_by/at`. Change set `source='excel_import'`, timeline NULL, related `("import", id)`, reason =
+request reason, one `changed` row on `onboarding_imports` (field `status`, old → `cancelled`). **200** `Import`.
+
+---
+
+## 20. Group 16 — Exports
+
+| Method and path | Permission |
+|---|---|
+| `GET /exports/{dataset}` | `data.export` (+ `history.view` for `history`) |
+| `POST /exports/bank` | confirmed superadmin (`bank.export_full`) |
+
+### 20.1 `GET /exports/{dataset}?format=csv|xlsx&…`
+
+`dataset` ∈ `airports` (filters of §7.1), `recipients` (`airportId`, `deleted`), `answers` (current answers of live
+airports; one row per airport, contacts joined as `org / person / email / phone` lines per category, bank accounts
+**masked**), `emails` (filters of §10.1), `history` (filters of §15.1). Max 50 000 rows (422 above). Generated in the
+request. **200** file: CSV UTF-8 with BOM, or XLSX (openpyxl); `Content-Disposition: attachment;
+filename="onboarding-<dataset>-<local date>.<ext>"`. Every cell starting with `=`, `+`, `-`, `@`, tab or CR gets a
+leading `'`. Effects: change set `access` with `exported` (entity `export`, details `{dataset, format, rowCount,
+filters}`).
+
+### 20.2 `POST /exports/bank`
+
+Body `{ airportIds: Id[]|null, reason: string }` (null = all live airports with a current set). Builds an XLSX with one
+row per bank account of the current sets: ICAO, airport, purpose, position, holder, bank/branch, account number, IFSC,
+billing email, fee description, validation status — **unmasked**. Encrypts it with a random password
+(`secrets.token_urlsafe(12)`) via `msoffcrypto-tool`. **200** file `onboarding-bank-<local date>.xlsx`, header
+`X-Export-Password: <password>`. The password is never stored or logged. Effects: change set `access` with `exported`
+(`what: bank_export`, row count, airport ids).
+
+---
+
+## 21. Group 17 — Public form (`link` template)
+
+No login; the token in the URL is the key. Paths under `/public/forms/{token}`. Token lookup (every endpoint):
+`token_hash(token)` = `onboarding_emails.form_token_hash` of an email with `status IN ('sent','unknown')`; not found →
+404 (generic page / JSON); `link_expires_at <= now` → 410 `link_expired`; airport deleted → 404.
+
+### 21.1 `GET /public/forms/{token}` — the page
+
+Server-rendered `templates/public/form.html.j2` (Jinja, autoescape): airport name and ICAO, each section's intro text
+(`Meta.sections[].intro`, i.e. from `questions.CURRENT`), the questions from `questions.CURRENT` (labels verbatim) with inputs per §4.6, existing values pre-filled from the current set **except
+bank values** (each existing account shown as "Account ending 4321 — keep / replace"), file inputs for questions with
+attachments, submit button. Static `static/public/form.js` and `form.css` served at
+`/public/static/form.js|form.css`. Headers: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src
+'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store`. The JS uploads files one by one (§21.3) then posts JSON
+(§21.4) and shows the reference.
+
+### 21.2 `GET /public/forms/{token}/data` → **200**
+
+`{ airport: { name, icaoCode }, questionnaireVersion, questions (as Meta.questions), prefill: { answers: AnswerItem[],
+contacts: Contact[] }, bankAccounts: [{ purpose, position, accountEnding: "4321"? }], expiresAt: DateTime }`.
+
+### 21.3 `POST /public/forms/{token}/files`
+
+Multipart field `file`, PDF/PNG/JPEG by content (else 422), ≤ 5 MiB (413). Stored with
+`FileService.save(module='onboarding', purpose='attachment', filename=…, data=…, key_folder=f"form-uploads/{email_id}",
+delete_after=now + 1 day)` (`purpose` ∈ `ck_cf_purpose`: `attachment`, `raw_email`, `excel_import`). Max 20 files per email (422). **201**
+`{ fileId: Id }`.
+
+### 21.4 `POST /public/forms/{token}` — submit
+
+Body `{ answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[], files?: [{ fileId: Id,
+questionKey: string }] (≤ 20), submittedByEmail?: Email }` (rules of §11.1; `files[].fileId` must be under this email's
+`form-uploads/<email_id>/` prefix and unused, else 422).
+**Effects (one transaction):**
+1. Earlier `needs_review` sets of this airport with channel `hosted_form` → `rejected`, note `replaced by a newer
+   submission`, reviewer NULL (system).
+2. Answer set via `create_answer_set` (§23.5) with `channel='hosted_form'`, `parse_method='form'`, `email_id` = this
+   email, `cycle_id` = the email's cycle, `raw_payload` = the request JSON, `field_meta` source `form`/`high`,
+   `submitted_by_email`.
+3. Files → attachments (`form_upload`, `question_key`), `delete_after = NULL`.
+4. Steps 1–3 use one recorder: `airport_submission`, timeline airport, related `("answer_set", <new set id>)`, actor
+   `Actor(type="airport")` with **no** name, email or user id (B3; `submittedByEmail` is stored only on the answer set),
+   so the submission is one change set.
+**201** `{ reference: string (first 8 chars of the answer set id, uppercase), receivedAt: DateTime }`.
+
+---
+
+## 22. Group 18 — Dev, and jobs
+
+**Dev (existing, unchanged; mounted only when `ENVIRONMENT=development`, each needs header `X-Dev-Key` =
+`DEV_API_KEY`):**
+- `POST /api/v1/onboarding/test-email`
+- `POST /api/v1/onboarding/test-email/submissions/{token}`
+- `GET /api/v1/onboarding/test-email/submissions/{token}`
+- `GET /api/v1/onboarding/test-email/submissions`
+
+**Jobs** (confirmed superadmin, capability `jobs.run`):
+
+| Method and path | Response |
+|---|---|
+| `GET /jobs` | `{ items: [{ job, lastRun: JobRun?, nextScheduledAt: DateTime?, queuedManualRun: JobRun? }] }` for the six jobs |
+| `GET /jobs/runs` | `Page<JobRun>`; filters `job`, `status` (comma lists); newest first |
+| `GET /jobs/runs/{id}` | `JobRun` |
+| `POST /jobs/{job}/run` | no body (nothing would store a reason; an empty `{}` is accepted, any key → 422) → **202** `{ runId: Id, created: bool }` via `queue_manual_run` (DB §10.12); unknown job → 404; no history entry (job runs are operational data; `requested_by` on the run row records who) |
+
+`nextScheduledAt` = last scheduled run start + cadence (§23.1), or the next 02:00 local for `retention_cleanup`, null
+for `reencryption`.
+
+---
+
+## 23. Worker (`pyservices-worker`)
+
+### 23.1 Process and loop (`pyservices/worker.py`)
+
+- One process: `uv run pyservices-worker`. Logging as the API (JSON lines, `requestId` = run id). Handles SIGINT/SIGTERM
+  by finishing the current job and exiting 0.
+- Loop every **15 s**, in this order: `sender`, `bank_validation`, `inbox_reader`, `scheduler`, `retention_cleanup`,
+  `reencryption`. For each job:
+  1. Run every queued **manual** run of the job (oldest first) with `run_job(…, trigger="manual", run_id=…)`.
+  2. If the job's **scheduled** run is due and `has_work()` is true → `run_job(…, trigger="schedule")` (DB F7: a
+     per-job function `has_work(session) -> bool`, implemented here in the worker per the table below, called before
+     any `core_job_runs` row is inserted; no work → no run row).
+- Cadence (time since the last scheduled run started, kept in memory and seeded from `core_job_runs` at start):
+
+| Job | Cadence | `has_work()` |
+|---|---|---|
+| `scheduler` | 300 s | always true |
+| `sender` | 60 s | a `queued` email exists, or a `sending` email older than 10 min |
+| `bank_validation` | 60 s | a `queued` validation exists, or an account whose latest validation status is in `bank_validation.notice_on`, completed within the last 7 days, in a set that is not `rejected`, and whose id is in no notice of that set (`JSON_CONTAINS` on `render_context`) |
+| `inbox_reader` | 60 s | a folder of `inbox.folders` has no state row yet (fresh install, B10), or a folder's `last_checked_at` is NULL or older than `inbox.check_interval_minutes`, or a matched `reply` with `processing_status='received'` exists |
+| `retention_cleanup` | daily, first tick at/after 02:00 local | no **succeeded** scheduled run today (local) and no scheduled run started in the last 60 minutes (a failed day is retried at most hourly, B17) |
+| `reencryption` | manual only | — |
+
+- Running two workers by mistake is harmless (locks, DB §10.12). A manual run whose lock is held stays `queued` and
+  is tried again on the next tick (DB §10.12 step 3).
+- Start-up: the worker refuses to start without `DATABASE_URL`, `NODE_DB_NAME`, `ENCRYPTION_KEYS`, `HMAC_KEYS`
+  (DB §3, B16).
+- Settings are read fresh at the start of every run (`SettingsService`).
+
+### 23.2 Scheduler job
+
+For each mailing row whose airport is live (`deleted_at IS NULL`), in **one transaction per airport** that first
+locks the airport row (§3.6) and re-reads its state. An exception for one airport → rollback, WARNING
+`scheduler_airport_failed` (airport id and exception class only), count `airportsFailed`, continue with the next
+airport (B11); the run fails only on errors outside the per-airport work.
+
+1. **Expired dated pause**: `pause_code` set and `paused_until <= now` → clear the four pause columns; change set
+   (`system`, "pause ended").
+2. **Reminder limit**: open cycle `awaiting_answer`, `reminders.after_max <> 'keep_reminding'`,
+   `reminders_sent >= reminders.max_per_cycle`, newest request/reminder of the cycle `sent_at + reminders.interval_days
+   <= now`, and no email of the cycle `queued`/`sending` → cycle `no_response`, `closed_at=now`; if `after_max =
+   'pause_airport'` also pause (`pause_code='no_response'`, `pause_source='system'`, `paused_until=NULL`,
+   `pause_reason='No response after reminders'`). Change set (`system`).
+2a. **Request never delivered** (B17): open cycle `awaiting_answer`, none of its request/reminder emails is `sent`,
+   `queued` or `sending` (all ended `failed` or `unknown`), and the newest of them ended (`failed_at`, or
+   `sending_started_at` for `unknown`) at least `reminders.interval_days` ago → cycle `cancelled`,
+   `cancel_reason='request not delivered'`, `closed_at=now`; change set (`system`, "cycle cancelled: request not
+   delivered"). Rule 4 of step 3 then schedules the next request after `mailing.no_response_retry_days` (not the full
+   interval) for a cycle cancelled with exactly this reason. People see it on the timeline and can fix recipients first.
+3. **`recalculate_airport`** (also called by the API) sets `next_send_due_at`/`next_send_kind` (no `lock_version`, no
+   history). Interval `I` = `interval_days_override` or `mailing.default_interval_days`.
+   - airport inactive, not contactable, or `auto_mailing_enabled = FALSE` → NULL.
+   - open cycle `answer_received` → NULL.
+   - open cycle `awaiting_answer`: NULL if `reminders.enabled` is false, if a request/reminder of the cycle is
+     `queued`/`sending`, if none of them was sent yet, or if the reminder limit applies (step 2); else
+     `max(sent_at of the cycle's request/reminder emails) + reminders.interval_days`, kind `reminder`.
+   - no open cycle (kind `request`), first matching rule:
+     1. `mailing.cycle_anchor = 'confirmed'`, `last_confirmed_at` set and (no cycle or ≥ newest cycle's `closed_at`)
+        → `last_confirmed_at + I` (covers late answers and admin edits without any cycle);
+     2. no cycle at all → `last_confirmed_at + I` if set, else `now`;
+     3. newest cycle `closed` → anchor `last_sent`: its request email's `sent_at + I`; anchor `confirmed`: `closed_at + I`;
+     4. newest `cancelled` → `closed_at + I` (with `cancel_reason = 'request not delivered'`: `closed_at +
+        mailing.no_response_retry_days`, step 2a); newest `no_response` → `closed_at + mailing.no_response_retry_days`.
+4. **Queue** when `mailing.enabled`, `next_send_due_at <= now`, the airport is not paused, and it has addresses (usable
+   `to`, or usable `cc` with `bounce.no_to_action = 'use_cc'`); with no addresses apply §8.8 step 2 instead.
+   - `request`: create the cycle (as §9.6) and queue a request (§24.1, `sequence_in_cycle = 1`, `triggered_by='system'`,
+     `ignoreWindow` = this is the airport's first cycle and `mailing.first_email = 'immediately'`). Change set
+     (`system`, "cycle started").
+   - `reminder`: queue a reminder (`ignoreWindow=false`, `sequence_in_cycle` = count of the cycle's request/reminder
+     emails + 1, as §9.8); cycle `reminders_sent += 1`, `last_reminder_at = now`.
+   - clear `next_send_due_at/kind`.
+5. Summary counts: `airportsChecked`, `cyclesStarted`, `remindersQueued`, `noResponse`, `notDelivered`,
+   `pausesEnded`, `airportsFailed`.
+
+History (D15, B7): the scheduler records only business events visible on the timeline — dated-pause expiry, automatic
+pause, cycle started (step 4), cycle closed as `no_response` (step 2) and cycle cancelled as not delivered (step 2a). It never records field-level background
+updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle counters).
+
+### 23.3 Sender job
+
+1. Emails `sending` with `sending_started_at < now − 10 min` → `unknown` (no history).
+2. `mailing.enabled` false → stop.
+3. Candidates: `status='queued'`, max 200, ordered by `mailing.send_order`: `oldest_due` → `queued_at`;
+   `requests_first` → request, reminder, notice, then `queued_at`; `reminders_first` → reminder, request, notice.
+4. For each: lock the airport row, then reload the email `FOR UPDATE` (lock order §3.6, so a delete or cancel
+   cannot slip between the checks and the send); skip if no longer `queued`:
+   a. Airport deleted/inactive/not contactable → `failed`, `last_error='withdrawn: airport not mailable'`.
+      Request/reminder whose cycle is not open → `failed`, `'withdrawn: cycle closed'`. Airport paused → skip.
+   b. **Window** (unless `settings_snapshot.ignoreWindow`): local now (`mailing.timezone`) has weekday in
+      `window_days`, time in `[window_start, window_end)`, date not in `blackout_dates` — else skip.
+   c. **Addresses**: usable `to` → To; usable `cc` → CC; no To and `use_cc` → CC become To; no To otherwise → skip and
+      apply §8.8 step 2. Deduplicate by normalised address.
+   d. **Limits**: addresses already counted today (local day; emails `sending`/`sent`/`unknown` by
+      `sending_started_at`) + this email's count > `daily_limit` → stop the run. Same with the rolling last 60 minutes
+      and `hourly_limit` when set.
+   e. **Commit 1**: tokens re-derived from the email id (DB F3 — the same tokens and the same `message_id` as every
+      earlier attempt, B9; new hashes stored only when no configured key reproduces the stored ones),
+      `link_expires_at = now + mailing.link_validity_days`, `status='sending'`, `sending_started_at=now`,
+      `attempt_count += 1`, insert `onboarding_email_recipients` (skip existing addresses).
+   f. Render (§24.3). Render error or HTML > 90 000 bytes → `failed`, `last_error='render_failed: <Class>'`.
+   g. Send via the mailer (`Mailer.send`, §24.3) and act on the outcome (B9). **Commit 2.**
+
+      | Outcome | Email |
+      |---|---|
+      | accepted (`250` after the message data) | `sent`, `sent_at=now`, `html_size_bytes`; mailing `last_sent_at=now`; `recalculate_airport` |
+      | `MailSendError` with `stage` before `data` (connect, TLS, login, `MAIL FROM`, `RCPT TO`) and `temporary` (4xx, timeout, connection error) | back to `queued`, `last_error='smtp temporary: <code or Class>'`; after the 3rd attempt → `failed`; a connection or login error stops the run |
+      | `MailSendError` with `stage` before `data` and permanent (5xx, all recipients refused) | `failed`, `failed_at`, `last_error='smtp <code>'` |
+      | `MailSendError` with `stage = 'data'` and an SMTP reply code (the server answered the message data with 4xx/5xx: not delivered) | 4xx → as temporary above; 5xx → `failed` |
+      | `MailSendError` with `stage = 'data'` and no reply code (timeout or lost connection while or after sending the message data — it may have been delivered) | **`unknown`**, `last_error='smtp outcome unknown: <Class>'`; never retried automatically (a person marks it sent or requeues it, §10.4/§10.5); stops the run |
+
+      `last_error` holds the SMTP code or the exception class only, never the server text (it can contain addresses).
+5. Summary: `sent`, `failed`, `requeued`, `unknown`, `skippedWindow`, `skippedPaused`, `stuckToUnknown`,
+   `limitReached` (0/1).
+
+### 23.4 Inbox reader job
+
+`core/imap.py` wraps `imaplib.IMAP4_SSL` (host `IMAP_HOST` default `imap.gmail.com`, port 993, timeout 60 s, login
+`IMAP_USERNAME`/`IMAP_PASSWORD`, defaulting to `SMTP_USERNAME`/`SMTP_PASSWORD`; add the four keys to config and
+`.env.example`). Folders are opened with **EXAMINE** (read-only); only `BODY.PEEK` fetches (never marks read).
+
+**Fetch phase** (when due per `has_work`, or manual):
+
+1. For each folder in `inbox.folders`: get its `onboarding_inbox_state` row (`mailbox` = IMAP username). No row →
+   create it with `uidvalidity` = the folder's current `UIDVALIDITY` and `last_seen_uid = NULL` (B10: the first read
+   covers the last 30 days, never the whole mailbox).
+2. Read `UIDVALIDITY`; if the stored value is not NULL and differs → store the new value and set `last_seen_uid = NULL`
+   (re-read the last 30 days; messages already stored are skipped by `message_id`). A stored NULL is simply filled in.
+3. UIDs to read: `last_seen_uid` NULL → `UID SEARCH SINCE <today − 30 days>`; else `UID SEARCH UID <last+1>:*` (drop
+   UIDs ≤ last). Ascending, max 500 per folder per run.
+4. For each UID fetch the headers (`Message-ID, In-Reply-To, References, From, To, Cc, Delivered-To, X-Original-To,
+   Subject, Date, Auto-Submitted, X-Autoreply, X-Autorespond, Precedence, Content-Type`) and `RFC822.SIZE`.
+   **Relevant** if: an address in To/Cc/Delivered-To/X-Original-To contains `+onb-`; or In-Reply-To/References
+   contains a `message_id` of `onboarding_emails`; or it is a bounce (From local part `mailer-daemon` or `postmaster`,
+   or `multipart/report; report-type=delivery-status`). Not relevant, or `Message-ID` already stored → only advance.
+5. Relevant: fetch `BODY.PEEK[]` (size > 25 MiB → store the row without raw file and bodies, `processing_error='too
+   large'`). Parse with `email.parser.BytesParser(policy=email.policy.default)`. Store the row (DB §8.8 columns):
+   `received_via='imap'`, `fetched_at=now`, `mailbox` = the IMAP username, `folder` = the folder name as in
+   `inbox.folders` (`[Gmail]/All Mail` or `[Gmail]/Spam`), `imap_uidvalidity`, `imap_uid`; `match_status` is inserted
+   directly with the matching result (`matched`/`unmatched`/`ambiguous`, §23.4.2–§23.4.3 — there is no placeholder
+   status); column limits: `message_id` missing, non-ASCII or > 255 characters → `<missing-{uuid4().hex}@pyservices.local>`;
+   `in_reply_to` non-ASCII or > 255 → NULL; `from_address` missing or unparseable → `(missing)`, > 254 characters →
+   cut to 254; `from_name` cut to 200 characters; kind (§23.4.1), addresses, subject (≤ 1000), `received_at` from `Date` (fallback: now), bodies (first `text/plain`
+   and first `text/html`, each ≤ 5 MiB, encrypted), raw `.eml` via `FileService` (`raw_email`, `delete_after` +180 d),
+   `content_delete_after` +180 d, attachments (PDF/PNG/JPEG by content and ≤ 5 MiB → `core_files` `attachment` with
+   `delete_after` +180 d and an `onboarding_attachments` row `email_attachment`; others → `skipped_attachments`
+   `{filename, sizeBytes, reason: "type"|"size"}`; max 20), matching (§23.4.2), `processing_status`: `received` for
+   `reply`, `ignored` for `auto_reply`/`other`, bounces per §23.4.3. Commit per message, then `last_seen_uid = uid`.
+   **One bad message never blocks the folder (B10):** each message is handled in its own transaction; a parse or data
+   error for that message (`email.errors.*`, `UnicodeError`, `ValueError`, `PlaintextTooLong`, `IntegrityError`,
+   `DataError`) → rollback, WARNING `inbox_message_failed` (folder, UID, exception class only), count
+   `messagesFailed`, and `last_seen_uid = uid` is still committed so the next message is read. A connection or
+   database-availability error (`imaplib.IMAP4.abort`, `OSError`, `OperationalError`) stops the folder **without**
+   advancing (folder error, step 6), so nothing is skipped by an outage.
+6. Folder done: `last_checked_at = last_success_at = now`, `consecutive_failures = 0`, `last_error = NULL`. Folder error:
+   `consecutive_failures += 1`, `last_error` = exception class name only, `last_checked_at = now`; continue with the
+   next folder.
+
+Mail that is not relevant — including an airport's fresh email that is not a reply and carries neither the `+onb-`
+address nor one of our Message-IDs — is not stored or shown; reviewers see it only in the mailbox (accepted, B10;
+DB §8.8). The airport timeline therefore never shows such mail.
+
+**Processing phase** (every run): 7. Up to 50 inbound rows with `kind='reply'`, `match_status='matched'`,
+`processing_status='received'`, oldest first → §23.5. Unmatched/ambiguous replies stay `received` until assigned.
+
+#### 23.4.1 Classification
+
+`bounce` (rule above) → else `auto_reply` when `Auto-Submitted` present and not `no`, or `X-Autoreply`/`X-Autorespond`
+present, or `Precedence` ∈ `auto_reply, bulk, junk`, or the subject starts (case-insensitive) with `Automatic reply`,
+`Auto-Reply`, `Autoreply`, `Out of Office` → else `reply` when relevant by token or In-Reply-To/References → else
+`other`.
+
+#### 23.4.2 Matching (non-bounce)
+
+1. **Token**: regex `\+onb-([0-9a-f]{20})@` (case-insensitive) over To, Cc, Delivered-To, X-Original-To → the
+   captured token **lowercased** (some mail systems change case) → `token_hash` → `onboarding_emails.reply_token_hash`
+   → `matched`, `matched_by='token'`, airport + email.
+2. **In-Reply-To**, then **References** (last to first) → `onboarding_emails.message_id` → `matched`, `in_reply_to`.
+3. **Sender**: `from_normalized` = `email_normalized` of live recipients of live airports: exactly one airport →
+   `matched`, `sender`, `matched_email_id` = that airport's newest `sent` request/reminder (NULL if none); more than one
+   airport → `ambiguous`; none → `unmatched`.
+A match on a deleted airport counts as no match (continue with the next rule).
+
+#### 23.4.3 Bounces
+
+Original Message-ID from the `message/rfc822` or `text/rfc822-headers` part; failed recipients from
+`message/delivery-status` per-recipient blocks with `Action: failed` and `Status: 5.*` (`Final-Recipient: rfc822;
+<addr>`). If the original is one of our emails: matching `onboarding_email_recipients` rows get `bounced_at =
+received_at`, `bounce_reason` (`Diagnostic-Code` or `Status`, ≤ 500); their recipients get `bounced_at`,
+`bounce_reason`, `bounce_count += 1`; change set (`system`, timeline airport); §8.8 for the airport. The inbound row:
+`matched` (`in_reply_to`), `processing_status='ignored'`. Not ours or only `4.*` statuses → `unmatched`/`ignored`.
+
+### 23.5 Parsing replies and creating answer sets
+
+**Rules parser** (`jobs/parsing.py`, pure functions, fully unit-tested):
+
+1. Text = decrypted text body, or the HTML converted to text (`nh3.clean(html, tags=set())` after turning `<br>`, `</p>`,
+   `</tr>`, `</div>` into newlines; `html.unescape`).
+2. Cut the quoted part at the first line matching `^On .+ wrote:\s*$`, `^-{2,}\s*Original Message\s*-{2,}`,
+   `^_{5,}\s*$`, or `^From: ` followed within 4 lines by `^(Sent|Date): `; drop lines starting with `>`.
+3. Question lines: `^\s*\**\s*(\d)\.(\d)\b[^:\n]*:\s*(.*)$` → question by number (`1.1`…`4.3`). A question's value =
+   the rest of its line plus following lines up to the next question line or the `Attachments` line.
+4. Bank questions: sub-field lines `^\s*(account holder name|bank name\s*(?:&|and)\s*branch|account number|ifsc(?:
+   code)?|billing email(?: id)?)\s*:\s*(.*)$` (case-insensitive); for `4.3` a repeated `account holder name` starts the
+   next account. A single line with exactly five comma-separated parts = the five fields in draft order.
+5. Values: yes/no → first word `yes|y|true` → true, `no|n|false` → false, else null (low confidence if text present).
+   Emails: `[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`. Phones: `\+?\d[\d\s()\-]{5,17}\d` (≤ 20 characters) with 7–15 digits.
+   `1.2` emails → `slot_request`; `1.3` yes/no + phones → `slot_followup`; `2.1` one contact per line (first email and
+   first phone of the line) → `aocc`; `2.2` text cut to 500; `2.3` lines mentioning `SATCO` → `satco`, others → `atc`,
+   value matching `\b(not applicable|n/?a)\b` → `atc_satco_not_applicable = true`; `2.4` yes/no + one contact per
+   following line (organisation = text before the first email/phone, stripped of `,;:-–|`) → `security_org`;
+   `3.1`–`3.3` same per line → `gha`/`catering`/`mro`, value starting `none|nil|no|not available|n/?a` →
+   `*_none_available = true`.
+6. Bank values validated as §11.1; invalid → field left empty and `field_meta` `low`. Contact emails must pass the
+   email rule of §3.1 (ASCII, the columns are ASCII); a non-ASCII address is dropped from the contact and its
+   category's `field_meta` set to `low`.
+7. `field_meta`: `rules`/`high` for clean single-line values, `low` for multi-line (> 5 lines) blocks or unrecognised
+   yes/no.
+8. `found` = number of the 14 questions with any value; `ratio = found × 100 / 14`.
+
+**AI fallback:** when `ratio < ai.trigger_threshold_pct` and `ai.fallback_enabled` → §23.6; AI values fill only keys the
+rules left empty (`source='ai'`, `confidence='low'`); `parse_method='rules_ai'` if the AI call succeeded. Before the AI
+call the job commits its work so far; the `core_ai_calls` row is written and committed in its own unit of work right
+after the call returns (B11), so a later failure in this reply never loses the cost record and the reply is not
+parsed — and paid — again automatically (it ends `failed`; a person may reprocess it, §14.7).
+
+**Unanswered parts are carried over (B13)** — email replies only, after rules and AI: when the airport has a current
+set, every part the reply left empty is copied from it, with `field_meta` source `carried`, confidence `high`:
+an answer key with no value (§4.6) → the current value; a contact category with no contact and no "none available"
+flag → the current contacts of that category; a bank purpose/position with no field at all → the current account
+(encrypted values and HMAC copied; validation via carry-over, §23.7 step 1). A part the reply did answer is never
+mixed with current values. `found`/`ratio` count only what the reply contained. So a reply to a bank notice that
+contains only bank details, once confirmed, keeps every other answer. Form submissions and admin edits are not
+affected (the form is pre-filled; admin edit copies as §11.9).
+
+**Outcome:** `found = 0` and no AI values → inbound `processing_status='parsed'`, `processing_error='no answers
+found'`, no answer set. Otherwise `create_answer_set` (below) with `channel='email_reply'`, `inbound_email_id`,
+`email_id = matched_email_id`, cycle = that email's cycle (request/reminder) else the airport's open cycle,
+`submitted_at = received_at`, `submitted_by_email = from_address`, `raw_payload` = the text used; the inbound email's
+attachments get `answer_set_id`; inbound → `answer_set_created`, `parse_method`, `rules_fields_found`, `ai_call_id`
+(set for every `core_ai_calls` row of this parse, including `skipped_budget` — feeds `aiSkippedBudget`, §4.5).
+Exceptions → `failed`, `processing_error` = class name.
+
+**`create_answer_set(...)`** (`services/answers.py`, shared by replies, the form, admin edit):
+1. Insert the set (`needs_review`, `questionnaire_version = questions.CURRENT.QUESTIONNAIRE_VERSION` (`"v3"`),
+   `based_on_answer_set_id` = airport's current set; for replies the reply's `matched_airport_id` must equal the
+   airport, else `ValueError` — DB §8.10, B17;
+   raw payload encrypted with `LIMIT_BODY`, `raw_payload_delete_after = submitted_at + 180 d`), its `onboarding_answers`
+   row, contacts, bank accounts (each field encrypted; over-limit → empty + `low`; HMAC when number and IFSC present).
+2. Cycle given, open and `awaiting_answer` → `answer_received`.
+3. Attachments linked → `core_files.delete_after = NULL`.
+4. Bank validation chain (§23.7 step 1).
+5. Records into the `ChangeRecorder` **passed in by the caller** (`create_answer_set(..., recorder)`): `added` rows
+   with the DB §10.6 rule 7 paths (`contacts.<category>.<position>.<field>` and `bank.…` values sensitive). Replies and the form pass an `airport_submission` recorder (timeline
+   airport, related `("answer_set", <set id>)` — the id is generated before the recorder is built — and actor
+   `Actor(type="airport")` with `name`, `email`, `user_id` all `None`: B3, no airport staff data in immutable columns;
+   `ChangeRecorder` raises `ValueError` on a non-null `user_id`/`name`/`email` for an airport actor, DB §10.6 rule 8); admin edit passes its
+   `admin_edit` recorder. One change set per action.
+
+### 23.6 AI fallback (`core/ai/`)
+
+- `AiProvider` protocol: `parse(masked_text: str, schema: dict, model: str, timeout: int) -> AiResult(data: dict,
+  input_tokens, cached_input_tokens, output_tokens)`. Implementations: `AnthropicProvider` (`anthropic` SDK,
+  `messages.create`, `temperature=0`, `max_tokens=2000`), `OpenAiProvider` (`chat.completions.create`,
+  `response_format={"type": "json_object"}`, `temperature=0`), `FakeAiProvider` (tests). Keys from `.env`
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (add to config and `.env.example`).
+- **Wiring (settings, read per run):** exactly one active provider — `ai.provider` (`anthropic` → `AnthropicProvider`,
+  `openai` → `OpenAiProvider`); `model = ai.model`; `timeout = ai.timeout_seconds`. Tests inject `FakeAiProvider` in
+  place of the configured adapter; `core_ai_calls.provider` is always the configured `ai.provider` value (tests set
+  `anthropic`), so `ck_cai_provider` (`anthropic`, `openai`) holds — never write `fake`.
+- Budget: this local month's `estimated_cost_usd` sum ≥ `ai.monthly_budget_usd` → insert `core_ai_calls`
+  `skipped_budget`, no call.
+- **Masking (always):** replace, in this order, emails → `[[EMAIL_n]]`; IFSC (`\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b`) →
+  `[[IFSC_n]]`; phones written with a leading `+` (`\+\d[\d\s()\-]{5,17}\d`) → `[[PHONE_n]]`; letter-and-digit
+  tokens of 6–20 characters with at least 4 digits (`\b(?=[A-Za-z0-9]*\d[A-Za-z0-9]*\d[A-Za-z0-9]*\d[A-Za-z0-9]*\d)[A-Za-z0-9]{6,20}\b`)
+  → `[[ACCT_n]]`; any remaining number of **6 or more digits**, also when grouped by single spaces or hyphens
+  (`\b\d(?:[ \-]?\d){5,}\b`, e.g. `1234 5678 9012 3456`) → `[[NUM_n]]` (account numbers and phones alike; B17). The
+  same value gets the same placeholder; the map stays in memory only. Unmask the result; then validate with the §11.1 input models
+  (invalid parts dropped).
+- Prompt: a fixed system prompt in code (`PROMPT_VERSION = "1"`) that lists the 14 questions with their keys and asks
+  for JSON `{answers: {<AnswerKey>: bool|string|null}, contacts: {<category>: [{organizationName, contactPerson,
+  email, phone}]}, bankAccounts: [{purpose, position, accountHolder, bankBranch, accountNumber, ifsc, billingEmail,
+  feeDescription}]}`, using only text present in the message. User content = the masked text.
+- The call happens only after the job's commit, and its `core_ai_calls` row is committed on its own right after the
+  call (§23.5, B11).
+- Record `core_ai_calls` (purpose `reply_parse`, related `inbound_email`): tokens, `estimated_cost_usd = ((input −
+  cached) × price.input + cached × price.cachedInput + output × price.output) / 1e6` from `ai.prices[model]`,
+  `price_snapshot`, `masked_values_count`, `duration_ms`, status, `error` = class name. Never the prompt or response.
+
+### 23.7 Bank validation
+
+**Step 1 — on arrival** (inside `create_answer_set`, review corrections, admin edits), per account with account
+number + IFSC (others stay `not_validated`). Step a always applies (no external check); steps b–c only when
+`bank_validation.enabled` is true (else the account stays `not_validated`):
+a. The based-on set has an account at the same purpose/position with the same HMAC **and the same holder name**
+   (`holder_key`, DB §8.13, B14) **and** its latest status is `valid`, `invalid`, `name_mismatch` or `error` →
+   validation `carry_over` copying that status, score and IFSC names, `completed_at=now`. (`not_validated`, `queued`,
+   `pending`, `skipped_budget` are never copied → continue with b.)
+b. Else any other account with the same HMAC, the same holder name and status `valid` → `carry_over` `valid`.
+c. Else → validation `ifsc_lookup` (if `bank_validation.ifsc_lookup`) or `provider` (if a provider is set), `queued`,
+   `triggered_by='system'`; neither, and `bank_validation.provider = 'none'` → the `ManualVerifier` row (below:
+   `method='manual'`, `status='pending'`, `requested_at=now`).
+The account's `validation_status`/`latest_validation_id` follow the new row. Carry-over is recorded **in the caller's
+recorder** (one change set per action) as a `changed` row `bank_status.<purpose>.<position>` (not sensitive, B12) with new value
+`"carried over from version <N>: <status>"` (N = the source set's `version_number`; source on another airport →
+`"carried over from <ICAO> version <N>: <status>"`; source not confirmed → `"carried over from an unconfirmed answer
+set: <status>"`).
+
+**History of results (B7, D15):** recorded are only (a) carry-overs (above, and the person's own §12.5/§12.6 actions)
+and (b) results that lead to a bank notice draft (step 6: status in `bank_validation.notice_on`, default `invalid`,
+`name_mismatch`). `queued`, `pending`, `valid`, `skipped_budget`, `error` (unless in `notice_on`) and other worker
+results are routine background updates and are **not** recorded.
+
+**Worker job:** steps 2–6 for up to 50 `queued` validations (oldest first); then step 6 alone for up to 50 accounts
+matching the notice condition of `has_work` (§23.1) — this covers webhook results.
+2. Load the account (lock order §3.6: airport, then the account's answer set); decrypt holder, number, IFSC (in memory
+   only). The account's set is `rejected` or its airport deleted → validation `error`, `error_code='withdrawn'`,
+   `completed_at=now`, no call, no cost, no notice (B17). Before the queue is read, `provider` validations still
+   `pending` without `provider_reference_enc` and requested more than 60 minutes ago → `error`,
+   `error_code='interrupted'` (the call may have been paid; never retried automatically — a person may run §12.5).
+3. `ifsc_lookup`: `IfscLookup.lookup(ifsc)` → found → `valid` with `ifsc_bank_name/branch`; not found → `invalid`,
+   `error_code='ifsc_not_found'`; lookup unavailable → `error`, `error_code='ifsc_lookup_unavailable'`. If `valid`:
+   `bank_validation.provider <> 'none'` → insert a `provider` validation (`queued`) and continue with it next run;
+   `= 'none'` → insert the `ManualVerifier` row (`manual`, `pending`, no call) for a person to complete with §12.6.
+4. `provider`: `price_per_check_inr` is null, or this month's `cost_inr` + `price_per_check_inr` >
+   `monthly_budget_inr` → `skipped_budget` (so the default budget 0 means no paid checks). Else **first** set the
+   validation `pending`, `cost_inr = price_per_check_inr` and **commit** (B11: the spend counts and a crash cannot
+   cause a second paid call), then `adapter.verify(holder, number, ifsc)` → `VerificationResult(status: valid|invalid|pending|error, name_at_bank?,
+   reference?, cost_inr?, error_code?)`; `pending` → status `pending`, `provider_reference_enc` stored.
+5. **Result**: if `name_at_bank` and holder are present, `score = name_match(holder, name_at_bank)`; `valid` with
+   `score < name_match_threshold_pct` → `name_mismatch`. Write result columns and `completed_at`; then the account's
+   `validation_status`, `validated_at` — **only while the account's `latest_validation_id` is this validation** (B11:
+   an older check finishing late never overwrites a newer result; the older row keeps its own result). No change set
+   here (B7; see step 6).
+6. **Notice** (run for every result written by this job, and for webhook results — see `has_work`): status in
+   `bank_validation.notice_on` and the answer set is not `rejected` → if a notice for this answer set is
+   `awaiting_approval`, add the account to its `render_context.accounts`; else queue a notice (§24.1, status
+   `awaiting_approval`). Idempotent: an account whose `bankAccountId` is already in `render_context.accounts` of any
+   notice of the set is skipped. When an account is drafted or added to a notice: change set (`system`, timeline
+   airport, related `("bank_validation", <validation id>)`) with `changed` `bank_status.<purpose>.<position>`
+   (entity `onboarding_answer_sets`; old = the account's status before the result, new = the result). Called from
+   §12.6, the row goes into that action's change set instead.
+
+`name_match(a, b)`: uppercase; remove punctuation; drop tokens `MR MRS MS DR M/S SHRI SMT THE LTD LIMITED PVT PRIVATE
+CO COMPANY AND &`; sort tokens; `round(difflib.SequenceMatcher(None, " ".join(ta), " ".join(tb)).ratio() * 100)`.
+
+Adapters (`modules/onboarding/bank/`): `BankVerifier` ABC —
+`name: str` (class attribute; for provider adapters also the `bank_validation.provider` choice and the `provider`
+column value),
+`is_async: bool` (true when results may arrive later through `handle_callback`),
+`verify(holder: str, account_number: str, ifsc: str) -> VerificationResult` (abstract), optional
+`handle_callback(headers, body) -> (reference, VerificationResult)` raising `InvalidSignature`.
+`ManualVerifier(BankVerifier)` (`manual.py`, V1): `name = "manual"`, `is_async = True`; `verify` makes **no external
+call** and returns `VerificationResult(status="pending")` — "a person checks it"; written as a validation row
+`method='manual'`, `provider=NULL`, `status='pending'`, `triggered_by='system'` (all allowed by `ck_obv_method` /
+`ck_obv_status`), completed by a person with §12.6. It is the active verifier while `bank_validation.provider = 'none'`
+(i.e. until a provider is chosen) and is not itself a `bank_validation.provider` choice. `FakeVerifier`
+(development/tests only: number ending `0000` → invalid, `1111` → valid with name `SOMEONE ELSE`, `2222` → pending,
+else valid with the holder's name); real providers later (O8). `IfscLookup` protocol: `lookup(ifsc: str) -> IfscInfo | None` (`IfscInfo(bank: str, branch: str)`; `None` = not
+found; raises `IfscLookupUnavailable` when no data is available). `CsvIfscLookup(path)` reads `IFSC_DATA_FILE` (CSV
+with header columns `IFSC,BANK,BRANCH`, loaded once); `NullIfscLookup` always raises. `InvalidSignature`,
+`IfscLookupUnavailable`, `VerificationResult` and `BankVerifier` live in `modules/onboarding/bank/base.py`.
+
+### 23.8 Retention cleanup (daily)
+
+Batches of 500, commit per batch. **Evidence under review is kept (B17):** steps (1) and (3) skip rows whose answer set
+(the inbound email's newest set, or the set itself) is `needs_review`; they are handled on a later day once the set is
+confirmed or rejected. (1) inbound emails past `content_delete_after`: bodies NULL, raw file content deleted,
+`content_deleted_at`; (2) `core_files` past `delete_after` with content: `delete_content` (unused attachments, form
+uploads after 1 day, raw emails); (3) answer sets past `raw_payload_delete_after`: `raw_payload_enc = NULL`,
+`raw_payload_deleted_at`; (4) `DELETE` `core_change_set_ips` past `delete_after`; (5) `DELETE` `core_job_runs` older than
+180 days. Counts go to the run summary; no history entries (operational deletions; the rows' timestamps show them).
+
+Attachment file lifecycle: arrival → `delete_after = +180 d`; linked to a `needs_review` set → NULL; set rejected →
+`+180 d`; set confirmed → NULL.
+
+### 23.9 Re-encryption (manual)
+
+For bank accounts, bank validations, answer sets (raw payload), inbound emails (bodies), `core_field_change_secrets`
+and `core_files`: rows whose `enc_key_id` ≠ the current key → decrypt and re-encrypt every encrypted column (files via
+`FileService.reencrypt`), set `enc_key_id`. Bank accounts whose `hmac_key_id` ≠ the current HMAC key → recompute the
+HMAC from the decrypted values. Batches of 200, commit per batch; counts in the summary; no `lock_version`, no history.
+
+---
+
+## 24. Email composition
+
+### 24.1 Queueing (`services/emails.py: queue_email`)
+
+Parameters: kind, airport, cycle?, answer set?, triggered_by, user id?, ignore_window. Inserts `onboarding_emails` with:
+`template_key` = setting `template.active` (request/reminder) or `bank_notice`; `template_version` = newest version in
+`TEMPLATES[template_key]`; `render_context` (§24.2); `subject` (§24.3); `id = new_id()` first, then both token hashes = `token_hash(
+Hmac.email_token(id, "form"|"reply"))` (DB F3, B9: the tokens are fixed for the email's life); `link_expires_at = now +
+link_validity_days` (provisional; the sender resets it at every attempt); `message_id =
+f"<{uuid4().hex}@pyservices.simplyfly>"` (once, never changed); `status` `queued` (`queued_at=now`) or `awaiting_approval` for notices;
+`settings_snapshot` = all `mailing.*`, `reminders.*`, `template.active` values + `ignoreWindow`.
+
+`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2"}, "link": {"1": "email/onboarding_link.html.j2"},
+"bank_notice": {"1": "email/bank_notice.html.j2"}}` — a released version's file is never edited (copy to a new file
+and add a version).
+
+`template_key`/`template_version` are **recorded only** (E3): no business logic branches on them — the scheduler,
+sender, inbox reader, matching and parser behave the same for every template (the sender only uses them to pick the
+file to render).
+
+### 24.2 `render_context` keys
+
+- request/reminder: `questionnaireVersion`, `airportName`, `icaoCode`, `recipientName` (name of the first usable To
+  recipient at queue time, else `Airport Director`), `cin`, `gstin`, `senderName`, `contactEmail`, `contactPhone`,
+  `websiteUrl` (company values from `OnboardingSettings` at queue time).
+- bank notice: `questionnaireVersion`, `airportName`, `icaoCode`, `recipientName`, `senderName`, `contactEmail`, `contactPhone`,
+  `accounts: [{ bankAccountId, purpose, purposeLabel, position, problem: "invalid"|"name_mismatch"|"error",
+  accountEnding: "4321", ifscMasked: "SBIN0••••••" }]`.
+`questionnaireVersion` = `questions.CURRENT.QUESTIONNAIRE_VERSION` at queue time (both kinds).
+Never tokens, URLs with tokens, or the `+onb-` address.
+
+### 24.3 Rendering and sending
+
+- `form_url = f"{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}"`;
+  `reply_to = plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, f"onb-{reply_token}")` (existing `core.addressing`).
+- request/reminder: existing `render_onboarding_email(variant=template_key, OnboardingEmailContext(...))` with the
+  `render_context` values + `form_url` + `reply_to_address`, using the questionnaire
+  `questions.get(render_context.questionnaireVersion)` (never `CURRENT` for a stored email). Subject: request = `emails.SUBJECT`; reminder =
+  `"Reminder: " + emails.SUBJECT`.
+- notice: `bank_notice.html.j2` / `.txt.j2`; subject `"Please check your bank account details – {airportName}"`.
+- Text part: the `.txt.j2` where it exists, else the HTML converted to text (§23.5 step 1 method).
+- `core/mailer.py` `OutgoingEmail` gains `cc: list[str]`, `text: str | None`, `message_id: str`, `reply_to: str`; the
+  SMTP and file mailers set `Message-ID` (**exactly the given value**; they no longer generate one), `Reply-To`, `To`,
+  `Cc`, `From` (`MAIL_FROM_NAME <address>`), `Date`.
+- **Mailer rework (B9):** `SmtpMailer` makes **one** attempt (the internal retry and its delay are removed; retries are
+  the sender's job, §23.3) using the step-by-step `smtplib` calls (`connect`/`starttls`/`login`, `mail`, `rcpt`,
+  `data`) so it knows the stage. Any failure raises `MailSendError(stage: Literal["connect", "tls", "login",
+  "mail_from", "rcpt", "data"], smtp_code: int | None, temporary: bool, error_class: str)` — `temporary` = 4xx,
+  timeout or connection error; `smtp_code` None when the server gave no reply; the exception text never contains the
+  server's message, addresses or the password. A failure of `QUIT` after the data was accepted is success. `FileMailer`
+  keeps writing files. `FakeMailer` (tests, `tests/fakes.py`) records the sent emails and can be told to raise a given
+  `MailSendError` for the next send. The existing mailer tests that expect the internal retry are updated to the new
+  behaviour.
+  The sender calls only the `Mailer` interface (Gmail SMTP for now, §2 "Mail"; file mailer in development/tests); the
+  SMTP password is never logged, and SMTP error texts are not logged (class name / SMTP code only, §23.3).
+- Preview (§10.3) renders the same way with `form_token`/`reply_token` placeholders `••••`.
+
+### 24.4 `bank_notice` v1 wording (draft — client approval needed before go-live)
+
+> Dear {recipientName},
+>
+> Thank you for sharing the details of {airportName} ({icaoCode}). While validating the bank account(s) below we could
+> not confirm them:
+>
+> - {purposeLabel}: account ending {accountEnding}, IFSC {ifscMasked} — {problemText}
+>
+> Please reply to this email with the corrected account holder name, bank name and branch, account number, IFSC and
+> billing email ID.
+>
+> The Validation is done through RBI approved banking channels and uses SIMPLYFLY LLP banking services only
+>
+> Regards,
+> {senderName} · {contactEmail} · {contactPhone}
+
+`problemText`: invalid → "the account could not be verified with the bank"; name_mismatch → "the account holder name
+registered with the bank does not match the name you provided"; error → "the check could not be completed". The
+banking sentence is `BANKING_NOTE` (verbatim) of `questions.get(render_context.questionnaireVersion)`. Template rules exactly as the existing templates (E6): Jinja2 with
+`undefined=StrictUndefined` and autoescape on; CSS inlined with `css-inline`; `color-scheme: light only` meta/CSS plus
+`bgcolor` attributes; table-based layout; HTML ≤ 90 000 bytes.
+
+---
+
+## 25. Tests (required)
+
+All in `tests/api/` and `tests/jobs/`, on the local MySQL test database (DB §14.1 fixtures: `get_session` and
+`get_session_factory` overridden, jobs run with `run_job(..., connection=…)`, nothing committed — B16) with
+`TestClient`, a test JWT secret, stand-in Node `Admins` rows and fakes for SMTP (`FakeMailer`, §24.3; `FileMailer` into
+`tmp_path` for rendering checks), IMAP (`FakeImap` serving
+`.eml` fixtures), AI (`FakeAiProvider`), bank (`FakeVerifier`, `CsvIfscLookup` on a fixture CSV) and S3 (local store).
+No network.
+
+**For every endpoint:** success case (status + response shape) · 403 without the permission (and 403 without a token,
+401 `{"error":"expired token"}` with an expired token — once per router) · 404 for an unknown id · 422 for one invalid
+body/query · every 409 code listed for it · the history rows it must write (source, actions, sensitive values only in
+secrets) · `Cache-Control: no-store` and `X-Request-ID` present.
+
+**Cross-cutting:** auth rules of §3.2 (wrong algorithm `HS512`, `type` ≠ `access`, numeric `userId`, deleted admin,
+duplicate admin, role `user`, unconfirmed superadmin treated as admin); camelCase in/out; unknown body field → 422;
+error body format; access log uses the route template (a public-form request never logs the token); no bank value,
+token or body in any captured log line.
+
+**Jobs:** scheduler (first email immediate vs `next_window`; reminder timing; after-max variants; no-response restart
+after 60 days; late answer resets the interval; dated pause expiry); sender (window, blackout, daily and hourly limits
+counting addresses, `ignoreWindow`, stuck → `unknown` never resent, 5xx → failed, 4xx → retried 3 times, tokens and
+Message-ID the same on every attempt, recipients written at send time); inbox reader (relevance filter, EXAMINE only, UIDVALIDITY reset, duplicate
+Message-ID across folders, auto-reply never creates a set, bounce marks recipient and pauses without To); parser
+(fixtures for the full draft, the "short labels" and "numbers only" drafts, bank five-field line, two `4.3` accounts,
+quoted text cut, HTML-only reply, "none available" flags, nothing found); AI (masking round trip, budget skip, cost
+maths, nothing stored); bank (carry-over same/other airport, IFSC found/not found/unavailable, provider valid /
+name mismatch / pending + webhook, budget skip, notice drafted once per set); retention; re-encryption with two keys.
+
+**v2.1 rules (each its own test):**
+- B2: restore preview and restore of a `core_settings`, `core_admin_permissions` or `core_permission_defaults` field
+  change by an admin with `history.restore` → 403 `superadmin_required`; same by a confirmed superadmin → 200; a
+  `core_superadmins` change by a superadmin → 409 `not_restorable`; an airport field restore by the admin → 200 (A27).
+- B3: a form submission and a reply each write an `airport_submission` change set with `actor_type='airport'` and
+  `actor_name`, `actor_email`, `actor_user_id` all NULL; `ChangeSetItem.actor.name` = "Airport web form" / "Airport
+  reply"; `ChangeRecorder` with `Actor(type="airport", email=…)` raises; an Excel Changes row has reason exactly
+  `From Excel change log (original date unknown)` and its description / new-entry text only in
+  `core_field_change_secrets` (`excel_description`, `excel_new_value`, `is_sensitive` TRUE).
+- B4: a conflict starts as `keep_current`; apply without touching it succeeds and keeps the PyServices value;
+  switching a field to `use_excel` applies the file value; `decide-all` sets every conflict field; no
+  `decisions_missing` code exists.
+- B5: confirming a set writes `changed` rows per differing answer path against the previous current set (bank and
+  contact values only in secrets); the first confirmed set writes `added` rows; an admin edit's single change set holds
+  the diff rows; submission `added` rows are unchanged.
+- B6: an `add` row with an unrecognised operator gets the `operator_type` entry (`decision: "other"`); `PATCH` with
+  `operatorType: "private"` → the applied airport has `private`; an invalid value → 422; each mapping rule of §19.2
+  step 5 with one example, incl. `civil_defence_joint` for "IAF / AAI" and "Indian Navy / GMR"; whole-word matching:
+  "Bhalla Aviation" → `other` (no `HAL`), "Statesman Air" → `other` (no `State`).
+- B3 (Changes sheet): a row whose `Field / Column Changed` is outside the §19.5 step 4 mapping → preview warning; on
+  apply no `changed` row on a real column, only one sensitive `excel_description` row.
+- R6: a reply parsed with an AI `skipped_budget` row → `flags.aiSkippedBudget` true; `GET /answer-sets?aiSkippedBudget=true`
+  returns only such sets.
+- H3: uploading the file of an applied import again → `warnings[0].code = "same_file_already_imported"`, status still
+  `preview_ready`.
+- H3: the master-file fixture (209 rows) previews with exactly the rows of `VOKN`, `VEPU`, `VOHS`, `VIKG`
+  (duplicates) and `VAHJR`, `VEKQI` (invalid) skipped; a re-import without some airports leaves those airports
+  unchanged.
+- B7: only carry-overs and notice-producing results write history rows; a `valid` worker result writes none.
+- Validation off: `validate` with `bank_validation.enabled=false` → 409 `wrong_state`; `method=ifsc_lookup` with
+  `bank_validation.ifsc_lookup=false` → 409 `wrong_state`.
+- Notice approve: notice approve with no usable To (and `no_to_action = pause_airport`) → 409 `not_mailable`; with `use_cc` and
+  a usable CC → 202.
+- Restore reason: airport restore with a 256-character reason → 422; 255 → 200 and `pause_reason` equals it.
+- Override lockVersion: permission override change with a stale or wrong `lockVersion` (number when no row, `null` when a row
+  exists) → 409 `stale`, nothing written.
+- V1: with `bank_validation.provider = none`, a valid IFSC lookup leaves a `manual` `pending` validation; §12.6
+  completes that row.
+- Import cancel writes one `excel_import` change set (`status` → `cancelled`); job run with a body key → 422.
+
+**v2.2 rules (each its own test):**
+- B9: a 4xx at `RCPT TO` requeues with the same form token, reply token and Message-ID (the link and `+onb-` address
+  rendered on attempt 2 equal attempt 1); a timeout during `data` → `unknown`, not retried, run stopped; a `554` reply
+  to the data → `failed`; requeue of an `unknown` email keeps tokens and Message-ID; a reply to the first copy still
+  matches by token and by In-Reply-To; the mailer makes one attempt and sends the given Message-ID.
+- B10: a fresh folder state reads only the last 30 days (`UID SEARCH SINCE`), never `UID 1:*`; a changed UIDVALIDITY
+  re-reads 30 days without duplicates; a message without `From` and one with a 300-character `From` are stored; a
+  message that fails to parse is logged as `inbox_message_failed`, skipped, and the next message is stored;
+  `has_work` is true on a fresh install; an upper-case `+onb-` token matches.
+- B11: two concurrent `POST /airports/{id}/cycles` → one 202 and one 409 `cycle_open`; two concurrent send-reminder
+  calls → one reminder; a scheduler run where one airport raises still processes the others (`airportsFailed` = 1);
+  an `IntegrityError` 1062 on `uq_onboarding_recipients_live_email` → 409 `recipient_exists`, on an unmapped key →
+  409 `conflict`; a provider validation is `pending` with `cost_inr` committed before `verify` is called; an older
+  validation finishing after a newer one does not change the account; the AI call row survives a failure later in the
+  same reply.
+- B12: a confirmation with 10 GHA contacts of 200-character Devanagari names records per-field rows, all within 1024
+  bytes, none truncated; `bank_status.*` history is visible without `bank.reveal`; history masking per the §4.8 table
+  (`excel_description` → `••••`); restoring `deleted_at` → 409 `not_restorable`; restoring a truncated value → 409
+  `not_restorable`; reveal returns `truncated: true`.
+- B13: a reply with only bank details (current set exists) → the new set has the other answers, contacts and accounts
+  of the current set with `source = "carried"`; confirming it keeps them; a reply answering a question with "none
+  available" is not overwritten by carried contacts.
+- B14: same HMAC but another holder name → no carry-over, a normal check is queued.
+- B16: 422 bodies and logs contain no submitted email address; `EmailAddress` refuses a non-ASCII address and one of
+  255 characters with the fixed message.
+- B17: airport delete with an `answer_received` cycle → set rejected via the helper (attachments `delete_after` set),
+  cycle `cancelled`; its queued validation ends `error`/`withdrawn` without a call; rejecting one of two pending sets
+  of a cycle keeps the cycle `answer_received`; a cycle whose only request `failed` is cancelled after
+  `reminders.interval_days` and a new request follows after `mailing.no_response_retry_days`; a scheduler reminder
+  has `sequence_in_cycle` 2; `use_cc` airport with a usable CC → `mailingState` not `no_recipient`, no
+  `no_to_recipient` blocker; retention keeps a reply body while its set is `needs_review`; AI masking replaces
+  `1234 5678 9012 3456`, `AB12CD3456` and a 7-digit number.
+
+**End-to-end (one test per milestone demo, §27).**
+
+---
+
+## 26. Sample admin view (React, `Frontend/` of the Node repo — AI team only, after MS9)
+
+Not production screens (O15). In the existing React app, behind the existing admin login:
+
+- `src/pyservices/client.ts`: axios instance with `baseURL = import.meta.env.VITE_PYSERVICES_URL`, attaching the same
+  in-memory access token as the Node client and **sharing its refresh-on-401 queue** (on 401 `expired token`, wait for
+  the Node client's single refresh, retry once).
+- Pages (one route each, minimal styling with the app's existing components): Dashboard (§6), Airports list + detail
+  (§7–§9, read-only plus pause/resume and send reminder), Review queue + answer set detail with comparison, confirm
+  (with mismatch acknowledgements) and reject (§11).
+- No other pages. Times shown with `Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'})`. Bank values only
+  masked (no reveal button in the sample).
+- This change goes to the Node team's repository only with their agreement (their code; we do not merge it ourselves).
+
+---
+
+## 27. Milestones
+
+Each milestone = one build prompt; done when its tests and its demo pass.
+
+| # | Builds | Sections | Demo (automated end-to-end test + manual check) |
+|---|---|---|---|
+| MS1 | Middleware, errors, auth, `/health`, `/me`, `/my-permissions`, `/meta` | §2–§5 | A stand-in Node admin token gets `/me`; an expired token gets the exact 401 body |
+| MS2 | Airports, recipients, mailing (no sending), history writes, timeline read | §7–§9 (minus queueing), §15.1–§15.3 | Add an airport with recipients, pause it, see the timeline |
+| MS3 | Excel import | §19 | The real master Excel (209 rows) previews with the rows of `VOKN`, `VEPU`, `VOHS`, `VIKG` (duplicates) and `VAHJR`, `VEKQI` (invalid) skipped and the rest `add`; apply with `startMailing=false`; airports missing from a later file stay untouched |
+| MS4 | Worker, scheduler, sender, emails group, jobs endpoints, queueing in §9 | §9.6–§9.8, §10, §22, §23.1–§23.3, §24 | First emails land in the file mailbox; limits and window hold; a stuck email becomes `unknown` |
+| MS5 | Inbox reader, matching, bounces, rules parser, files, replies, validation chain on arrival (rows stay `queued` until MS7) | §13, §14, §23.4, §23.5 (no AI), §23.7 step 1 | A reply `.eml` fixture becomes an answer set |
+| MS6 | Review, dashboard | §6, §11 | Confirm a set; next revalidation scheduled 180 days later |
+| MS7 | Bank | §12, §23.7 | A name mismatch blocks confirm until acknowledged; a notice awaits approval |
+| MS8 | History restore and reveals, permissions, superadmins, settings | §15.4–§15.6, §16, §17 | Restore a field; grant `bank.reveal`; change a setting |
+| MS9 | AI fallback, usage, exports, public form, retention, re-encryption | §18, §20, §21, §23.6, §23.8, §23.9 | Full bank export opens only with the shown password |
+| MS10 | Sample admin view | §26 | Review an answer set in the browser |
+
+## 28. Go-live checklist
+
+1. All milestones MS1–MS9 done, all tests green.
+2. Node team fixed `POST /admin/create` (O11) and confirmed no admin lives in `UserAccounts` (O14).
+3. Production MySQL **8.4 LTS** (B15), trigger rights; migrations applied by the migrator user; app user has DML only.
+   If MySQL is not on the PyServices VM: TLS to MySQL (`ssl` connect args with the server CA) and a pinned pool size
+   (`pool_size` / `max_overflow`, agreed with Node's share of `max_connections`) — O17.
+4. HTTPS, nginx route `/api/v1/` to PyServices, `client_max_body_size 6m`, `limit_req` on `/api/v1/onboarding/public/`
+   and `/api/v1/onboarding/webhooks/`, nginx access-log format masks `/public/forms/<token>`; uvicorn runs with
+   `--proxy-headers --forwarded-allow-ips=127.0.0.1` so `request.client.host` is the real client IP (used for
+   `Actor.ip` when `privacy.record_ip` is on).
+   - Transport (A29, §3.7): TLS 1.2+ only; HTTP → HTTPS `301`; `Strict-Transport-Security: max-age=31536000`;
+     uvicorn bound to `127.0.0.1` only (nginx → uvicorn over localhost).
+   - nginx routes exactly `/api/v1/` (never `/api/`); Node adds no routes under `/api/v1/` (P3).
+   - nginx access-log format for `/api/v1/` logs `$uri` (no query string — `GET /replies?from=`, `GET /admins?q=`
+     carry email addresses) with the form-token path masked; app logs use route templates (P11).
+   - `ENVIRONMENT` is not `development` in production: no Swagger at `/api/v1/docs`, no dev routes (P6).
+5. Keys generated and stored in two places; backup policy agreed (O2).
+   - S3 (H5): PyServices has its **own IAM user (or instance role)** limited to `S3_BUCKET` / `S3_PREFIX` (`pyservices/`),
+     never Node's credentials; bucket objects use S3 server-side encryption (SSE-S3, `ServerSideEncryption="AES256"`)
+     on top of the application encryption.
+   - `privacy.record_ip` stays `false` until legal/compliance (DPDP Act 2023) approval (S7).
+   - Gmail app password only in `.env` (`SMTP_PASSWORD`), never in logs or the repository (E1).
+6. First superadmin confirmed with the CLI; admin permissions reviewed.
+7. Airports imported; recipients checked; `bank_notice` wording approved; `mailing.enabled` switched on by a superadmin.
+8. The client confirmed (or knowingly accepted) the scheduling rules (O5).
+
+## 29. Open questions (do not block building)
+
+| # | Open item | For now, build |
+|---|---|---|
+| O1 | Production database names, MySQL version, trigger rights | As DB §5 (`pyservices`, `pyservices_migrator`, `pyservices_app`); MySQL 8.4 LTS target (B15) — test container `mysql:8.4`, a local 8.0 accepted for development |
+| O2 | Backup policy | Nothing in code; go-live checklist item 5 |
+| O3 | Review target time | Nothing (dashboard shows `oldestSubmittedAt`) |
+| O4 | Inbound webhook | IMAP polling only (§23.4); `received_via` always `imap`; no webhook endpoint |
+| O5 | Client confirmation of scheduling rules | All rules as settings with the DB §11 defaults (incl. 60-day restart) |
+| O6 | Login approach | Node token verification exactly as §3.2 |
+| O7 | Duplicate / invalid ICAO rows in the Excel | Skip them (§19.2, §19.5 expected result) |
+| O8 | Bank provider | `ManualVerifier` (active while `bank_validation.provider = none`) + `FakeVerifier` (development/tests) + `IfscLookup`; no real provider adapter |
+| O9 | IFSC data source | `CsvIfscLookup` reading `IFSC_DATA_FILE` (format §23.7); `NullIfscLookup` when unset |
+| O10 | Erasure vs permanent history | Nothing beyond S9: staff personal data in history only as sensitive values (`core_field_change_secrets`), none in immutable columns (B3) |
+| O11 | Node `POST /admin/create` fix | N6 backstop (confirmed superadmins, §3.2); go-live blocker in §28 |
+| O12 | Office 365 mailbox | Gmail SMTP + Gmail IMAP (§2 "Mail", §23.4) behind the `Mailer` / IMAP wrapper interfaces |
+| O13 | Domain layout | Same-origin default; CORS only when `FRONTEND_URL` is another origin (§3.7) |
+| O14 | `UserAccounts` check with the Node team | Read only `Admins` (§3.2); never `UserAccounts` |
+| O15 | Production admin screens | Only the sample view (§26) |
+| O16 | Admin upload of attachments | Not built (needs a new `onboarding_attachments.source` value — later migration) |
+| O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as DB §10.1 (no `ssl` connect args, SQLAlchemy default pool). Decide at deployment |

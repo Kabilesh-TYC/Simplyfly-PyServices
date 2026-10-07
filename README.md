@@ -57,6 +57,85 @@ that `uv sync` creates. With a non-editable install (a built wheel), you must se
 | `PUBLIC_BASE_URL` | `http://localhost:8000` |                                                |
 | `ONBOARDING_*`    | none                    | `CIN`, `GSTIN`, `SENDER_NAME`, `CONTACT_EMAIL`, `CONTACT_PHONE`, `WEBSITE_URL`. Rendering fails if any is missing. |
 
+## Database (MySQL)
+
+PyServices uses MySQL 8.0.16 or later, its own database `pyservices`, and reads six columns of Node's `Admins` table
+for logins (nothing else of Node). The databases and users are created once, by hand, with the SQL below. The tables
+are not created by hand: `uv run alembic upgrade head` creates them from the migrations (available after build step
+DB3, see `docs/build-brief.md`).
+
+| Database | What it is |
+|---|---|
+| `pyservices` | The real PyServices database (the only one in production). |
+| `pyservices_test` | Scratch copy for `uv run pytest`; every test run deletes and recreates its tables. Local only. |
+| `pyservices_test_node` | A fake Node `Admins` table for the login tests, so tests never touch Node's real database. Local only. |
+
+### Create the databases and users (once, as root)
+
+Run in MySQL Workbench or `mysql -u root -p` (on Windows, if `mysql` is not on the PATH:
+`& "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe" -u root -p` in PowerShell). Replace `<app password>` and `<test password>` with the passwords you
+put in `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` (in the URL, `@ : / ? # %` must be URL-encoded, e.g. `@` →
+`%40`; in the SQL they are written as is).
+
+```sql
+-- 1. PyServices database and the app user (reads and writes data; cannot create or change tables).
+CREATE DATABASE IF NOT EXISTS pyservices CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER IF NOT EXISTS 'pyservices_app'@'localhost' IDENTIFIED BY '<app password>';
+GRANT SELECT, INSERT, UPDATE, DELETE ON pyservices.* TO 'pyservices_app'@'localhost';
+
+-- 2. Login lookup: six columns of Node's Admins table, read-only (local Node database: simplyfly).
+GRANT SELECT (userId, firstName, lastName, email, role, deletedAt) ON `simplyfly`.`Admins` TO 'pyservices_app'@'localhost';
+
+-- 3. Test databases and the test user (local machines only, never on a server).
+--    SUPER: every test run recreates the history triggers, which MySQL allows only to SUPER while binary logging is on.
+CREATE DATABASE IF NOT EXISTS pyservices_test      CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS pyservices_test_node CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER IF NOT EXISTS 'pyservices_test'@'localhost' IDENTIFIED BY '<test password>';
+GRANT ALL PRIVILEGES ON pyservices_test.*      TO 'pyservices_test'@'localhost';
+GRANT ALL PRIVILEGES ON pyservices_test_node.* TO 'pyservices_test'@'localhost';
+GRANT SUPER ON *.* TO 'pyservices_test'@'localhost';
+
+-- 4. Check.
+SHOW DATABASES LIKE 'pyservices%';
+SHOW GRANTS FOR 'pyservices_app'@'localhost';
+SHOW GRANTS FOR 'pyservices_test'@'localhost';
+```
+
+Notes:
+
+- No server-wide setting is changed (no `log_bin_trust_function_creators`).
+- On Windows, MySQL stores Node's table as `admins` and matches names case-insensitively, so `Admins` above works.
+  On a Linux server, check the stored name first with ``SHOW TABLES FROM `<Node database>` LIKE 'admins';`` and use
+  exactly that name in the grant.
+- If a user already exists with another password, `CREATE USER IF NOT EXISTS` keeps the old one; change it with
+  `ALTER USER 'pyservices_app'@'localhost' IDENTIFIED BY '<app password>';`.
+- Check the logins: `mysql -u pyservices_app -p pyservices -e "SELECT userId, role FROM simplyfly.Admins LIMIT 1"`.
+
+### `.env` keys
+
+```
+DATABASE_URL=mysql+pymysql://pyservices_app:<app password>@127.0.0.1:3306/pyservices?charset=utf8mb4
+MIGRATION_DATABASE_URL=mysql+pymysql://root:<root password>@127.0.0.1:3306/pyservices?charset=utf8mb4
+TEST_DATABASE_URL=mysql+pymysql://pyservices_test:<test password>@127.0.0.1:3306/pyservices_test?charset=utf8mb4
+TEST_NODE_DB_NAME=pyservices_test_node
+NODE_DB_NAME=simplyfly
+```
+
+`MIGRATION_DATABASE_URL` is used only by Alembic. Locally it is your root account, because only an administrator may
+create the history triggers while binary logging is on.
+
+### On a server
+
+The server's database administrator runs sections 1, 2 and 4 (never 3), with the production Node database name and
+the host the app connects from instead of `localhost`, and strong passwords kept outside the repository. The
+administrator also creates the tables, once per release, before the new version starts:
+
+```sh
+uv run alembic -x url="mysql+pymysql://<admin>:<password>@<host>:3306/pyservices?charset=utf8mb4" upgrade head
+```
+
+The server's `.env` holds only `DATABASE_URL` (the app user), never an administrator password.
+
 ## Render the onboarding emails
 
 ```sh
