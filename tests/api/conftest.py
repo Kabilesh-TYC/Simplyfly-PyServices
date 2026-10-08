@@ -29,6 +29,7 @@ from pyservices.core.ids import new_id
 from pyservices.core.logging import JsonFormatter
 from pyservices.core.models.core import CoreAdminPermission, CoreSuperadmin
 from pyservices.core.node_admins import NodeAdminDirectory
+from pyservices.core.storage import FileService, LocalBlobStore, get_file_service
 from pyservices.main import create_app
 
 from .factory import Data
@@ -191,3 +192,14 @@ def boss(node_admins: Callable[..., str], confirm_superadmin: Callable[..., None
     user_id = node_admins(role="superadmin", first_name="Mira", last_name="Sen", email="mira.sen@example.org")
     confirm_superadmin(user_id)
     return user_id
+
+
+# --- MS3: stored files ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def blob_store(db_app: FastAPI, db_session: Session, crypto: Crypto, tmp_path) -> LocalBlobStore:
+    """Uploads go to a blob store under ``tmp_path`` (never ``out/`` or S3), through ``get_file_service``."""
+    store = LocalBlobStore(tmp_path / "blobs")
+    db_app.dependency_overrides[get_file_service] = lambda: FileService(db_session, store, crypto, "local", "")
+    return store

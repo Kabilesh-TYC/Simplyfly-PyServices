@@ -2,11 +2,25 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.6 (2026-10-08, decision B29; MS3 review, no endpoint or schema change)
+
+- The preview fingerprint also covers the ICAOs and IATAs the file uses, so an airport added, deleted or given an IATA
+  after the preview gives 409 `data_changed` instead of a `failed` apply (§19.2 step 8).
+
+### Changes in v2.3.5 (2026-10-08, decision B28; written before MS3, no endpoint or schema change)
+
+- Import `counts` defined; Excel recipients' designation and name; the stored email sets an import compares (§19, §19.2,
+  §19.5).
+- Required and too-long airport cells → `skip`; IATA uniqueness includes deleted airports and repeats in the file;
+  one address in both email columns → APD only (§19.2).
+- Changes-sheet ICAO resolution and deleted airports; parse-error texts; `GET /imports/{id}/file` logging (§19, §19.1,
+  §19.2).
 
 ### Changes in v2.3.4 (2026-10-08, decision B27; MS2 review, no endpoint or schema change)
 
@@ -1580,6 +1594,12 @@ ImportRow { id, sheet: "airports"|"changes", excelRow: int, icaoCode: string?, a
 `diffs[].decision`: `"use_excel"` / `"keep_current"` for compared fields; for the `operator_type` entry (B6, §19.2
 step 5) one of the operator types `aai, private, state_govt, psu, defence, civil_defence_joint, other`. `warnings` is
 computed on read (§19.1), empty when none.
+`counts` cover the airports sheet only: `total` = its data rows, then one count per `action` (`conflicts` = rows with
+action `conflict`); `changesSheetRows` = the Changes-sheet rows. Apply keeps the preview counts (B28).
+
+`GET /imports/{id}/file` returns the stored bytes (`FileService.read`), `Content-Type` = the stored content type,
+`Content-Disposition: attachment` with the original filename, and writes a change set `source='access'` (timeline NULL,
+related `("import", id)`, no reason) with one `viewed` row on `onboarding_imports` (the import's id, field `file`) (B28).
 
 ### 19.1 Upload and preview (`POST /imports`)
 
@@ -1587,6 +1607,8 @@ computed on read (§19.1), empty when none.
 an import is `uploaded`/`preview_ready`/`applying`. Stores the file (`FileService.save`, purpose `excel_import`), inserts
 the import (`uploaded`), builds the preview (§19.2) in the request, sets `preview_ready` and the fingerprint. **201**
 `Import`. On a parse error: `status='failed'`, `error` = safe text, **201** still returned (the screen shows the error).
+Safe texts only, never cell contents (B28): `The workbook cannot be read.`, `Missing column: <header>` (the expected header text),
+`Missing column in the Changes sheet: <header>`, `Unsupported sheet format.` (any other parse exception).
 **Same-file warning:** when the stored file's `core_files.sha256` equals the `sha256` of the file of an earlier
 import with `status='applied'`, `warnings` contains `{"code": "same_file_already_imported", "importId": <newest such
 import>, "appliedAt": …}`. Not blocking.
@@ -1599,13 +1621,21 @@ import>, "appliedAt": …}`. Not blocking.
 `City in which the airport is located`, `Email ID of APD`, `Email ID of Terminal Manager` (missing column → import
 `failed`, error names the column). Empty rows are ignored. For each row, `excel_row` = the 1-based sheet row number,
 `raw_values` = the eight cells as strings (`null` for empty), `icao_code` = the trimmed cell cut to 10 characters.
+**Required cells (B28):** after step 1, a row whose `Airport Name`, `Name of Airport Operator`, `State in which airport
+is located` or `City in which the airport is located` is empty after trimming → `skip` "missing <header>"; longer than
+its column (name 200, operator name 255, state 100, city 150) → `skip` "<header> too long". A row skipped for its ICAO
+keeps that reason; a skipped row still counts for the duplicate rule of step 1.
 
 1. ICAO: trim, uppercase. Not `^[A-Z]{4}$` → `skip` "invalid ICAO". Appears more than once in the file → every such
    row `skip` "duplicate ICAO in file" (F12).
 2. IATA: trim, uppercase; `None`/`N/A`/empty → NULL; not `^[A-Z]{3}$` → NULL + warning; used by another row of the file
-   or by another airport → NULL + warning (`rawValues._warnings`).
+   or by another airport → NULL + warning (`rawValues._warnings`). "Another row": an IATA on more than one row of
+   the file → NULL + warning on every such row; "another airport": any airport other than the row's own, live or
+   **deleted** (the unique key covers both) (B28).
 3. Emails (APD, Terminal Manager): split the cell on `,`, `;`, `/`, whitespace; keep parts matching the email rule; a
-   cell with no valid address (e.g. `N/A (Military Base)`) gives no recipient.
+   cell with no valid address (e.g. `N/A (Military Base)`) gives no recipient. The email rule =
+   `core.validators.validate_email_address`; addresses compared lower-cased and trimmed (as `email_normalized`),
+   repeats dropped; an address in both columns stays only in APD (B28).
 4. `email_contactable` = at least one valid address in either column; when false, `not_contactable_reason` = the APD
    cell text (≤ 255), or `No email address in the master list`.
 5. Operator type from the trimmed `Name of Airport Operator` (same mapping as DB §8.2; first rule that matches wins).
@@ -1639,15 +1669,27 @@ import>, "appliedAt": …}`. Not blocking.
      the PyServices value wins by default; the row is flagged as `conflict` in the preview and a person may switch
      single fields to `use_excel`, §19.3);
    - otherwise → `update` with diff entries `decision: "use_excel"`. Email-set changes are always `update`.
+   **Email sets (B28):** the stored APD set = `email_normalized` of the airport's live recipients with
+   `designation='apd'` and `mail_role <> 'none'`; TM set likewise with `terminal_manager`. A column's set changed
+   when the file column has an address that is no live recipient of the airport (any designation or role), or the
+   stored set has an address not in the file column. Diff entries `apd_emails` / `terminal_manager_emails`,
+   `excelValue` / `currentValue` = sorted address lists, `decision: "use_excel"` (not decidable, §19.3).
 7. **Changes sheet** (`Changes`, header row = first row whose first cell is `S.No`; columns `S.No`, `Airport Name`,
    `ICAO / IATA`, `State`, `Change Type`, `Field / Column Changed`, `Previous Value`, `New Value`, `Description /
    Reason`; sheet missing → no changes rows; a column missing → import `failed`): each row `add` when its ICAO (text before ` / ` in
-   `ICAO / IATA`) is in the file or the database, else `skip` "airport not found"; all rows `skip` "change log already
+   `ICAO / IATA`, trimmed and uppercased; the whole cell when there is no ` / `) is on an airports-sheet row that is
+   not `skip`, or is a live airport (a deleted airport → `skip` "airport is deleted — restore it first"), else
+   `skip` "airport not found" (B28); all rows `skip` "change log already
    imported" when any applied import has `changes_sheet_imported = TRUE`. An `add` row whose `Field / Column Changed`
    is outside the §19.5 step 4 mapping (and not `All Fields (New Entry)`) gets the warning "field not mapped — recorded
    as description only" in `rawValues._warnings`.
 8. Counts and `preview_fingerprint` = SHA-256 of the canonical JSON (sorted keys) of all rows' `raw_values` plus, for
-   every existing airport touched, its compared values and `lock_version`.
+   every existing airport touched, its compared values and `lock_version`. **B29:** "touched" = every airport (live or
+   deleted) whose ICAO is on a row of either sheet, with its id, `deleted_at`, compared values, email sets and
+   `lock_version`; plus, for every ICAO of either sheet and every IATA of the airports sheet, the id of the airport that
+   holds it (null when none). So an airport added with a file ICAO or IATA, deleted, or restored after the preview makes
+   apply answer 409 `data_changed` (rebuild) instead of failing on a unique key or writing the change log onto a
+   deleted airport.
 
 ### 19.3 Decisions
 
@@ -1670,12 +1712,18 @@ Body `{ reason: string, startMailing: bool, lockVersion: int }`. 409 `wrong_stat
 Status `applying` in its own short transaction, then **one transaction**:
 1. `add` rows: insert airport (`source='excel_import'`, `source_import_id`; `operator_type` = the row's
    `operator_type` decision when present, else the mapped type), mailing row, recipients (APD → `to`,
-   TM → `cc`, `source='excel_import'`). Mailing `auto_mailing_enabled = startMailing AND` a usable `to` exists; when
+   TM → `cc`, `source='excel_import'`, `source_import_id`, `designation` `apd` / `terminal_manager`, `name` NULL, one
+   recipient per address of §19.2 step 3; history rows as §7.4: `added` for the airport, its mailing row and its
+   recipients) (B28). Mailing `auto_mailing_enabled = startMailing AND` a usable `to` exists; when
    true and contactable: `next_send_due_at = now`, kind `request`.
 2. `update`/`conflict` rows: apply the `use_excel` fields (`keep_current` fields stay); email changes: new address → new recipient (APD `to`,
    TM `cc`); an address no longer in the file → that recipient `mail_role='none'` (not deleted). Then §8.8 per airport.
+   Email changes in detail (B28): a file address that is no live recipient of the airport → new recipient (as step
+   1); a stored-set address (§19.2 step 6) not in the file column → `mail_role='none'`; a file address that already
+   is a live recipient → unchanged.
 3. One change set `source='excel_import'`, `related=("import", id)`, reason = request reason, with all field changes
-   (timeline null; airports find it through F13).
+   (timeline null; airports find it through F13). No field change at all → no change set, `change_set_id` NULL
+   (B28).
 4. Changes sheet `add` rows: one change set per row (F17), `source='excel_import'`, timeline airport, related
    `("import", id)`, `occurred_at = now`, reason **exactly** `From Excel change log (original date unknown)` (fixed
    text, no sheet text — B3); field changes on the airport (`onboarding_airports`, the airport's id):

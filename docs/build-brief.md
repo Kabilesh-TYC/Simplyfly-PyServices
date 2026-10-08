@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.7 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.4 |
+| Version | 1.8.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.6 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -453,31 +453,67 @@ Commit: `Add airports, recipients, mailing settings and history read API`.
 ### MS3 — Excel import
 
 ```text
-Build milestone MS3 of docs/prd-api.md (§27 table).
+Build milestone MS3 of docs/prd-api.md (§27 table): the Excel import, §19.
 
 Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests except the
-local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and
-never change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section
-numbers for genuine gaps.
+local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally: paths, fields, types, status
+codes, error codes and side effects exactly as written; do not add or leave out anything. The DB layer, MS1 and MS2
+are committed: use their models, core services, core/http.py, core/auth.py and the MS2 services as they are. Never
+change the schema, a model or a core service's behaviour (API §0 rule 6); if something seems to need it, stop and
+report. Do not ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1 (F12–F14, F17), §3, §19 (all: mainly a one-time seed; upload, same-file warning,
-parsing rules incl. the whole-word operator mapping, decisions with keep_current default and the operator_type
-choice, rebuild preview, apply incl. startMailing and the Changes sheet with fixed reason and sensitive texts, cancel),
-§25 (v2.1 rules B3, B4, B6, H3), §27. DB PRD §8.1, §8.2, §8.4, §8.16, §10.6, §10.11.
+Read first:
+- prd-api.md "Changes in v2.3.5", §0, §0.1 (F12-F14, F17), §3 (all, incl. B19 in §3.6 / the request transaction),
+  §4.8, §7.4 (the history rows of a new airport), §8.8, §19 (all), §25 (the B3, B4, B6, H3 rule tests and the import
+  lines), §27.
+- prd-database.md §8.1, §8.2 (the operator mapping), §8.3, §8.4, §8.16, §10.6, §10.11.
+- The code you build on: core/storage.py (FileService.save / read, sniff_content_type, FileTooLarge, SIZE_LIMITS),
+  core/history.py (ChangeRecorder: added, changed, viewed), core/locking.py, core/validators.py
+  (validate_email_address), core/http.py (the uq_onboarding_imports_one_open → import_in_progress mapping),
+  core/clock.py; modules/onboarding/models.py (OnboardingImport, OnboardingImportRow, airport / mailing / recipient
+  models), sensitive.py, options.py (OPERATOR_TYPES), permission_defs.py; services/airports.py (create_airport is
+  the §7.4 reference: same rows and history values, but it sets source 'manual' and takes a per-airport recorder,
+  so do not call it for the import), services/recipients.py (apply_recipient_rules = §8.8), routers/airports.py
+  (router, paging and UserRef patterns); tests/conftest.py and tests/api/conftest.py.
 
-Build exactly §19 (routers/imports.py, services/imports.py, schemas) with its tests.
+Build exactly:
+- routers/imports.py, schemas/imports.py, services/imports.py: all ten §19 endpoints, permission import.upload.
+- Upload (§19.1): multipart field `file`; not an .xlsx by sniff_content_type → 422; over 5 MiB → 413; open import →
+  409 import_in_progress; parse error → 201 with status `failed` and a B28 safe text, never cell contents.
+- Parsing (§19.2) with openpyxl (read-only, data_only), sheet format `2026-10-v1`: every step, the B28 rules
+  (required / too-long cells, IATA incl. deleted airports and repeats, email normalisation and APD-wins, stored email
+  sets, Changes-sheet ICAO resolution), the whole-word operator mapping with the exact regex of step 5, B6 operator
+  entries, conflicts from core_field_changes whose change set source is not excel_import, and the fingerprint.
+- Decisions (§19.3), rebuild preview (§19.4, keeping matching decisions), apply (§19.5): `applying` committed in its
+  own short transaction, then one transaction for steps 1-5; the airports-sheet change set (none when nothing
+  changed), one change set per Changes-sheet row with the fixed reason and sensitive texts (F14, F17), §8.8 per
+  updated airport; on an exception the B19 pattern (rollback, reload, `failed` with the exception class name, return
+  normally so the request commits it). Cancel (§19.6) incl. the 30-minute crashed-apply case. GET .../file per B28.
+- Airports missing from a file are never deleted, paused or changed.
 
-Test data: build small synthetic .xlsx fixtures with openpyxl inside the tests (fake airports and example.com
-addresses). The real master file is at local/master.xlsx (git-ignored, real email addresses): never copy it into
-tests/ or the repository and never print its contents. The 209-row expectation test runs only when that file exists
-(skip otherwise) and asserts counts and ICAO codes only.
+Tests, in tests/api/ (synthetic .xlsx fixtures built with openpyxl inside the tests: fake airports, example.com
+addresses):
+- §25 "For every endpoint", for each endpoint: success and shape; 403 without import.upload; 404; one 422; every 409
+  listed for it; the history rows it writes (source, actions, sensitive values only in secrets); no-store and
+  X-Request-ID.
+- Parsing: each §19.2 step and each B28 rule; one test per operator rule 1-7 plus the whole-word cases (Bhalla,
+  Statesman, KAAI, GUJSAIL); missing column → failed with the safe text.
+- The §25 rule tests B3, B4, B6, H3 (same-file warning), import cancel, and "apply that fails returns 200 with status
+  failed, committed".
+- Re-import stability (B28): import, then a file with one APD address removed → that recipient mail_role 'none';
+  importing the same second file again → the row is `unchanged`.
+- The master file: local/master.xlsx (git-ignored, real email addresses). Never copy it into tests/ or the
+  repository, never print its contents or addresses. Its test runs only when the file exists (skip otherwise) and
+  asserts counts and ICAO codes only.
+- The MS3 demo, end to end, on a synthetic file shaped like the master file: rows of four duplicate ICAOs and two
+  invalid ICAOs skipped and the rest `add`; apply with startMailing=false (auto_mailing_enabled false everywhere,
+  nothing due); a later file without some airports leaves them untouched.
 
-Demo (end-to-end): the master file previews with VOKN, VEPU, VOHS, VIKG (duplicates) and VAHJR, VEKQI (invalid)
-skipped and the rest `add`; apply with startMailing=false; airports missing from a later file stay untouched.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green) and ruff is clean.
 
-Done when: `uv run pytest` and ruff green.
-
-Report: files, test summary, the demo's counts, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), whether local/master.xlsx was
+present and, if so, its counts (total / add / skip, the skipped ICAOs only), "Deviations / gaps".
 ```
 
 Commit: `Add Excel import (preview, decisions, apply, cancel)`.

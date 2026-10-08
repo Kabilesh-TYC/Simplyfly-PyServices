@@ -30,12 +30,15 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
+from fastapi import Request
 from sqlalchemy import event
 from sqlalchemy.orm import Session, SessionTransaction
 
 from pyservices.core import clock
+from pyservices.core import crypto as crypto_module
 from pyservices.core.config import PROJECT_ROOT, Settings
 from pyservices.core.crypto import Crypto, sha256
+from pyservices.core.db import DbSession
 from pyservices.core.exceptions import BlobMissing, ConfigMissing, FileContentDeleted, FileTooLarge
 from pyservices.core.ids import new_id
 from pyservices.core.models.core import CoreFile
@@ -323,3 +326,12 @@ class FileService:
             raise FileContentDeleted("the file's content was deleted")
         self._store.put(file.storage_key, self._crypto.reencrypt(self._store.get(file.storage_key)))
         file.enc_key_id = self._crypto.current_key_id
+
+
+def get_file_service(request: Request, session: DbSession) -> FileService:
+    """FastAPI dependency: one ``FileService`` per request on the route's own session (B19), built from
+    ``request.app.state.settings`` (B24): ``get_blob_store(settings)``, ``get_crypto()``, the settings' backend, and
+    ``S3_PREFIX`` for s3 (``""`` for local). Tests override it."""
+    settings: Settings = request.app.state.settings
+    prefix = settings.s3_prefix if settings.storage_backend == "s3" else ""
+    return FileService(session, get_blob_store(settings), crypto_module.get_crypto(), settings.storage_backend, prefix)
