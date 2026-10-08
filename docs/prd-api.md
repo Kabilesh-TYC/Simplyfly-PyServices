@@ -2,11 +2,17 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.4 (2026-10-08, decision B27; MS2 review, no endpoint or schema change)
+
+- Restorable fields of airports and recipients = the fields a person edits through §7.5 / §8.3–§8.5 (§15.5).
+- §8.3–§8.6 on a deleted recipient → 409 `wrong_state`; `warnings` omitted when there is none (§8).
+- System pauses of §8.8 and §7.7 do not bump the mailing row's `lockVersion`; §7.6 history rows listed (§7.6, §8.8).
 
 ### Changes in v2.3.3 (2026-10-08, decision B26; written before MS2, no endpoint or schema change)
 
@@ -914,7 +920,8 @@ Body `{ lockVersion: int, reason: string }`. **200** `Airport`. **Errors:** 404 
 | `POST /recipients/{id}/clear-bounce` | `airport_mailing.edit` |
 | `POST /recipients/{id}/delete` | `records.delete` |
 
-All recipient endpoints return 404 when the recipient's airport is deleted (except the list with
+§8.3–§8.6 on a deleted recipient → 409 `wrong_state` (as §8.7, B27). All recipient endpoints return 404 when the
+recipient's airport is deleted (except the list with
 `deleted=include`, which still requires the airport to be visible to the user).
 
 ### 8.1 `GET /airports/{id}/recipients`
@@ -926,7 +933,8 @@ cc, none, then `createdAt`).
 
 Body `RecipientCreate`: `name` string? ≤ 150 · `designation` (req) · `designationOther` (req when `other`, ≤ 100) ·
 `email` (req) · `phone` string? · `mailRole` optional (default `to` for `apd`, else `cc`).
-**201** `Recipient` + optional `warnings: [{"code": "email_used_by_other_airport", "icaoCodes": ["VOXX"]}]` (the
+**201** `Recipient` + `warnings: [{"code": "email_used_by_other_airport", "icaoCodes": ["VOXX"]}]` (omitted when
+there is no warning, B27) (the
 address is live on another live airport). **Errors:** 404 · 409 `recipient_exists` · 422.
 **Effects:** insert; change set (`admin_edit`); then **§8.8 rules**.
 
@@ -966,6 +974,11 @@ Effects: change set; §8.8.
 3. **At least one** usable `to` and `pause_code = 'no_to_recipient'` → pause cleared (all four columns NULL); recorded.
    Other pause codes are never lifted automatically.
 4. Addresses for queued emails are resolved when the sender takes them, so no email row is changed here.
+
+The system pauses of rule 2 / rule 3 and of §7.7 do not bump the mailing row's `lock_version` (system changes, DB
+§8.3); they are recorded in the change set (B27). §7.6 records: the airport's `deleted_at` / `deleted_by`, the
+rejections (§11.6), the cycle's `status` / `cancel_reason` / `closed_at`, and each discarded notice's `status` /
+`discard_reason`; withdrawn queued emails and the cleared `next_send_*` are not recorded (DB §10.6).
 
 ---
 
@@ -1430,8 +1443,12 @@ permission rows, below; `null` for any other entity → 422):
 `core_admin_permissions`, `core_permission_defaults` or `core_superadmins`, the user must **also** be a confirmed
 superadmin, else 403 `superadmin_required` (checked first, before any other rule; applies to preview and restore).
 
-Restorable: `onboarding_airports` (not `icao_code`, `deleted_at`, `deleted_by`; `iata_code` only back to a non-null
-value when currently NULL), `onboarding_recipients` (not `email`, `deleted_at`, `deleted_by`),
+Restorable (B27: the fields a person edits, never columns other flows own such as `current_answer_set_id`,
+`last_confirmed_at`, `source`, `source_import_id`, the bounce columns): `onboarding_airports` (`iata_code`, `name`,
+`operator_name`, `operator_type`, `state`, `city`, `atc_satco_applicable`, `email_contactable`,
+`not_contactable_reason`, `is_active`; `iata_code` only back to a non-null value when currently NULL),
+`onboarding_recipients` (`name`, `designation`, `designation_other`, `phone`, `mail_role`, `do_not_contact`,
+`do_not_contact_reason`),
 `onboarding_airport_mailing` (`auto_mailing_enabled`, `interval_days_override`, pause columns), `core_settings`,
 `core_admin_permissions` and `core_permission_defaults` (these three by `fieldChangeIds` only, below). Deletion and
 restore of airports and recipients go only through their own endpoints (§7.6, §7.7, §8.7; `records.delete`, restored

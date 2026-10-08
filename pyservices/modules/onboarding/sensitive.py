@@ -10,6 +10,10 @@ SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
         {"apd_email", "terminal_manager_email", "excel_description", "excel_new_value"}  # pseudo-fields: Excel
     ),  # "Changes" sheet only
     "onboarding_recipients": frozenset({"name", "email", "phone"}),
+    # Recorded from MS2 (API §7-§9; rule 4: later phases add the keys they record). Nothing in them is sensitive.
+    "onboarding_airport_mailing": frozenset(),
+    "onboarding_cycles": frozenset(),
+    "onboarding_emails": frozenset(),
     "onboarding_answer_contacts": frozenset({"organization_name", "contact_person", "email", "phone"}),
     "onboarding_answer_sets": frozenset({"contacts.*", "bank.*", "submitted_by_email"}),  # prefix match on "*"
     "onboarding_answer_bank_accounts": frozenset(

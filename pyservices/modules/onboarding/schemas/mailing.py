@@ -1,0 +1,45 @@
+"""Models of the airport mailing and cycles group (PRD API §4.3, §4.4, §9)."""
+
+from typing import Annotated
+
+from pydantic import Field
+
+from pyservices.core.http import CamelModel, RequestModel
+from pyservices.modules.onboarding.schemas.common import Cycle, EmailListItem, LocalDate, Reason, ShortReason
+
+IntervalDays = Annotated[int, Field(ge=1, le=730)]
+
+
+class MailingUpdate(RequestModel):
+    """§9.2: only the keys that are sent change; ``intervalDaysOverride: null`` removes the override."""
+
+    auto_mailing_enabled: bool = None  # type: ignore[assignment]  # optional, but never null when sent
+    interval_days_override: IntervalDays | None = None
+    lock_version: int
+    reason: Reason | None = None
+
+
+class MailingPause(RequestModel):
+    """§9.3: ``until`` (a local date after today) or null = until resumed."""
+
+    until: LocalDate | None
+    reason: ShortReason  # copied into pause_reason
+    lock_version: int
+
+
+class MailingResume(RequestModel):
+    lock_version: int
+    reason: Reason | None = None
+
+
+class CycleCancel(RequestModel):
+    reason: ShortReason  # copied into cancel_reason
+    lock_version: int
+
+
+class CycleList(CamelModel):
+    items: list[Cycle]
+
+
+class CycleDetail(Cycle):
+    emails: list[EmailListItem]  # oldest first

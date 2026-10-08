@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.7 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.3 |
+| Version | 1.7 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.4 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 

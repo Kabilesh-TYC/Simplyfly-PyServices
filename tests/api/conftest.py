@@ -14,19 +14,24 @@ from typing import Any
 
 import jwt
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from pyservices.core import crypto as crypto_module
 from pyservices.core.auth import get_node_admins
 from pyservices.core.config import Settings
+from pyservices.core.crypto import Crypto
 from pyservices.core.db import get_session
 from pyservices.core.ids import new_id
 from pyservices.core.logging import JsonFormatter
 from pyservices.core.models.core import CoreAdminPermission, CoreSuperadmin
 from pyservices.core.node_admins import NodeAdminDirectory
 from pyservices.main import create_app
+
+from .factory import Data
 
 SECRET = "pyservices-api-tests-only-secret-" + "0123456789abcdef" * 3  # for tests only; never a real key
 
@@ -144,7 +149,7 @@ def confirm_superadmin(db_session: Session) -> Callable[..., None]:
 
     def add(user_id: str, *, active: bool = True) -> None:
         db_session.add(CoreSuperadmin(id=new_id(), admin_user_id=user_id, active=active, reason="test"))
-        db_session.flush()
+        db_session.commit()  # a savepoint: it survives a request that fails and rolls its own work back
 
     return add
 
@@ -159,6 +164,30 @@ def grant(db_session: Session) -> Callable[..., None]:
                 id=new_id(), module="onboarding", admin_user_id=user_id, permission_key=key, allowed=allowed
             )
         )
-        db_session.flush()
+        db_session.commit()  # a savepoint: it survives a request that fails and rolls its own work back
 
     return add
+
+
+# --- MS2: keys, test data, users -----------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def crypto(monkeypatch: pytest.MonkeyPatch) -> Crypto:
+    """A generated key for the history secrets (never a real key, never written to a file)."""
+    cipher = Crypto([("t1", Fernet.generate_key())])
+    monkeypatch.setattr(crypto_module, "get_crypto", lambda: cipher)
+    return cipher
+
+
+@pytest.fixture
+def data(db_session: Session) -> Data:
+    return Data(db_session)
+
+
+@pytest.fixture
+def boss(node_admins: Callable[..., str], confirm_superadmin: Callable[..., None]) -> str:
+    """A confirmed superadmin (every permission); returns the user id."""
+    user_id = node_admins(role="superadmin", first_name="Mira", last_name="Sen", email="mira.sen@example.org")
+    confirm_superadmin(user_id)
+    return user_id
