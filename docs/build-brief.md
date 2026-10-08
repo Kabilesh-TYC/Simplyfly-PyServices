@@ -297,6 +297,8 @@ Build exactly:
   {"error":"expired token"} body, 403 rules, permission dependencies, confirmed-superadmin dependency).
 - §5: GET /api/v1/health (checks, version from importlib.metadata), GET /api/v1/me, GET /my-permissions, GET /meta.
 - Swagger only when ENVIRONMENT=development (P6).
+- B23: the app calls `check_settings()` at start-up (lifespan) and refuses to start on a format error (key names only
+  in the message); the worker does the same when it is built.
 - Tests under tests/api/ per §25 for these endpoints and the cross-cutting rules, plus the MS1 demo as an end-to-end
   test (stand-in Node admin token gets /me; expired token gets the exact 401 body).
 

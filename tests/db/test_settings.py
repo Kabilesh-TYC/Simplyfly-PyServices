@@ -1,5 +1,7 @@
 """Settings registry and the onboarding catalogue (PRD database §10.8, §11, §14.2 ``test_settings.py``)."""
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -40,20 +42,49 @@ def _field_changes(session: Session, recorder: ChangeRecorder) -> list[CoreField
     return list(session.scalars(query))
 
 
+def _constraints(cell: str) -> dict[str, object]:
+    """``min`` / ``max`` from ``a–b``, ``choices`` from the back-ticked names (``bank_validation.provider``: the part
+    before ``+``; the API registers the adapter names), ``max_length`` from ``max_length=N``; IANA and the window rule
+    are checked by validation, not by these fields."""
+    found: dict[str, object] = {"min": None, "max": None, "choices": None, "max_length": None}
+    if match := re.match(r"(\d+)–(\d+)", cell):
+        found["min"], found["max"] = int(match[1]), int(match[2])
+    elif match := re.search(r"max_length=(\d+)", cell):
+        found["max_length"] = int(match[1])
+    elif names := re.findall(r"`([a-z_]+)`", cell.split(" + ", 1)[0]):
+        found["choices"] = tuple(names)
+    return found
+
+
 def test_catalogue_matches_the_prd_table():
-    """Key, type, default, group and description (= the Meaning text) of every row of the §11 table."""
+    """Every column of every row of the §11 table: key, type, nullable, default, constraints, group and description
+    (= the Meaning text)."""
     section = PRD.read_text(encoding="utf-8").split("## 11. Setting catalogue", 1)[1].split("\n## 12.", 1)[0]
     rows = [line for line in section.splitlines() if line.startswith("| `")]
     table = {}
     for line in rows:
-        key, kind, _default, _constraints, group, meaning = (
-            cell.strip() for cell in line.strip().strip("|").split("|")
-        )
-        table[key.strip("`")] = (kind.split(",")[0], group, meaning)
+        key, kind, default, constraints, group, meaning = (cell.strip() for cell in line.strip().strip("|").split("|"))
+        table[key.strip("`")] = {
+            "type": kind.split(",")[0],
+            "nullable": kind.endswith(", nullable"),
+            "default": json.loads(default.strip("`")),
+            **_constraints(constraints),
+            "group": group,
+            "description": meaning,
+        }
     assert list(table) == [definition.key for definition in ONBOARDING_SETTINGS]
     for definition in ONBOARDING_SETTINGS:
-        kind, group, meaning = table[definition.key]
-        assert (definition.type, definition.group, definition.description) == (kind, group, meaning)
+        assert {name: getattr(definition, name) for name in table[definition.key]} == table[definition.key]
+
+
+@pytest.mark.parametrize("value", ["America", "Etc", "Asia/Kolkata ", " Asia/Kolkata", "asia/kolkata", ""])
+def test_timezone_must_be_an_available_name(db_session: Session, value: str):
+    """B23: a tzdata folder raised OSError (a 500), and Windows accepted a trailing space that Linux would not."""
+    service = _service(db_session)
+    assert service.validate("mailing.timezone", "Asia/Kolkata") == "Asia/Kolkata"
+    with pytest.raises(SettingInvalid) as excinfo:
+        service.validate("mailing.timezone", value)
+    assert excinfo.value.key == "mailing.timezone"
 
 
 def test_defaults_without_rows(db_session: Session):

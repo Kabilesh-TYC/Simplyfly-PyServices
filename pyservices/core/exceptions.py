@@ -21,7 +21,7 @@ class NotFound(DomainError):
 
 
 class PlaintextTooLong(DomainError):
-    code = "too_long"  # carries the column name, never the value
+    code = "too_long"  # carries the byte limit, never the value (B23)
 
 
 class InvalidBankValue(DomainError):

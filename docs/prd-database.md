@@ -2,11 +2,20 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.3** (review of the whole DB layer, decision B23; code only, no DDL change):
+
+- Storage hooks act only when the **outermost** transaction ends; savepoints are handled on their own (§10.11).
+- `timezone` settings: only names in `zoneinfo.available_timezones()` (no folders such as `America`, no spaces) (§10.8).
+- Jobs: a run left `running` by a killed process is marked `failed` (`Interrupted`) by the next run that gets the
+  lock; non-database job errors are logged without exception messages (§10.12).
+- Permission rows: "already in effect" means the stored row already holds the value (§10.8).
+- `PlaintextTooLong` carries the byte limit, not a column name (§10.14). §13 statuses updated.
 
 **Changes in v2.3.2** (DB5 build and review, decision B22; code only, no DDL change):
 
@@ -1745,7 +1754,9 @@ class SettingsService:
 ```
 
 History actions (B22), settings and permission rows alike: a new row → `added`, an update → `changed`, a delete →
-`removed`; a change to the value already in effect writes nothing. Validation never raises anything but
+`removed`; a change to the value already in effect writes nothing — for settings "in effect" includes the default
+(no row is created for it); for permission rows it means the stored row already holds that value (a row that pins the
+current code default is still written, B23). Validation never raises anything but
 `SettingInvalid` for a bad value: a number too large for a float (`10**400`) is invalid, not an `OverflowError`; a
 range with only `min` or only `max` is checked on that side alone (the message names only the given limit).
 
@@ -1753,7 +1764,8 @@ Validation per type: `bool` JSON true/false; `int` integer within min/max; `numb
 `string` non-empty, at most `max_length` characters (200 when `None`) — for strings the limits are lengths
 (minimum 1, maximum `max_length`) and `min`/`max` stay `None`; `enum` in `choices`; `time` `HH:MM` 00:00–23:59; `weekdays` non-empty list of distinct
 `mon`…`sun`; `dates` list of distinct `YYYY-MM-DD`, sorted on save; `timezone` a valid IANA name (`ZoneInfo`);
-`string_list` non-empty list of non-empty strings ≤ 100 chars; `enum_list` list of distinct `choices`; `prices` object
+(B23: valid only when `value in zoneinfo.available_timezones()` — a folder such as `America` or a name with spaces
+is invalid, and no `OSError` ever escapes); `string_list` non-empty list of non-empty strings ≤ 100 chars; `enum_list` list of distinct `choices`; `prices` object
 `{"<model>": {"input": number ≥ 0, "output": number ≥ 0, "cachedInput": number ≥ 0}}` (USD per 1M tokens). `nullable`
 allows JSON `null`. Extra rule: `mailing.window_start` < `mailing.window_end` (checked across the change set
 and stored values).
@@ -1880,7 +1892,12 @@ rest: on rollback the new blobs are deleted (best effort; a failure is logged as
 the key only); on commit the list is cleared. `delete_content` likewise appends `(store, key)` to
 `session.info["pyservices_deleted_blobs"]`: deleted **after** the commit (failure → the same WARNING; an encrypted
 leftover is retried by the retention job), forgotten on rollback. A session closed without commit or rollback leaves
-an unused encrypted blob (no caller does this; comment only). Form uploads pass `key_folder = f"form-uploads/{email_id}"`; a form submission may only
+an unused encrypted blob (no caller does this; comment only).
+**Savepoints (B23):** SQLAlchemy fires `after_commit` / `after_rollback` for savepoints too, so the hooks act on the
+lists above only when `session.in_nested_transaction()` is false inside the hook (the outermost transaction ended).
+Each savepoint records the two list lengths when it begins (`after_transaction_create` with `transaction.nested`); when
+it rolls back, the new blobs added since then are deleted and the deletes queued since then are dropped; when it is
+released, nothing happens. Form uploads pass `key_folder = f"form-uploads/{email_id}"`; a form submission may only
 reference files stored under **its own email's** folder (`…/onboarding/form-uploads/<email_id>/`) — any other file id
 is refused (API §21.4). `S3BlobStore` runs with PyServices' own IAM user limited to `S3_BUCKET`/`S3_PREFIX` (§3).
 
@@ -1923,15 +1940,17 @@ returns true (F7); manual runs are always run.
 3. Lock not obtained (`0`/`NULL`): manual run (`run_id` given) → leave it `queued` (the worker tries again on its next
    tick) and return it; scheduled run → insert a run row `run_trigger='schedule'`, `status='skipped'`,
    `started_at = finished_at = now`, commit, return.
-4. Lock obtained: manual run → load it; if its status is not `queued`, release the lock and return it unchanged; else
+4. Lock obtained: first, every run of this module and job still `running` → `status='failed'`,
+   `error='Interrupted'`, `finished_at=now` (holding the lock proves nothing runs it: its process was killed; B23).
+   Then: manual run → load it; if its status is not `queued`, release the lock and return it unchanged; else
    `status='running'`, `started_at=now`. Scheduled run → insert a run row `run_trigger='schedule'`, `status='running'`,
    `started_at=now`. Commit.
 5. Call `fn(ctx)` with a `Session(bind=connection)`. The job commits its own units of work.
 6. Success → `status='succeeded'`, `summary=ctx.summary`, `finished_at`; exception → rollback, `status='failed'`,
    `error = f"{type(e).__name__}"` plus a safe message (never the exception text of SMTP/IMAP/DB errors that may
    contain addresses or values: use `type(e).__name__` only), commit. Logging (B22): a database error anywhere in the
-   chain (`logging.contains_db_error`) is logged as `db_error_summary` only, without `exc_info`; any other error with
-   `exc_info`. Job code therefore never puts an address or value in an exception message.
+   chain (`logging.contains_db_error`) is logged as `db_error_summary` only, without `exc_info`; any other error as
+   its class names and traceback frames **without any exception message** (B23: SMTP / IMAP texts hold addresses). Job code therefore never puts an address or value in an exception message.
    Errors before step 5 (lock, database down) propagate to the worker loop (API §23).
 7. `finally`: `SELECT RELEASE_LOCK(L)`; close the connection only if step 1 opened it.
 
@@ -1961,7 +1980,7 @@ class DomainError(Exception): code: str = "error"          # base; message safe 
 class StaleRecord(DomainError): code = "stale"
 class WrongState(DomainError): code = "wrong_state"
 class NotFound(DomainError): code = "not_found"
-class PlaintextTooLong(DomainError): code = "too_long"      # carries the column name, never the value
+class PlaintextTooLong(DomainError): code = "too_long"      # carries the byte limit, never the value (B23)
 class InvalidBankValue(DomainError): code = "invalid_bank_value"
 class DecryptionFailed(DomainError): code = "decryption_failed"
 class FileTooLarge(DomainError): code = "file_too_large"
@@ -2086,8 +2105,8 @@ One Claude session prompt per phase. Each phase ends green (`uv run pytest`, `uv
 | 1 | §2 dependencies, ruff exclude; §3 config keys + `check_settings` + `.env.example`; §10.1 `db.py`; §10.2 `ids.py`; §10.3 `clock.py`; §10.14 exceptions; `alembic.ini` + `migrations/env.py` + `migrations/versions/.gitkeep`; test fixtures §14.1 **except** `crypto` / `hmac` | `tests/test_clock.py` and `tests/test_config.py` pass; `alembic upgrade head` runs (empty) against the test DB | **Done** 2026-10-07 (`26aad81`). The two v2.2.2 follow-ups (`job_connection(engine=None)`, `HMAC_KEYS` id test) were built in phase 2 |
 | 2 | §6 base; core models (§7); migration part 1: §7 tables + §9.1 triggers | `test_schema.py` (core part) and `test_triggers.py` pass | **Done** 2026-10-07 (commit "Add core tables, models and history triggers (0001 part 1)"), including the two v2.2.2 follow-ups. Also built ahead of v2.2.3: `job_connection` detaches its connection (a lost `GET_LOCK` is freed), migrations set `lock_wait_timeout = 30` |
 | 3 | Onboarding models (§8, §9); migration part 2 (same `0001_initial` file, before the triggers): §8 tables + §9. First the v2.2.3 code (B19): §2 FastAPI floor; §10.1 pool arguments, `DbSession`, `get_session_factory` removed; §14.1 leftover clean-up; §16 recovery steps in `README.md` | `test_schema.py` complete; upgrade → downgrade → upgrade works; the v2.2.3 tests pass | **Done** 2026-10-07 (`875c5c4`), incl. the v2.2.3 code |
-| 4 | First the v2.3 change (B20) in `0001_initial` and the model (§8.13): `ck_oba_position`, the columns `removed_at` / `removed_by_user_id` / `live_marker`, the unique key on live accounts, `ck_oba_removed_by`; their `test_schema.py` cases (§14.2). Then §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | Not started |
-| 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass | Not started |
+| 4 | First the v2.3 change (B20) in `0001_initial` and the model (§8.13): `ck_oba_position`, the columns `removed_at` / `removed_by_user_id` / `live_marker`, the unique key on live accounts, `ck_oba_removed_by`; their `test_schema.py` cases (§14.2). Then §10.4 crypto, §10.5 masking, §10.6 history + `sensitive.py`, §10.7 locking; the `crypto` / `hmac` fixtures of §14.1 | `test_crypto.py`, `test_history.py` pass | **Done** 2026-10-07 (`7a7b369`), incl. v2.3.1 (B21) |
+| 5 | §10.8 + §11 settings, §10.9 + §12 permissions, §10.10 Node lookup, §10.11 storage (local + S3 class, S3 tested with a fake client), §10.12 jobs, §10.13 CLI | all tests in §14 pass | **Done** 2026-10-08 (`207abf9`), incl. v2.3.2 (B22); v2.3.3 (B23) follow-up |
 
 `0001_initial` is **one** migration file containing, in order: §7, §8, §9, §9.1. Phases 2–3 build it up; it is not
 applied anywhere but the test database until phase 3 is done.

@@ -1655,7 +1655,8 @@ billing email, fee description, validation status — **unmasked**. Encrypts it 
 
 ## 21. Group 17 — Public form (`link` template)
 
-No login; the token in the URL is the key. Paths under `/public/forms/{token}`. Token lookup (every endpoint):
+No login; the token in the URL is the key. Paths under `/public/forms/{token}`. Token lookup (every endpoint): a
+token that does not match `^[A-Za-z0-9_-]{43}$` → 404 before hashing (B23: `token_hash` is ASCII-only);
 `token_hash(token)` = `onboarding_emails.form_token_hash` of an email with `status IN ('sent','unknown')`; not found →
 404 (generic page / JSON); `link_expires_at <= now` → 410 `link_expired`; airport deleted → 404.
 

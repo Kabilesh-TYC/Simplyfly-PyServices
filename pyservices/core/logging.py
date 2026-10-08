@@ -84,6 +84,21 @@ def format_exception_safely(exc: BaseException) -> str:
     return "".join(lines).rstrip("\n")
 
 
+def format_exception_without_messages(exc: BaseException) -> str:
+    """The traceback frames and exception class names of the whole chain, never an exception message (B23: an SMTP /
+    IMAP error's text can hold addresses). Passed as a log field instead of ``exc_info``, so no formatter sees the
+    exception itself."""
+    lines: list[str] = []
+    for link in _chain(exc):
+        if lines:
+            lines.append("\nThe above exception was the cause of / led to the following exception:\n\n")
+        if link.__traceback__ is not None:
+            lines.append("Traceback (most recent call last):\n")
+            lines.extend(traceback.format_tb(link.__traceback__))
+        lines.append(f"{type(link).__module__}.{type(link).__qualname__}\n")
+    return "".join(lines).rstrip("\n")
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {

@@ -89,6 +89,74 @@ def test_exception_records_failed_with_the_class_name_only(connection: Connectio
     assert [record.getMessage() for record in caplog.records] == ["job_failed"]
 
 
+def test_job_error_is_logged_without_any_exception_message(connection: Connection, caplog: pytest.LogCaptureFixture):
+    """B23: an SMTP / IMAP error's text can hold an address; the log gets class names and frames only."""
+    sentinel = "job-msg-sentinel@example.org"
+
+    def send_one() -> None:
+        raise LookupError(f"no route to {sentinel}")
+
+    def job(ctx: JobContext) -> None:
+        try:
+            send_one()
+        except LookupError as exc:
+            raise RuntimeError(f"recipient {sentinel} refused") from exc
+
+    with caplog.at_level(logging.ERROR, logger=jobs_module.__name__):
+        run = run_job("onboarding", "sender", job, trigger="schedule", connection=connection)
+    assert (run.status, run.error) == ("failed", "RuntimeError")
+    [record] = caplog.records
+    assert not record.exc_info
+    assert "builtins.LookupError" in record.traceback and "builtins.RuntimeError" in record.traceback
+    assert "send_one" in record.traceback  # the frames are kept
+    assert sentinel not in JsonFormatter().format(record)
+    assert sentinel not in caplog.text
+
+
+def test_interrupted_running_run_is_marked_failed(connection: Connection, monkeypatch: pytest.MonkeyPatch):
+    """B23 step 4: holding the lock proves a `running` row of the same module and job lost its process."""
+    monkeypatch.setattr(clock, "utcnow", lambda: NOW)
+    started = datetime(2026, 10, 7, 5, 0, tzinfo=UTC)
+    with Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as session:
+        left, other_job, other_module = (
+            CoreJobRun(
+                id=new_id(), module=module, job=job, run_trigger="schedule", status="running", started_at=started
+            )
+            for module, job in (("onboarding", "sender"), ("onboarding", "scheduler"), ("test", "sender"))
+        )
+        session.add_all([left, other_job, other_module])
+        session.commit()
+
+    run = run_job("onboarding", "sender", lambda ctx: None, trigger="schedule", connection=connection)
+    assert run.status == "succeeded"
+    rows = {
+        row.id: (row.status, row.error, row.finished_at)
+        for row in connection.execute(
+            select(CoreJobRun.id, CoreJobRun.status, CoreJobRun.error, CoreJobRun.finished_at).where(
+                CoreJobRun.id.in_([left.id, other_job.id, other_module.id])
+            )
+        )
+    }
+    assert rows == {
+        left.id: ("failed", "Interrupted", NOW),
+        other_job.id: ("running", None, None),
+        other_module.id: ("running", None, None),
+    }
+
+
+def test_interrupted_runs_are_not_touched_without_the_lock(own_engine: Engine, cleanup_runs: list[str]):
+    """A skipped run must not fail the run that holds the lock."""
+
+    def job(ctx: JobContext) -> None:
+        cleanup_runs.append(ctx.run_id)
+        skipped = run_job("onboarding", "reencryption", lambda c: None, trigger="schedule", engine=own_engine)
+        cleanup_runs.append(skipped.id)
+        assert skipped.status == "skipped"
+        assert ctx.session.get(CoreJobRun, ctx.run_id, populate_existing=True).status == "running"
+
+    assert run_job("onboarding", "reencryption", job, trigger="schedule", engine=own_engine).status == "succeeded"
+
+
 def test_job_database_error_is_logged_without_its_message(connection: Connection, caplog: pytest.LogCaptureFixture):
     sentinel = "job-dup-sentinel@example.org"
 
@@ -138,10 +206,11 @@ def test_two_concurrent_scheduled_runs_one_is_skipped(own_engine: Engine, cleanu
     inner: list[CoreJobRun] = []
 
     def job(ctx: JobContext) -> None:  # runs while the outer run holds the lock
+        cleanup_runs.append(ctx.run_id)  # each committed row is registered as soon as it exists
         inner.append(run_job("onboarding", "sender", lambda c: None, trigger="schedule", engine=own_engine))
+        cleanup_runs.append(inner[0].id)
 
     outer = run_job("onboarding", "sender", job, trigger="schedule", engine=own_engine)
-    cleanup_runs.extend([outer.id, inner[0].id])
     assert outer.status == "succeeded"
     assert (inner[0].status, inner[0].run_trigger) == ("skipped", "schedule")
     assert inner[0].started_at == inner[0].finished_at is not None

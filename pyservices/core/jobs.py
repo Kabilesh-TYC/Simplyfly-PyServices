@@ -10,7 +10,9 @@ implemented in the worker, API §23.1) that the worker calls **before** ``run_jo
 
 Errors: a failed run stores the exception class name only (never the text of an SMTP / IMAP / database error, which
 may hold addresses or values). The log line carries ``db_error_summary`` (class, MySQL code and constraint name,
-§10.1); the traceback (``exc_info``) only when no database error is in the exception chain.
+§10.1); when no database error is in the exception chain, also the traceback frames and class names without any
+exception message (B23). A run left ``running`` by a killed process is marked ``failed`` / ``Interrupted`` by the next
+run that gets the lock (B23).
 """
 
 import logging
@@ -26,7 +28,7 @@ from sqlalchemy.orm import Session
 from pyservices.core import clock
 from pyservices.core.db import job_connection
 from pyservices.core.ids import new_id
-from pyservices.core.logging import contains_db_error, db_error_summary
+from pyservices.core.logging import contains_db_error, db_error_summary, format_exception_without_messages
 from pyservices.core.models.core import CoreJobRun
 
 logger = logging.getLogger(__name__)
@@ -171,6 +173,22 @@ def _skip(session: Session, module: str, job: str, run_id: str | None) -> CoreJo
     return run
 
 
+def _fail_interrupted_runs(session: Session, module: str, job: str) -> None:
+    """Step 4 (B23): we hold the lock, so nothing runs this job; a run still ``running`` lost its process."""
+    runs = session.scalars(
+        select(CoreJobRun)
+        .where(CoreJobRun.module == module, CoreJobRun.job == job, CoreJobRun.status == "running")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    now = clock.utcnow()
+    for interrupted in runs:
+        interrupted.status = "failed"
+        interrupted.error = "Interrupted"
+        interrupted.finished_at = now
+        logger.warning("job_interrupted", extra={"job_module": module, "job": job, "run_id": interrupted.id})
+
+
 def _run_locked(
     session: Session,
     module: str,
@@ -179,7 +197,8 @@ def _run_locked(
     trigger: Literal["schedule", "manual"],
     run_id: str | None,
 ) -> CoreJobRun:
-    """Steps 4–6: mark the run running, call ``fn``, record the outcome."""
+    """Steps 4–6: close interrupted runs, mark the run running, call ``fn``, record the outcome."""
+    _fail_interrupted_runs(session, module, job)
     if run_id is not None:
         run = _load_run(session, run_id, module, job)
         if run.status != "queued":
@@ -199,11 +218,10 @@ def _run_locked(
         fn(context)
     except Exception as exc:
         session.rollback()
-        logger.error(
-            "job_failed",
-            extra={"job_module": module, "job": job, "run_id": run.id, "error": db_error_summary(exc)},
-            exc_info=not contains_db_error(exc),  # a database error: class, MySQL code and constraint only
-        )
+        extra = {"job_module": module, "job": job, "run_id": run.id, "error": db_error_summary(exc)}
+        if not contains_db_error(exc):  # a database error: class, MySQL code and constraint only
+            extra["traceback"] = format_exception_without_messages(exc)
+        logger.error("job_failed", extra=extra)
         run = session.get(CoreJobRun, run.id, populate_existing=True)
         run.status = "failed"
         run.error = type(exc).__name__

@@ -13,6 +13,9 @@ once per session, so every commit and rollback is covered (``get_session``, ``ru
 - ``delete_content`` sets ``content_deleted_at`` and appends ``(store, key)`` to
   ``session.info["pyservices_deleted_blobs"]``; the blob is deleted only **after** the commit, and the list is
   forgotten on rollback (the row then still has its content).
+- Savepoints (B23): SQLAlchemy fires ``after_commit`` / ``after_rollback`` for savepoints too, so the lists above are
+  settled only when the outermost transaction ends. A savepoint that rolls back deletes the blobs saved since it began
+  and drops the deletes queued since then; a released savepoint changes nothing.
 
 Deletions are best effort: a failure is logged as WARNING ``blob_cleanup_failed`` with the key only. A session closed
 without commit or rollback fires neither event and leaves an unused encrypted blob (no caller does this).
@@ -28,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
 from sqlalchemy import event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from pyservices.core import clock
 from pyservices.core.config import PROJECT_ROOT, Settings
@@ -41,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 NEW_BLOBS = "pyservices_new_blobs"  # session.info key: (store, key) of blobs saved in the current transaction
 DELETED_BLOBS = "pyservices_deleted_blobs"  # session.info key: (store, key) of blobs to delete after the commit
+SAVEPOINT_MARKS = "pyservices_blob_marks"  # session.info key: open savepoint → both list lengths when it began
 
 MIB = 1024 * 1024
 SIZE_LIMITS = {"attachment": 5 * MIB, "raw_email": 25 * MIB, "excel_import": 5 * MIB}  # ck_cf_size
@@ -200,19 +204,48 @@ def _delete_blobs(entries: list[tuple[BlobStore, str]]) -> None:
             logger.warning("blob_cleanup_failed", extra={"key": key})
 
 
+def _after_transaction_create(session: Session, transaction: SessionTransaction) -> None:
+    """A savepoint remembers how long both lists were when it began (B23)."""
+    if transaction.nested:
+        marks = session.info.setdefault(SAVEPOINT_MARKS, {})
+        marks[transaction] = (len(session.info.get(NEW_BLOBS, ())), len(session.info.get(DELETED_BLOBS, ())))
+
+
+def _after_transaction_end(session: Session, transaction: SessionTransaction) -> None:
+    session.info.get(SAVEPOINT_MARKS, {}).pop(transaction, None)
+
+
 def _after_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return  # a savepoint was released: its blobs now belong to the enclosing transaction
     session.info.pop(NEW_BLOBS, None)
     _delete_blobs(session.info.pop(DELETED_BLOBS, None) or [])
 
 
 def _after_rollback(session: Session) -> None:
+    if session.in_nested_transaction():
+        _rollback_savepoint(session)
+        return
     session.info.pop(DELETED_BLOBS, None)
     _delete_blobs(session.info.pop(NEW_BLOBS, None) or [])
 
 
+def _rollback_savepoint(session: Session) -> None:
+    """Only what the rolled-back savepoint added: its new blobs are deleted, its queued deletes dropped. A savepoint
+    without a mark began before the events were attached, so both lists were empty then."""
+    savepoint = session.get_nested_transaction()  # inside the event: the savepoint being rolled back
+    new_mark, deleted_mark = session.info.get(SAVEPOINT_MARKS, {}).get(savepoint, (0, 0))
+    new_blobs = session.info.get(NEW_BLOBS, [])
+    _delete_blobs(new_blobs[new_mark:])
+    del new_blobs[new_mark:]
+    del session.info.get(DELETED_BLOBS, [])[deleted_mark:]
+
+
 def _track(session: Session, info_key: str, store: BlobStore, key: str) -> None:
-    """Queues ``(store, key)`` under ``info_key``; attaches the commit / rollback events once per session."""
+    """Queues ``(store, key)`` under ``info_key``; attaches the transaction events once per session."""
     if not event.contains(session, "after_commit", _after_commit):
+        event.listen(session, "after_transaction_create", _after_transaction_create)
+        event.listen(session, "after_transaction_end", _after_transaction_end)
         event.listen(session, "after_commit", _after_commit)
         event.listen(session, "after_rollback", _after_rollback)
     session.info.setdefault(info_key, []).append((store, key))

@@ -271,6 +271,68 @@ def test_two_stores_in_one_transaction(db_session: Session, crypto: Crypto, tmp_
     assert all(path.exists() for path in committed)
 
 
+def test_savepoint_rollback_deletes_only_its_own_blobs(db_session: Session, files: FileService, tmp_path: Path):
+    """B23: SQLAlchemy fires after_rollback for a savepoint too; only the savepoint's blob may go."""
+    earlier = tmp_path / _save(files, filename="earlier.pdf").storage_key
+    savepoint = db_session.begin_nested()
+    inner = tmp_path / _save(files, filename="inner.pdf").storage_key
+    savepoint.rollback()
+    assert not inner.exists()
+    assert earlier.exists()
+    db_session.commit()
+    assert earlier.exists()
+    assert NEW_BLOBS not in db_session.info and DELETED_BLOBS not in db_session.info
+
+
+def test_savepoint_begun_before_the_first_blob(db_session: Session, files: FileService, tmp_path: Path):
+    """A savepoint that began before the events were attached has no mark: everything tracked is its own."""
+    savepoint = db_session.begin_nested()
+    inner = tmp_path / _save(files).storage_key
+    savepoint.rollback()
+    assert not inner.exists()
+    later = tmp_path / _save(files).storage_key
+    db_session.commit()
+    assert later.exists()
+
+
+def test_delete_content_in_a_rolled_back_savepoint_keeps_the_file(
+    db_session: Session, files: FileService, tmp_path: Path
+):
+    row = _save(files)
+    db_session.commit()
+    path = tmp_path / row.storage_key
+    savepoint = db_session.begin_nested()
+    files.delete_content(row)
+    savepoint.rollback()
+    db_session.commit()
+    assert path.exists()
+    db_session.refresh(row)
+    assert row.content_deleted_at is None and files.read(row) == PLAINTEXT
+
+
+def test_released_savepoint_waits_for_the_outer_transaction(db_session: Session, files: FileService, tmp_path: Path):
+    """A released savepoint settles nothing: its new blobs go and its deletes are dropped if the outer one rolls
+    back, and its deletes happen only after the outer commit."""
+    kept = _save(files)
+    db_session.commit()
+    kept_path = tmp_path / kept.storage_key
+
+    with db_session.begin_nested():
+        new_path = tmp_path / _save(files).storage_key
+        files.delete_content(kept)
+    assert new_path.exists() and kept_path.exists()  # released: nothing deleted yet
+    db_session.rollback()
+    assert not new_path.exists()
+    assert kept_path.exists()
+
+    db_session.refresh(kept)
+    with db_session.begin_nested():
+        files.delete_content(kept)
+    assert kept_path.exists()
+    db_session.commit()
+    assert not kept_path.exists()
+
+
 def test_local_write_is_fsynced_before_the_replace(store: LocalBlobStore, monkeypatch: pytest.MonkeyPatch):
     calls: list[str] = []
     real_fsync, real_replace = storage_module.os.fsync, storage_module.os.replace

@@ -14,8 +14,9 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import available_timezones as _available_timezones
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -52,6 +53,12 @@ WINDOW_START = "mailing.window_start"
 WINDOW_END = "mailing.window_end"
 
 _TIME_RE = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+@cache
+def available_timezones() -> frozenset[str]:
+    """The IANA names of ``tzdata`` (read once; the standard function reads the files on every call)."""
+    return frozenset(_available_timezones())
 
 
 @dataclass(frozen=True)
@@ -162,12 +169,10 @@ def _normalise(definition: SettingDef, value: Any) -> Any:
         _check_distinct(dates)
         return [day.isoformat() for day in sorted(dates)]
     if kind == "timezone":
-        if not isinstance(value, str) or not value:
+        # B23: the list, never ZoneInfo(value) - a folder such as "America" raises OSError, and Windows ignores a
+        # trailing space that Linux would not.
+        if not isinstance(value, str) or value not in available_timezones():
             raise ValueError("must be an IANA time zone name")
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("must be an IANA time zone name") from None
         return value
     if kind == "string_list":
         if (

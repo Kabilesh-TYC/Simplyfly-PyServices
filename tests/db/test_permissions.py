@@ -155,6 +155,20 @@ def test_defaults_history_and_lock_version(db_session: Session):
     assert db_session.scalars(select(CorePermissionDefault)).all() == []
 
 
+def test_value_already_in_effect_writes_nothing(db_session: Session):
+    """§10.8 (B23): a stored row that already holds the value writes nothing; a new row that pins the current code
+    default is still written."""
+    assert _set_defaults(db_session, PermissionChange("history.view", True, None)).change_set_id is not None
+    default_row = db_session.scalars(select(CorePermissionDefault)).one()
+    assert _set_defaults(db_session, PermissionChange("history.view", True, 1)).change_set_id is None
+    assert default_row.lock_version == 1
+
+    _set_overrides(db_session, "admin-7", OverrideChange("bank.reveal", True, None))
+    override_row = db_session.scalars(select(CoreAdminPermission)).one()
+    assert _set_overrides(db_session, "admin-7", OverrideChange("bank.reveal", True, 1)).change_set_id is None
+    assert override_row.lock_version == 1
+
+
 def test_unknown_permission(db_session: Session):
     service = _service(db_session)
     with pytest.raises(UnknownPermission):
