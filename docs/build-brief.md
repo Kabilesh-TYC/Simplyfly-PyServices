@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.10.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.10 |
+| Version | 1.11.5 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.16 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -661,26 +661,64 @@ Commit: `Add inbox reader, matching, rules parser, files and replies API`.
 ### MS6 — Review and dashboard
 
 ```text
-Build milestone MS6 of docs/prd-api.md (§27 table).
+Build milestone MS6 of docs/prd-api.md (§27 table): the §11 answers and review group (queue, detail with comparison,
+corrections, confirm, reject, current answers, admin edit) and the §6 dashboard.
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests except the
-local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and
-never change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section
-numbers for genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets or decrypted bank values, no network
+in tests except the local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally: paths,
+fields, types, status codes, error codes and side effects exactly as written; do not add or leave out anything. The
+DB layer and MS1-MS5 are committed: use their models, core services, core/http.py, core/auth.py and the MS2-MS5
+services as they are. Never change the schema, a model or a core service's behaviour (API §0 rule 6); if something
+seems to need it, stop and report. Do not ask me about anything the PRDs specify; stop and report section numbers
+for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.2, §4.5, §4.7, §6 (dashboard, blocks hidden without permission), §11 (all:
-review queue incl. aiSkippedBudget filter, corrections, confirm transaction incl. step 11 answer differences, reject,
-late answers, admin edit), §25, §27. DB PRD §8.10–§8.13, §10.6 (rule 7, diff), §10.7.
+Read first:
+- prd-api.md "Changes in v2.3.11", §0, §0.1, §3 (incl. §3.6 lock order), §4.2, §4.5, §4.6, §4.7, §4.8 (Attachment),
+  §6, §11 (all, incl. the B34 build notes after §11.9), §23.2 step 3 (recalculate_airport), §23.3 (the window rule),
+  §23.5 (create_answer_set and the B32 paragraph), §23.7 step 1 and "History of results", §25, §27.
+- prd-database.md §8.10-§8.15, §10.4, §10.5 (masking), §10.6 (rules 7 and 8, diff), §10.7 (locking).
+- The code you build on: services/answers.py (the §11.1 value rules, Submission / ContactValue / BankValue,
+  current_content, create_answer_set, reject_answer_set), services/bank.py (validate_on_arrival, holder_key),
+  services/status.py (§4.2), services/mailing.py (load_settings, window_open, next_window_opening),
+  jobs/scheduler.py (recalculate_airport), services/replies.py (attachment_view), services/airports.py (lock_airport,
+  UserRefs, invalid), core/history.py (added, changed, removed, diff), core/masking.py, core/locking.py, core/auth.py
+  (superadmin_confirmed), routers/airports.py and routers/replies.py (patterns), tests/api/factory.py and the
+  conftests.
 
-Build exactly §6 and §11 (routers, services/answers.py, services/dashboard.py, schemas) with their tests.
-reject_answer_set exists in services/answers.py from MS2: every rejection uses it.
+Build exactly:
+- §11 (routers/answers.py, services/answers.py additions, schemas/answers.py) and §6 (routers/dashboard.py,
+  services/dashboard.py, schemas/dashboard.py), with BankAccountMasked (schemas/bank.py and a view function MS7
+  reuses, B34).
+- Every rejection goes through reject_answer_set; the §11.6 endpoint then calls recalculate_airport (B34).
+- Confirm exactly as §11.5 (error order, transaction steps 1-11, the B5 diff with recorder.diff; contacts.* and bank.*
+  values only in secrets). Admin edit as §11.9 with the B34 build notes: one admin_edit change set.
+- §11.4 bank corrections as B34 (in place, fields not sent kept, step 1 re-run, earlier validations superseded).
 
-Demo end-to-end: confirm a set; the airport's next revalidation is scheduled 180 days later; the timeline shows the
-field differences (old → new).
+Tests (fixtures use example.com addresses and fake bank numbers only):
+- §25 "For every endpoint", for each endpoint of §6 and §11: success and shape; 403 (incl. bank.reveal when
+  bankAccounts is sent); 404; one 422; every 409 listed for it; the history rows it writes; no-store and X-Request-ID.
+- §11.2 filters (each, incl. hasBankWarnings, hasLowConfidence, aiSkippedBudget), sorts, deleted airports excluded.
+- §11.3 comparison against current, previous and an answer set id; never the raw payload; masked bank values.
+- §11.4: answers per key, a contact category replaced, remove and refill one position in one call, a partial bank
+  correction keeps the other fields, a new holder name re-runs step 1 and supersedes a queued validation,
+  field_meta admin/high, the rule 7 paths with sensitive values in secrets.
+- §11.5: the error order (wrong_state, stale, mismatch_ack_required with details, data_changed), an earlier ack
+  counts, version numbers 1, 2, 3, open cycle closed, a late answer, recalculate_airport, attachments kept, the
+  review_confirmed change set with the field differences old -> new (added rows when there was no current set).
+- §11.6: rejected, cycle back to awaiting_answer, not while another needs_review set of that cycle waits (B17),
+  next send recalculated, attachments delete_after +180 d.
+- §11.9: stale, deleted airport 404, copies (answers, contacts, accounts with encrypted values, HMAC, field_meta,
+  acks), removeBankAccountIds, closeOpenCycle false and true, the cycle never moved otherwise, one change set with
+  added rows, confirmation rows and differences.
+- §6: every count with data for it, mailing window fields, worst inbox folder, jobs only for a confirmed
+  superadmin, aiSpend without ai_spend.view and bankValidationSpend without bank.validate omitted.
+- The MS6 demo, end to end: a needs_review set is confirmed; the airport's next request is scheduled 180 days after
+  the confirmation; the airport timeline (§15) shows the field differences old -> new.
 
-Done when: `uv run pytest` and ruff green.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green) and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add answer review and dashboard API`.

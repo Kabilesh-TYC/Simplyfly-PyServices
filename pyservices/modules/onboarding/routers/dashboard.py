@@ -1,0 +1,32 @@
+"""Group 2 — Dashboard (PRD API §6)."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request
+
+from pyservices.core import clock
+from pyservices.core.auth import require
+from pyservices.core.db import DbSession
+from pyservices.core.errors import Utf8JSONResponse
+from pyservices.core.http import ApiRoute
+from pyservices.core.permissions import AuthUser
+from pyservices.modules.onboarding.routers.airports import has_permission
+from pyservices.modules.onboarding.schemas.dashboard import Dashboard
+from pyservices.modules.onboarding.services import dashboard as service
+from pyservices.modules.onboarding.services.mailing import load_settings
+
+router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
+
+
+@router.get("/dashboard", response_model=Dashboard)
+def get_dashboard(
+    request: Request, session: DbSession, user: Annotated[AuthUser, Depends(require("view"))]
+) -> Dashboard:
+    return service.dashboard(
+        session,
+        load_settings(session),
+        clock.utcnow(),
+        with_jobs=user.role == "superadmin",  # a confirmed superadmin (§3.2)
+        with_ai_spend=has_permission(request, session, user, "ai_spend.view"),
+        with_bank_spend=has_permission(request, session, user, "bank.validate"),
+    )

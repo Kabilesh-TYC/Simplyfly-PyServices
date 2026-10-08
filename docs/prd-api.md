@@ -2,11 +2,43 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.16 (2026-10-09, decision B39; no endpoint or schema change)
+
+- `alsoUsedBy` (§4.7) ignores rejected answer sets and deleted airports.
+
+### Changes in v2.3.15 (2026-10-09, decision B38; two additive response fields, no schema change)
+
+- `Comparison.refreshOnConfirm` (§4.5): the questions confirm will take from the current set (B36/B37).
+- `BankAccountMasked.meta` (§4.7): the account's `field_meta` entry (source, confidence).
+
+### Changes in v2.3.14 (2026-10-09, decision B37; MS6 fix review, no endpoint or schema change)
+
+- §11.5 (B36 refresh): for email replies a question the reply left empty is refreshed too, not only one with
+  carried values.
+
+### Changes in v2.3.13 (2026-10-08, decision B36; MS6 review, no endpoint or schema change)
+
+- §11.5 / §11.9: confirming ends the system's "no response" pause; parts carried over from an older current set are
+  refreshed from the airport's current set before confirming.
+- §6: `bouncedRecipients` counts live airports only.
+
+### Changes in v2.3.12 (2026-10-08, decision B35; MS6 review, no endpoint or schema change)
+
+- §11.9: mismatch acknowledgements also cover a based-on account that the request changes (copied or sent), so an
+  account in `name_mismatch` can be edited.
+
+### Changes in v2.3.11 (2026-10-08, decision B34; written before MS6, no endpoint or schema change)
+
+- §11.4: how a bank correction changes an existing account, when §23.7 step 1 runs again (also for a new holder name,
+  B14), and what happens to the account's older validations.
+- §11.6: the reject endpoint recalculates the airport's next send.
+- §11.9: which cycle an admin-edit set gets, its `field_meta`, acks and raw payload; who builds `BankAccountMasked`.
 
 ### Changes in v2.3.10 (2026-10-08, decision B33; MS5 review, no endpoint or schema change)
 
@@ -598,7 +630,9 @@ Comparison {
   against: "current"|"previous"|"answer_set", againstAnswerSetId: Id?,
   answers: [{ questionKey, current: any, received: any, changed: bool }],
   contacts: [{ category, changed: bool, current: Contact[], received: Contact[] }],
-  bankAccounts: [{ purpose, position, sameAccount: bool?, changedFields: string[] }]   # never values
+  bankAccounts: [{ purpose, position, sameAccount: bool?, changedFields: string[] }],  # never values
+  refreshOnConfirm: QuestionKey[]     # B38: questions confirm replaces with the current set's values (§11.5, B36/B37),
+                                      # §4.6 order; empty unless the set is needs_review and based on an older set
 }
 ```
 
@@ -663,7 +697,8 @@ BankAccountMasked {
   accountHolder: string?, bankBranch: string?, accountNumber: string?, ifsc: string?, billingEmail: string?, feeDescription: string?,
   validation: { status: string, method: string?, nameMatchScore: int?, ifscBank: string?, ifscBranch: string?,
                 validatedAt: DateTime?, carriedOver: bool, mismatchAck: { by: UserRef, at: DateTime, reason: string }? },
-  alsoUsedBy: [{ airportId: Id, icaoCode: string, answerSetId: Id }]    # same account_hmac on other airports' sets, max 10, newest first
+  alsoUsedBy: [{ airportId: Id, icaoCode: string, answerSetId: Id }],   # same account_hmac on other live airports' needs_review or confirmed sets (B39), max 10, newest first
+  meta: { source: "form"|"rules"|"ai"|"admin"|"carried", confidence: "high"|"low" }?   # B38: field_meta `bank.<purpose>.<position>`
 }
 BankValidation {
   id: Id, method: string, provider: string?, status: string, nameAtBank: string?,   # masked like a holder name
@@ -839,7 +874,7 @@ Dashboard {
 
 Definitions: `addressesSent` = count of `onboarding_email_recipients` of emails with status `sending`/`sent`/`unknown`
 whose `sending_started_at` is in today (local); `windowOpen` per §23.3 window rule; `queued`/`unknown` = email counts;
-`failedLast7Days` = emails `failed_at` in the last 7×24 h; `bouncedRecipients` = live recipients with `bounced_at`;
+`failedLast7Days` = emails `failed_at` in the last 7×24 h; `bouncedRecipients` = live recipients of live airports with `bounced_at` (B36);
 `pausedAirports` = live airports paused; `airports.total` = live airports; `bankWarnings` = accounts with warnings in
 `needs_review` sets; `spentUsd` = sum of `estimated_cost_usd` this local month; `spentInr` = `spentUsd × ai.usd_to_inr`;
 bank spend = sum of `cost_inr` of validations requested this local month.
@@ -1183,8 +1218,15 @@ removeBankAccountIds?: Id[], extraAnswers?: object, reason?: string }`. Only whi
 deleted and re-inserted — allowed while `needs_review`); first each account in `removeBankAccountIds` is marked
 removed (`removed_at`, `removed_by_user_id`; never deleted, its validations stay — DB §8.13; `removed` rows
 `bank.<purpose>.<position>.*`, sensitive), then each `bankAccounts` entry replaces/creates the live account at
-purpose/position (encrypt, HMAC) — so one call can remove an account and fill its position again; if account number
-or IFSC changed → new validation chain queued (§23.7 step 1);
+purpose/position (encrypt, HMAC) — so one call can remove an account and fill its position again; an entry for a position
+that has a live account changes that row in place (its validations stay with it): fields sent replace the stored value
+(`null` clears it), fields not sent stay as they are (the reviewer sees masked values only), `keepCurrent` copies as
+§11.1; a position without a live account gets a new row (fields not sent empty) (B34). §23.7 step 1 runs again (a/b/c,
+step a against the set's `based_on_answer_set_id`, carry-over recorded in this change set) for a new account and when
+the account number, IFSC **or holder name** changed (B14: the name decides `name_mismatch`); the account's earlier
+validations still `queued`, or `manual` and `pending`, then end `error`, `error_code='superseded'`, `completed_at=now`
+(routine, not recorded, B7); a `provider` validation already `pending` (call in flight) is left, and its result is
+stored on that validation only because it is no longer the latest (MS7);
 `field_meta[key] = {source: "admin", confidence: "high"}` for every changed key; answer set `lock_version` bumped;
 change set (`admin_edit`, related answer set) with one `changed` per field (`answers.<key>`,
 `contacts.<category>.<position>.<field>`, `bank.<purpose>.<position>.<field>` — contacts and bank sensitive; DB §10.6
@@ -1221,11 +1263,27 @@ reason?: string }`.
     (§23.5) stay as they are.
 Not blocking: `queued`/`pending`/`invalid`/`error`/`skipped_budget` validations. **200** `AnswerSet`.
 
+**Also on confirm (B36; §11.5 and §11.9, same transaction and change set):**
+- **Carried parts are refreshed** (before step 5, only when the set's `based_on_answer_set_id` is not the airport's
+  current set read in step 1): every question (§4.6 row, the B33 unit) the airport did not answer — its `field_meta` entries are
+  all `carried`, or, for `channel='email_reply'`, it has no entry at all (B37: empty in the reply and in the old set;
+  a reviewer's correction or clearing leaves an `admin` entry, so it is kept) — is
+  replaced by the current set's values for that question (answer key, contacts of all its categories, live accounts
+  copied with encrypted values and HMAC, validation via §23.7 step 1; none there → empty), still `carried`/`high`;
+  recorded as `changed` / `removed` / `added` rows on the set. A question a reviewer corrected (`admin`) or the
+  airport answered is kept. Reason: the airport never answered a carried part, so it must not undo a newer
+  confirmed change (a staff correction by admin edit would otherwise be reverted silently).
+- **A "no response" pause ends:** `pause_code='no_response'` with `pause_source='system'` (§23.2 step 2) → the four
+  pause columns are cleared before step 8, recorded in this change set. The airport has answered; otherwise it stays
+  paused with `paused_until = NULL` and is never asked again. Manual pauses and other codes stay.
+
 ### 11.6 `POST /answer-sets/{id}/reject`
 
 Body `{ lockVersion: int, reviewNote: string }`. Only `needs_review`. Effects: `rejected`, `review_note`, reviewer,
 bump; the set's cycle (if `answer_received`) → `awaiting_answer` (reminders resume, scheduler recalculates);
-attachments of the set: `delete_after = now + 180 days`; change set (`review_rejected`). **200** `AnswerSet`.
+attachments of the set: `delete_after = now + 180 days`; change set (`review_rejected`); then
+`scheduler.recalculate_airport` (B34; the endpoint calls it after `reject_answer_set`, which does not). **200**
+`AnswerSet`.
 
 **Every rejection** (this endpoint, airport delete §7.6, reply reassignment §14.5, newer form submission §21.4) goes
 through one helper `reject_answer_set(set, note, reviewer_user_id | None, recorder)`: status, note, reviewer, cycle back
@@ -1255,6 +1313,19 @@ their encrypted values and HMAC; their validation via §23.7 step 1); `field_met
 (§11.5 step 10's separate `review_confirmed` change set is not used), containing the set's `added` rows, the
 confirmation rows and the answer differences of §11.5 step 11 (against the based-on set).
 **201** `AnswerSet`.
+
+**Build notes (B34):** admin edit uses `create_answer_set` (§23.5, built in MS5) with **no cycle**: the set's
+`cycle_id` is NULL and its step 2 does not run; with `closeOpenCycle` the open cycle is closed in step 7
+(`closing_answer_set_id` = the new set). Answer keys, contact categories and accounts copied from the based-on set keep
+its `field_meta` entries; sent ones get `{source: "admin", confidence: "high"}`. **Acks (B35):** the new account at a
+based-on account's purpose/position keeps that account's `mismatch_ack_*` when its account number, IFSC and holder
+name are unchanged (whether copied or sent with other changes, e.g. a new billing email); an ack in the request may
+name any live based-on account not in `removeBankAccountIds` and is stored on the new account at that account's
+purpose/position (any other id → 422); `mismatch_ack_required` `details` name these based-on account ids (a new
+position without a based-on account: the new account's id, acknowledged on a later edit). `raw_payload` = the request body as received (JSON), encrypted
+like every channel (DB §8.10). MS6 builds the whole `AnswerSet` response, including `BankAccountMasked` (§4.7: DB
+§10.5 masking, `validation` from the latest validation, `alsoUsedBy`) and `attachments` (the MS5 `Attachment` view);
+MS7 reuses the bank view for §12.
 
 ---
 

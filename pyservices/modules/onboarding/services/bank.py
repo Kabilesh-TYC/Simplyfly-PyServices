@@ -17,13 +17,15 @@ caller's recorder as a ``changed`` row ``bank_status.<purpose>.<position>`` (not
 ``pending`` rows are routine and not recorded (B7).
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from pyservices.core import crypto as core_crypto
+from pyservices.core import masking
 from pyservices.core.crypto import Crypto
 from pyservices.core.history import ChangeRecorder
 from pyservices.core.ids import new_id
@@ -33,6 +35,14 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswerSet,
     OnboardingBankValidation,
 )
+from pyservices.modules.onboarding.schemas.bank import (
+    AccountMeta,
+    AccountValidation,
+    AlsoUsedBy,
+    BankAccountMasked,
+    MismatchAck,
+)
+from pyservices.modules.onboarding.schemas.common import UserRef
 
 ANSWER_SETS = "onboarding_answer_sets"
 CARRIED_STATUSES = ("valid", "invalid", "name_mismatch", "error")  # step a; never not_validated / queued / pending
@@ -170,3 +180,90 @@ def validate_on_arrival(
         )
     session.flush()
     return validation
+
+
+# --- BankAccountMasked (§4.7; built in MS6 for the AnswerSet response, reused by MS7, B34) ----------------------------
+
+ALSO_USED_BY_MAX = 10
+ALSO_USED_STATUSES = ("needs_review", "confirmed")
+_MASKS: dict[str, Callable[[str], str]] = {
+    "account_holder": masking.mask_name,
+    "account_number": masking.mask_account_number,
+    "ifsc": masking.mask_ifsc,
+    "billing_email": masking.mask_email,
+}
+_IN_FULL = ("bank_branch", "fee_description")  # bank / branch names and fee descriptions are not masked
+
+
+def _masked(crypto: Crypto, token: bytes | None, mask: Callable[[str], str] | None) -> str | None:
+    if token is None:
+        return None
+    value = crypto.decrypt_text(token)
+    return mask(value) if mask is not None else value
+
+
+def also_used_by(session: Session, account: OnboardingAnswerBankAccount, airport_id: str) -> list[AlsoUsedBy]:
+    """§4.7: the same ``account_hmac`` on other live airports' ``needs_review`` or ``confirmed`` sets (live accounts,
+    B39), at most 10, newest first."""
+    if account.account_hmac is None:
+        return []
+    rows = session.execute(
+        select(OnboardingAnswerSet.id, OnboardingAnswerSet.airport_id, OnboardingAirport.icao_code)
+        .join(OnboardingAnswerBankAccount, OnboardingAnswerBankAccount.answer_set_id == OnboardingAnswerSet.id)
+        .join(OnboardingAirport, OnboardingAirport.id == OnboardingAnswerSet.airport_id)
+        .where(
+            OnboardingAnswerBankAccount.account_hmac == account.account_hmac,
+            OnboardingAnswerBankAccount.removed_at.is_(None),
+            OnboardingAnswerSet.airport_id != airport_id,
+            OnboardingAnswerSet.status.in_(ALSO_USED_STATUSES),  # B39: not rejected sets
+            OnboardingAirport.deleted_at.is_(None),  # B39: live airports only
+        )
+        .group_by(OnboardingAnswerSet.id, OnboardingAnswerSet.airport_id, OnboardingAirport.icao_code)
+        .order_by(func.max(OnboardingAnswerSet.created_at).desc(), OnboardingAnswerSet.id)
+        .limit(ALSO_USED_BY_MAX)
+    ).all()
+    return [AlsoUsedBy(airport_id=row[1], icao_code=row[2], answer_set_id=row[0]) for row in rows]
+
+
+def bank_account_view(
+    session: Session,
+    account: OnboardingAnswerBankAccount,
+    users: Callable[[str | None], UserRef | None],
+    *,
+    meta: Mapping[str, Any] | None,
+) -> BankAccountMasked:
+    """§4.7 ``BankAccountMasked``: values decrypted and masked (DB §10.5), never returned in full except bank / branch
+    and fee description; ``validation`` from the account and its latest validation (``carriedOver`` = method
+    ``carry_over``); ``alsoUsedBy``. ``users`` builds the §3.8 ``UserRef`` of the acknowledging user; ``meta`` is the
+    set's ``field_meta`` entry ``bank.<purpose>.<position>`` (None when there is none; the caller has the set, B38)."""
+    session.flush()
+    crypto = core_crypto.get_crypto()
+    latest = _latest(session, account)
+    airport_id = session.scalar(
+        select(OnboardingAnswerSet.airport_id).where(OnboardingAnswerSet.id == account.answer_set_id)
+    )
+    ack = None
+    if account.mismatch_ack_at is not None:
+        ack = MismatchAck(
+            by=users(account.mismatch_ack_by_user_id), at=account.mismatch_ack_at, reason=account.mismatch_ack_reason
+        )
+    values = {name: _masked(crypto, getattr(account, f"{name}_enc"), mask) for name, mask in _MASKS.items()}
+    values |= {name: _masked(crypto, getattr(account, f"{name}_enc"), None) for name in _IN_FULL}
+    return BankAccountMasked(
+        id=account.id,
+        purpose=account.purpose,
+        position=account.position,
+        **values,
+        validation=AccountValidation(
+            status=account.validation_status,
+            method=latest.method if latest is not None else None,
+            name_match_score=latest.name_match_score if latest is not None else None,
+            ifsc_bank=latest.ifsc_bank_name if latest is not None else None,
+            ifsc_branch=latest.ifsc_branch_name if latest is not None else None,
+            validated_at=account.validated_at,
+            carried_over=latest is not None and latest.method == "carry_over",
+            mismatch_ack=ack,
+        ),
+        also_used_by=also_used_by(session, account, airport_id),
+        meta=None if meta is None else AccountMeta(source=meta.get("source"), confidence=meta.get("confidence")),
+    )
