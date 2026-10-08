@@ -5,6 +5,7 @@ from pyservices.core.http import ApiRoute
 from pyservices.modules.onboarding.routers import (
     airports,
     answers,
+    bank,
     dashboard,
     emails,
     files,
@@ -28,6 +29,8 @@ router.include_router(history.router)
 router.include_router(imports.router)
 router.include_router(emails.router)
 router.include_router(answers.router)
+router.include_router(bank.router)
+router.include_router(bank.webhook_router)  # §12.10: no login dependency (B40)
 router.include_router(files.router)
 router.include_router(replies.router)
 router.include_router(jobs.router)

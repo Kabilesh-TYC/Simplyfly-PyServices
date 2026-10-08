@@ -2,11 +2,22 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.17 (2026-10-09, decision B40; MS7 details, no endpoint or schema change)
+
+- §23.7 step 2 / step 6 / §23.1 `has_work`: a removed account's check ends `error` `account_removed` (DB §8.13)
+  without a call, and the account never gets a notice; nor does an account of a deleted airport.
+- §23.7 step 3 / step 6: the follow-up row and the notice only for a validation that is still the account's latest.
+- §23.7 step 5 / §12.6 / §12.10: a result written to the account clears `mismatch_ack_*` (B37).
+- §12.5 / §12.6: 409 `wrong_state` for a removed account; §12.6 ends the account's other `queued` validations
+  `superseded`.
+- §12.5 / §23.7 step 4 "this month": local month of `mailing.timezone` by `requested_at`, as §6 `bankValidationSpend`.
+- §12.10 is mounted without the login dependency; §24.1 `queue_email` takes `bank_notice`.
 
 ### Changes in v2.3.16 (2026-10-09, decision B39; no endpoint or schema change)
 
@@ -1367,7 +1378,7 @@ switched off" (`bank_validation.enabled = false`, any method; or `method = ifsc_
 `bank_validation.ifsc_lookup = false`) · `validation_pending` (a validation of the
 account is `queued`/`pending`, including a `manual` `pending` row — record it with §12.6) · `no_provider` (`provider` requested and `bank_validation.provider = none`) ·
 `budget_reached` (`provider` and the price is null or this month's spend + price > budget) · 422 when the account has no account number or
-IFSC. Effects: insert validation (`status='queued'`, `triggered_by='admin'`, user, `requested_at=now`, `provider` =
+IFSC · 409 `wrong_state` "the bank account was removed" when the account has `removed_at` (B40; checked first). "This month" = the local month of `mailing.timezone`, summing `cost_inr` by `requested_at` (as §6 `bankValidationSpend`, B40). Effects: insert validation (`status='queued'`, `triggered_by='admin'`, user, `requested_at=now`, `provider` =
 setting for provider method); account `validation_status='queued'`, `latest_validation_id`; change set. **202**
 `{ validationId: Id }`. Allowed on confirmed sets (validation columns stay editable).
 
@@ -1377,6 +1388,7 @@ Body `{ status: "valid"|"invalid"|"name_mismatch", reason: string }`. Effects: i
 a `manual` row in `pending` (written by `ManualVerifier`, §23.7) → that row gets `status`, `completed_at=now`; else a
 new validation row `method='manual'`, `status`, `requested_at = completed_at = now`, `triggered_by='admin'`, admin user (it becomes the latest); account `validation_status`, `latest_validation_id`, `validated_at`; if
 status in `bank_validation.notice_on` → draft a notice (§23.7 step 6); change set. **201** `BankValidation`.
+B40: 409 `wrong_state` "the bank account was removed" when the account has `removed_at`. Before the row is written, the account's other validations still `queued` end `error`, `error_code='superseded'`, `completed_at=now` (as B34; a person's result replaces a check not yet run, so it is never paid for or applied later); a `provider` `pending` call in flight is left (its result stays on its own row, B11). The account's `mismatch_ack_*` are cleared (B37: an ack belongs to the result it acknowledged).
 
 ### 12.7 `GET /bank-notices`
 
@@ -1398,7 +1410,7 @@ Body `{ reason: string, lockVersion: int }`. Only `awaiting_approval`. Effects: 
 
 ### 12.10 `POST /webhooks/bank-validation/{provider}`
 
-No login. `provider` must be a registered adapter with `handle_callback` (else 404). The adapter verifies the signature
+No login (B40: its router is mounted without the login dependency, under `/api/v1/onboarding/webhooks/`). `provider` must be a registered adapter with `handle_callback` (else 404). The adapter verifies the signature
 from the raw body and headers (invalid → 403, nothing written). It returns `(reference, VerificationResult)`. The
 handler loads validations with `status='pending'` and `provider=:provider`, decrypts `provider_reference_enc` to find
 the match (pending rows are few); none → 200 `{ "status": "ignored" }` and a WARNING log `bank_webhook_unknown_reference`
@@ -1970,7 +1982,7 @@ for `reencryption`.
 |---|---|---|
 | `scheduler` | 300 s | always true |
 | `sender` | 60 s | a `queued` email exists, or a `sending` email older than 10 min |
-| `bank_validation` | 60 s | a `queued` validation exists, or an account whose latest validation status is in `bank_validation.notice_on`, completed within the last 7 days, in a set that is not `rejected`, and whose id is in no notice of that set (`JSON_CONTAINS` on `render_context`) |
+| `bank_validation` | 60 s | a `queued` validation exists, or an account whose latest validation status is in `bank_validation.notice_on`, completed within the last 7 days, live (`removed_at` null, B40), in a set that is not `rejected` of an airport that is not deleted (B40), and whose id is in no notice of that set (`JSON_CONTAINS` on `render_context`) |
 | `inbox_reader` | 60 s | a folder of `inbox.folders` has no state row yet (fresh install, B10), or a folder's `last_checked_at` is NULL or older than `inbox.check_interval_minutes`, or a matched `reply` with `processing_status='received'` exists |
 | `retention_cleanup` | daily, first tick at/after 02:00 local | no **succeeded** scheduled run today (local) and no scheduled run started in the last 60 minutes (a failed day is retried at most hourly, B17) |
 | `reencryption` | manual only | — |
@@ -2309,13 +2321,13 @@ results are routine background updates and are **not** recorded.
 **Worker job:** steps 2–6 for up to 50 `queued` validations (oldest first); then step 6 alone for up to 50 accounts
 matching the notice condition of `has_work` (§23.1) — this covers webhook results.
 2. Load the account (lock order §3.6: airport, then the account's answer set); decrypt holder, number, IFSC (in memory
-   only). The account's set is `rejected` or its airport deleted → validation `error`, `error_code='withdrawn'`,
+   only). The account was removed (`removed_at`, §11.4 / §11.9, B40) → validation `error`, `error_code='account_removed'` (DB §8.13); its set is `rejected` or its airport deleted → validation `error`, `error_code='withdrawn'`;
    `completed_at=now`, no call, no cost, no notice (B17). Before the queue is read, `provider` validations still
    `pending` without `provider_reference_enc` and requested more than 60 minutes ago → `error`,
    `error_code='interrupted'` (the call may have been paid; never retried automatically — a person may run §12.5).
 3. `ifsc_lookup`: `IfscLookup.lookup(ifsc)` → found → `valid` with `ifsc_bank_name/branch`; not found → `invalid`,
    `error_code='ifsc_not_found'`; lookup unavailable → `error`, `error_code='ifsc_lookup_unavailable'`. If `valid`:
-   `bank_validation.provider <> 'none'` → insert a `provider` validation (`queued`) and continue with it next run;
+   only while this validation is still the account's latest (B40; else nothing is inserted), `bank_validation.provider <> 'none'` → insert a `provider` validation (`queued`, it becomes the latest) and continue with it next run;
    `= 'none'` → insert the `ManualVerifier` row (`manual`, `pending`, no call) for a person to complete with §12.6.
 4. `provider`: `price_per_check_inr` is null, or this month's `cost_inr` + `price_per_check_inr` >
    `monthly_budget_inr` → `skipped_budget` (so the default budget 0 means no paid checks). Else **first** set the
@@ -2325,10 +2337,10 @@ matching the notice condition of `has_work` (§23.1) — this covers webhook res
 5. **Result**: if `name_at_bank` and holder are present, `score = name_match(holder, name_at_bank)`; `valid` with
    `score < name_match_threshold_pct` → `name_mismatch`. Write result columns and `completed_at`; then the account's
    `validation_status`, `validated_at` — **only while the account's `latest_validation_id` is this validation** (B11:
-   an older check finishing late never overwrites a newer result; the older row keeps its own result). No change set
+   an older check finishing late never overwrites a newer result; the older row keeps its own result); when the account is updated its `mismatch_ack_*` are cleared (B37/B40: a new result needs a new ack). No change set
    here (B7; see step 6).
 6. **Notice** (run for every result written by this job, and for webhook results — see `has_work`): status in
-   `bank_validation.notice_on` and the answer set is not `rejected` → if a notice for this answer set is
+   `bank_validation.notice_on`, the validation is still the account's latest, the account is live and its airport not deleted (B40), and the answer set is not `rejected` → if a notice for this answer set is
    `awaiting_approval`, add the account to its `render_context.accounts`; else queue a notice (§24.1, status
    `awaiting_approval`). Idempotent: an account whose `bankAccountId` is already in `render_context.accounts` of any
    notice of the set is skipped. When an account is drafted or added to a notice: change set (`system`, timeline
@@ -2382,7 +2394,7 @@ HMAC from the decrypted values. Batches of 200, commit per batch; counts in the 
 
 ### 24.1 Queueing (`services/emails.py: queue_email`)
 
-Parameters: kind, airport, cycle?, answer set?, triggered_by, user id?, ignore_window. Inserts `onboarding_emails` with:
+Parameters: kind, airport, cycle?, answer set?, triggered_by, user id?, ignore_window. B40: MS4 built it for `request` / `reminder`; MS7 extends it for `bank_notice` (no cycle, the answer set, `awaiting_approval`, `render_context` §24.2) without changing the request / reminder behaviour. Inserts `onboarding_emails` with:
 `template_key` = setting `template.active` (request/reminder) or `bank_notice`; `template_version` = newest version in
 `TEMPLATES[template_key]`; `render_context` (§24.2); `subject` (§24.3); `id = new_id()` first, then both token hashes = `token_hash(
 Hmac.email_token(id, "form"|"reply"))` (DB F3, B9: the tokens are fixed for the email's life); `link_expires_at = now +

@@ -1,26 +1,30 @@
 """Email composition (PRD API §24) and the emails group (§10).
 
-- ``queue_email`` (§24.1, §24.2): inserts a ``queued`` request / reminder with its ``render_context``, settings
-  snapshot, token hashes (derived from the email id, DB F3, B9) and its one ``message_id``.
+- ``queue_email`` (§24.1, §24.2): inserts a ``queued`` request / reminder, or (MS7, B40) a bank notice in
+  ``awaiting_approval``, with its ``render_context``, settings snapshot, token hashes (derived from the email id, DB
+  F3, B9) and its one ``message_id``.
 - ``render_stored`` (§24.3): the one render function of the sender and the preview. A stored email is rendered from
   ``TEMPLATES[template_key][template_version]``, its ``render_context`` and the questionnaire it recorded
-  (``questions.get``, never ``CURRENT``); the text part is ``html_to_text`` of the HTML (B30).
+  (``questions.get``, never ``CURRENT``); the text part is the ``.txt.j2`` beside the template where it exists
+  (``bank_notice``), else ``html_to_text`` of the HTML (B30).
 - §10.1-§10.5: list, detail, preview, mark-sent, requeue.
 
 ``template_key`` / ``template_version`` are recorded only (E3): nothing here branches on them except the choice of the
-file to render. ``bank_notice`` joins ``TEMPLATES`` in MS7 (B30).
+file to render.
 """
 
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any, Literal
 
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from sqlalchemy import case, exists, func, select
 from sqlalchemy.orm import Session
 
-from pyservices.core import clock, crypto
+from pyservices.core import clock, crypto, masking
 from pyservices.core.addressing import plus_address
 from pyservices.core.config import Settings
 from pyservices.core.crypto import Hmac, token_hash
@@ -31,12 +35,13 @@ from pyservices.core.ids import new_id
 from pyservices.core.locking import check_and_bump
 from pyservices.core.mailer import FILE_BACKEND_FROM, MailerNotConfiguredError
 from pyservices.core.module import API_PREFIX
-from pyservices.core.templates import html_to_text
+from pyservices.core.templates import html_to_text, render_email
 from pyservices.modules.onboarding import emails as onboarding_emails
-from pyservices.modules.onboarding import questions
+from pyservices.modules.onboarding import options, questions
 from pyservices.modules.onboarding.context import OnboardingEmailContext
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
+    OnboardingAnswerSet,
     OnboardingCycle,
     OnboardingEmail,
     OnboardingEmailRecipient,
@@ -51,16 +56,26 @@ from pyservices.modules.onboarding.settings import OnboardingSettings
 EMAILS = "onboarding_emails"
 
 # §24.1: template key -> version -> file. A released version's file is never edited (copy to a new file and add a
-# version). bank_notice is added by MS7 (B30).
+# version).
 TEMPLATES: dict[str, dict[str, str]] = {
     "reply": {"1": "email/onboarding_reply.html.j2"},
     "link": {"1": "email/onboarding_link.html.j2"},
+    "bank_notice": {"1": "email/bank_notice.html.j2"},
 }
 
 EMAIL_KINDS = ("request", "reminder", "bank_validation_notice")
 EMAIL_STATUSES = ("awaiting_approval", "queued", "sending", "sent", "failed", "unknown", "discarded")
 TRIGGERS = ("system", "admin")
 CYCLE_EMAIL_KINDS = ("request", "reminder")
+NOTICE_KIND = "bank_validation_notice"
+NOTICE_TEMPLATE = "bank_notice"
+NOTICE_SUBJECT = "Please check your bank account details – {airportName}"  # §24.3
+# §24.4 problemText.
+NOTICE_PROBLEM_TEXT = {
+    "invalid": "the account could not be verified with the bank",
+    "name_mismatch": "the account holder name registered with the bank does not match the name you provided",
+    "error": "the check could not be completed",
+}
 OPEN_CYCLE_STATUSES = status.OPEN_CYCLE_STATUSES
 REMINDER_PREFIX = "Reminder: "
 DEFAULT_RECIPIENT_NAME = "Airport Director"
@@ -137,6 +152,31 @@ def subject_for(kind: str) -> str:
     return REMINDER_PREFIX + onboarding_emails.SUBJECT if kind == "reminder" else onboarding_emails.SUBJECT
 
 
+def notice_account(
+    account_id: str, purpose: str, position: int, problem: str, account_number: str, ifsc: str
+) -> dict[str, Any]:
+    """One entry of a notice's ``render_context.accounts`` (§24.2), masked values only: the account number's last four
+    characters as ``mask_account_number`` shows them (``••••`` when it shows none) and ``mask_ifsc``."""
+    return {
+        "bankAccountId": account_id,
+        "purpose": purpose,
+        "purposeLabel": options.label("bankPurposes", purpose),
+        "position": position,
+        "problem": problem,
+        "accountEnding": masking.mask_account_number(account_number).removeprefix("••••") or "••••",
+        "ifscMasked": masking.mask_ifsc(ifsc),
+    }
+
+
+def build_notice_context(
+    session: Session, airport: OnboardingAirport, company: OnboardingSettings, accounts: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """§24.2 for a bank notice: never tokens, URLs with tokens, the ``+onb-`` address or a full bank value."""
+    context = build_render_context(session, airport, company)
+    keys = ("questionnaireVersion", "airportName", "icaoCode", "recipientName", "senderName", "contactEmail")
+    return {key: context[key] for key in keys} | {"contactPhone": context["contactPhone"], "accounts": accounts}
+
+
 def cycle_email_count(session: Session, cycle_id: str) -> int:
     """The cycle's request / reminder emails."""
     return session.scalar(
@@ -147,9 +187,11 @@ def cycle_email_count(session: Session, cycle_id: str) -> int:
 def queue_email(
     session: Session,
     *,
-    kind: Literal["request", "reminder"],
+    kind: Literal["request", "reminder", "bank_validation_notice"],
     airport: OnboardingAirport,
-    cycle: OnboardingCycle,
+    cycle: OnboardingCycle | None = None,
+    answer_set: OnboardingAnswerSet | None = None,
+    accounts: list[dict[str, Any]] | None = None,
     triggered_by: Literal["system", "admin"],
     user_id: str | None,
     ignore_window: bool,
@@ -158,30 +200,42 @@ def queue_email(
     now: datetime,
 ) -> OnboardingEmail:
     """§24.1: a ``queued`` request or reminder of ``cycle`` (``sequence_in_cycle`` = the cycle's request / reminder
-    emails + 1). The caller holds the airport (and cycle) locks and records the change set."""
-    if kind not in CYCLE_EMAIL_KINDS:
-        raise ValueError("only requests and reminders are queued here")
+    emails + 1); or (B40) a bank notice of ``answer_set`` in ``awaiting_approval`` (no cycle, template ``bank_notice``,
+    ``render_context.accounts`` = ``accounts``). The caller holds the locks and records the change set."""
+    notice = kind == NOTICE_KIND
+    if notice:
+        if answer_set is None or not accounts:
+            raise ValueError("a bank notice belongs to an answer set and names its accounts")
+        template_key = NOTICE_TEMPLATE
+        render_context = build_notice_context(session, airport, company, accounts)
+        subject = NOTICE_SUBJECT.format(airportName=airport.name)
+    elif kind in CYCLE_EMAIL_KINDS and cycle is not None:
+        template_key = settings["template.active"]
+        render_context = build_render_context(session, airport, company)
+        subject = subject_for(kind)
+    else:
+        raise ValueError("a request or reminder belongs to a cycle")
     hmac = crypto.get_hmac()
-    template_key = settings["template.active"]
     email_id = new_id()  # first: the tokens are derived from it (DB F3)
     email = OnboardingEmail(
         id=email_id,
         airport_id=airport.id,
-        cycle_id=cycle.id,
+        cycle_id=None if notice else cycle.id,
+        answer_set_id=answer_set.id if notice else None,
         kind=kind,
-        sequence_in_cycle=cycle_email_count(session, cycle.id) + 1,
+        sequence_in_cycle=None if notice else cycle_email_count(session, cycle.id) + 1,
         triggered_by=triggered_by,
         triggered_by_user_id=user_id,
         template_key=template_key,
         template_version=newest_version(template_key),
-        render_context=build_render_context(session, airport, company),
-        subject=subject_for(kind),
+        render_context=render_context,
+        subject=subject,
         form_token_hash=token_hash(hmac.email_token(email_id, "form")),
         reply_token_hash=token_hash(hmac.email_token(email_id, "reply")),
         link_expires_at=now + timedelta(days=settings["mailing.link_validity_days"]),  # provisional
         message_id=new_message_id(),
-        status="queued",
-        queued_at=now,
+        status="awaiting_approval" if notice else "queued",
+        queued_at=None if notice else now,
         settings_snapshot=settings_snapshot(settings, ignore_window),
         created_by=user_id,
         updated_by=user_id,
@@ -258,17 +312,61 @@ def _context(render_context: Mapping[str, Any], url: str, reply_to: str) -> Onbo
     )
 
 
+@lru_cache
+def _text_environment() -> Environment:
+    """The ``.txt.j2`` parts: as the HTML templates (``StrictUndefined``) but without HTML escaping."""
+    return Environment(
+        loader=FileSystemLoader(onboarding_emails.TEMPLATE_DIR),
+        autoescape=False,
+        undefined=StrictUndefined,
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=True,
+    )
+
+
+def _render_notice(email: OnboardingEmail, template: str) -> RenderedEmail:
+    """A bank notice (§24.3, §24.4): ``bank_notice.html.j2`` and its ``.txt.j2`` with the stored ``render_context``
+    (masked values only) and ``BANKING_NOTE`` of the recorded questionnaire. Nothing is decrypted."""
+    context = email.render_context
+    questionnaire = questions.get(context["questionnaireVersion"])
+    values = {
+        "subject": email.subject,
+        "recipient_name": context["recipientName"],
+        "airport_name": context["airportName"],
+        "icao_code": context["icaoCode"],
+        "sender_name": context["senderName"],
+        "contact_email": context["contactEmail"],
+        "contact_phone": context["contactPhone"],
+        "accounts": [
+            {
+                "purpose_label": account["purposeLabel"],
+                "account_ending": account["accountEnding"],
+                "ifsc_masked": account["ifscMasked"],
+                "problem_text": NOTICE_PROBLEM_TEXT[account["problem"]],
+            }
+            for account in context["accounts"]
+        ],
+        "banking_note": questionnaire.BANKING_NOTE,
+    }
+    html = render_email(template, values, template_dirs=[onboarding_emails.TEMPLATE_DIR])
+    text = _text_environment().get_template(template.removesuffix(".html.j2") + ".txt.j2").render(**values)
+    return RenderedEmail(subject=email.subject, html=html, text=text)
+
+
 def render_stored(
     email: OnboardingEmail, *, form_url: str | None = None, reply_to: str | None = None, preview: bool = False
 ) -> RenderedEmail:
-    """Renders a stored request / reminder: ``TEMPLATES[template_key][template_version]`` with ``render_context`` and
-    ``questions.get(render_context.questionnaireVersion)``; the text part is the converted HTML (B30).
+    """Renders a stored email: ``TEMPLATES[template_key][template_version]`` with ``render_context`` and
+    ``questions.get(render_context.questionnaireVersion)``. Request / reminder: the text part is the converted HTML
+    (B30). Bank notice: its ``.txt.j2``; it has no form link or reply address in its text and its ``render_context``
+    holds masked values only, so the preview renders it the same way.
 
     ``preview=True`` (§10.3, B30): the context is validated with valid stand-ins, then the placeholders
     ``https://••••`` / ``••••@••••`` are put in with ``model_copy`` — no real token or address is computed."""
-    if email.kind not in CYCLE_EMAIL_KINDS:
-        raise ValueError("bank notices are rendered from MS7 on")  # B30
     template = TEMPLATES[email.template_key][email.template_version]
+    if email.kind == NOTICE_KIND:
+        return _render_notice(email, template)
     questionnaire = questions.get(email.render_context["questionnaireVersion"])
     if preview:
         context = _context(email.render_context, STAND_IN_FORM_URL, STAND_IN_REPLY_TO).model_copy(

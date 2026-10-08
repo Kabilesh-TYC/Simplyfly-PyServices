@@ -1,0 +1,15 @@
+{#- Text part of bank_notice version 1 (PRD API §24.4); rendered without HTML escaping, StrictUndefined. -#}
+Dear {{ recipient_name }},
+
+Thank you for sharing the details of {{ airport_name }} ({{ icao_code }}). While validating the bank account(s) below we could not confirm them:
+
+{% for account in accounts %}
+- {{ account.purpose_label }}: account ending {{ account.account_ending }}, IFSC {{ account.ifsc_masked }} — {{ account.problem_text }}
+{% endfor %}
+
+Please reply to this email with the corrected account holder name, bank name and branch, account number, IFSC and billing email ID.
+
+{{ banking_note }}
+
+Regards,
+{{ sender_name }} · {{ contact_email }} · {{ contact_phone }}

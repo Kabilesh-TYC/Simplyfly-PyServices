@@ -62,7 +62,7 @@ def add_run(db_session: Session) -> Callable[..., CoreJobRun]:
 def test_list_jobs(client: TestClient, boss: str, add_run: Callable[..., CoreJobRun]) -> None:
     started = NOW - timedelta(minutes=2)
     last = add_run("scheduler", created_at=started, summary={"airportsChecked": 3})
-    add_run("bank_validation", created_at=started)  # a row of a job the worker does not run yet (B30)
+    add_run("retention_cleanup", created_at=started)  # a row of a job the worker does not run yet (B30)
     queued = add_run(
         "sender", run_trigger="manual", requested_by=boss, status="queued", started_at=None, finished_at=None
     )
@@ -75,7 +75,7 @@ def test_list_jobs(client: TestClient, boss: str, add_run: Callable[..., CoreJob
     assert items["scheduler"]["lastRun"]["id"] == last.id and set(items["scheduler"]["lastRun"]) == RUN_KEYS
     assert items["scheduler"]["lastRun"]["summary"] == {"airportsChecked": 3}
     assert items["scheduler"]["nextScheduledAt"] == clock.iso_z(started + timedelta(seconds=300))
-    assert items["bank_validation"]["nextScheduledAt"] is None  # not in the worker's registry (B30)
+    assert items["retention_cleanup"]["nextScheduledAt"] is None  # not in the worker's registry (B30)
     assert items["sender"]["lastRun"] is None and items["sender"]["queuedManualRun"]["id"] == queued.id
     assert items["sender"]["queuedManualRun"]["requestedBy"] == {"userId": boss, "name": "Mira Sen"}
     assert items["sender"]["nextScheduledAt"] is None  # no scheduled run yet

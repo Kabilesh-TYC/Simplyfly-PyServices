@@ -92,10 +92,10 @@ def test_scheduler_always_has_work(db_session: Session) -> None:
 
 
 def test_registry_holds_the_built_jobs_only() -> None:
-    """B30 / B32: MS4 registers scheduler and sender, MS5 the inbox reader; the other three come with their
-    milestones."""
+    """B30 / B32: MS4 registers scheduler and sender, MS5 the inbox reader, MS7 the bank validation job; the other two
+    come with MS9."""
     registry = build_registry(Settings(_env_file=None), FakeMailer(), COMPANY)
-    assert set(registry) == REGISTERED_JOBS == {"scheduler", "sender", "inbox_reader"}
+    assert set(registry) == REGISTERED_JOBS == {"scheduler", "sender", "inbox_reader", "bank_validation"}
 
 
 # --- The loop ---------------------------------------------------------------------------------------------------------

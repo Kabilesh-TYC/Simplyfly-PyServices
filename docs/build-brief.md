@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.11.5 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.16 |
+| Version | 1.12.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.17 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -726,29 +726,75 @@ Commit: `Add answer review and dashboard API`.
 ### MS7 — Bank
 
 ```text
-Build milestone MS7 of docs/prd-api.md (§27 table).
+Build milestone MS7 of docs/prd-api.md (§27 table): the §12 bank group, the bank_validation worker job (§23.7
+steps 2-6), the bank/ adapters package and the bank_notice email.
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets — no bank value in any log, error or
-test output —, no network in tests: providers are FakeVerifier / ManualVerifier and CsvIfscLookup on a fixture CSV,
-uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and never change the schema
-(API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets — no bank value, name at bank or
+provider reference in any log, error or test output —, no network in tests: verifiers are FakeVerifier /
+ManualVerifier and IFSC data is CsvIfscLookup on a fixture CSV, uv only, ruff 120, do not commit). Follow the PRD
+literally: paths, fields, types, status codes, error codes and side effects exactly as written; do not add or leave
+out anything. The DB layer and MS1-MS6 are committed: use their models, core services and the MS2-MS6 services as they
+are. Never change the schema, a model or a core service's behaviour (API §0 rule 6); if something seems to need it,
+stop and report. Do not ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.7, §12 (all, incl. validate refused when switched off, manual validation,
-notices approve needs a usable To, webhook), §23.7 (whole chain, BankVerifier interface, ManualVerifier while
-provider = none, carry-over, history only for carry-overs and notice-producing results), §24.2, §24.4 (bank_notice
-template rules and draft wording), §25 (bank cases and v2.1 rules), §27. DB PRD §8.13, §8.14, §10.4, §10.6, §11
-(bank_validation.*).
+Read first:
+- prd-api.md "Changes in v2.3.17" (B40), §0, §0.1, §2 (bank/ layout, IFSC_DATA_FILE), §3 (incl. §3.6 lock order),
+  §4.7, §10.3 (preview), §12 (all, with the B40 notes), §23.1 (registry, has_work for bank_validation), §23.3 (the
+  sender's To / CC rule, §23.3 step 4c), §23.7 (whole: step 1 as built, history rules B7, steps 2-6, name_match,
+  adapters), §24.1-§24.4, §25 (bank cases), §27.
+- prd-database.md §8.13, §8.14, §10.4, §10.5 (masking), §10.6, §10.7 (locking), §11 (bank_validation.*).
+- decisions.md B7, B11, B14, B17, B30, B34, B35, B37, B40.
+- The code you build on: services/bank.py (validate_on_arrival, holder_key, bank_account_view with meta,
+  also_used_by), services/answers.py (_supersede, the confirm ack check, field_meta), services/emails.py (TEMPLATES,
+  queue_email, the preview), jobs/sender.py (render branch, To / CC), emails.py (render_onboarding_email and the
+  template rules), worker.py (build_registry), services/dashboard.py (_month for the budget month), core/crypto.py,
+  core/masking.py, core/history.py, routers/answers.py and routers/emails.py (patterns), tests/api/factory.py,
+  tests/api/answer_data.py and the conftests.
 
-Build exactly §12, §23.7, the bank/ package, the bank_notice templates, with their tests. B30: also add
-bank_notice to TEMPLATES, its render branch in the sender and its preview (§10.3, masked values), and register
-bank_validation in the worker registry.
+Build exactly:
+- modules/onboarding/bank/: base.py (BankVerifier, VerificationResult, InvalidSignature, IfscLookupUnavailable,
+  IfscInfo / IfscLookup), manual.py (ManualVerifier), fake.py (FakeVerifier), ifsc.py (CsvIfscLookup, NullIfscLookup),
+  name_match exactly as §23.7. The provider registry has FakeVerifier only (real providers are O8).
+- §12 (routers/bank.py, schemas/bank.py additions, services/bank.py additions). §12.1 and every BankAccountMasked
+  returned by §12 use bank_account_view with meta = the set's field_meta entry bank.<purpose>.<position> (B38).
+  §12.2 / §12.4 reveals: change set access / viewed, committed. §12.10 webhook on its own router without the login
+  dependency (B40).
+- The bank_validation job (jobs/bank_validation.py) with steps 2-6 and the B40 rules, and its §23.1 has_work,
+  registered in build_registry (B30).
+- One function for step 5 (result) and one for step 6 (notice), used by the job, §12.6 and §12.10.
+- bank_notice (B30): queue_email extended for it (B40), the TEMPLATES entry, email/bank_notice.html.j2 and .txt.j2
+  with the §24.4 wording and template rules, the sender's render branch and subject, the §10.3 preview (masked values
+  only — accountEnding and ifscMasked from render_context, never decrypted values).
 
-Demo end-to-end: a name mismatch blocks confirm until acknowledged with a reason; a notice awaits approval and is
-sent only after approval.
+Tests (fixtures use example.com addresses and fake bank numbers only; a fixture IFSC CSV in tests/):
+- §25 "For every endpoint", for each endpoint of §12: success and shape; 403 (bank.reveal, bank.validate,
+  bank_notices.approve); 404; one 422; every 409 listed for it; the history rows it writes; no-store and X-Request-ID.
+- §12.2 / §12.4: each field, value in full, the access change set; a missing value gives value null.
+- §12.5: each wrong_state case, validation_pending (queued, pending, manual pending), no_provider, budget_reached
+  (price null, over budget, last month's spend not counted), removed account, allowed on a confirmed set.
+- §12.6: completes a ManualVerifier pending row; a new row otherwise; other queued rows superseded; ack cleared;
+  notice drafted for invalid / name_mismatch, its history row in this action's change set.
+- §12.7 filters and sorts, purposes; §12.8 not a notice 404, wrong_state, not_mailable (deleted, inactive, no usable
+  To, a CC enough with use_cc), stale lockVersion; §12.9.
+- §12.10: unknown provider 404, bad signature 403 with nothing written, unknown reference ignored with the WARNING and
+  no value logged, a match written as step 5, a match no longer latest leaves the account alone.
+- Job: IFSC found / not found / unavailable; valid -> provider row (provider set) or ManualVerifier row (none);
+  provider valid / invalid / name mismatch (FakeVerifier 1111) / pending + webhook / error; budget skip; the commit
+  before the call (a failure in verify leaves cost counted and the row pending); interrupted after 60 min; withdrawn
+  for a rejected set, a deleted airport and a removed account; a late older result never touches the account and
+  drafts no notice; ack cleared by a new result; notice drafted once per set, a second account added to an
+  awaiting notice, a sent notice not reused; history only for carry-overs and notice-producing results (B7).
+- name_match: titles dropped, word order, punctuation, threshold boundary.
+- Templates: renders with StrictUndefined, HTML <= 90 000 bytes, BANKING_NOTE verbatim, each problemText; the
+  preview contains no full account number or IFSC.
+- The MS7 demo, end to end: a reply set arrives, the job finds a name mismatch (FakeVerifier), confirm returns 409
+  mismatch_ack_required until acknowledged with a reason; the drafted notice is awaiting_approval, the sender does not
+  send it; after §12.8 approve the sender sends it (FakeMailer) with the masked account ending.
 
-Done when: `uv run pytest` and ruff green.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green), no test opens a network socket, and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add bank validation, reveals and bank notices`.

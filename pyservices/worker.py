@@ -5,9 +5,9 @@ Every 15 s, jobs in the order ``sender``, ``bank_validation``, ``inbox_reader``,
 its cadence has passed and ``has_work()`` is true (DB F7: no work → no run row). The cadence counts from the last
 scheduled run's start, kept in memory and seeded from ``core_job_runs`` at start.
 
-B30: only built jobs are in the registry (MS4: ``scheduler``, ``sender``; MS5: ``inbox_reader``, B32); a job that is
-not gets no scheduled run, and its queued manual runs stay ``queued``. SIGINT / SIGTERM finish the current job and
-exit 0.
+B30: only built jobs are in the registry (MS4: ``scheduler``, ``sender``; MS5: ``inbox_reader``, B32; MS7:
+``bank_validation``); a job that is not gets no scheduled run, and its queued manual runs stay ``queued``.
+SIGINT / SIGTERM finish the current job and exit 0.
 """
 
 import logging
@@ -78,13 +78,13 @@ def inbox_reader_has_work(session: Session, *, mailbox: str | None) -> bool:
 
 
 # The jobs built so far (B30); build_registry registers exactly these. GET /jobs reads it (nextScheduledAt).
-REGISTERED_JOBS = frozenset({"scheduler", "sender", "inbox_reader"})
+REGISTERED_JOBS = frozenset({"scheduler", "sender", "inbox_reader", "bank_validation"})
 
 
 def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str, RegisteredJob]:
     """The built jobs (B30, ``REGISTERED_JOBS``). MS5 adds ``inbox_reader`` (B32), MS7 ``bank_validation``, MS9
     ``retention_cleanup`` and ``reencryption``."""
-    from pyservices.modules.onboarding.jobs import inbox_reader, scheduler, sender
+    from pyservices.modules.onboarding.jobs import bank_validation, inbox_reader, scheduler, sender
 
     return {
         "scheduler": RegisteredJob(scheduler_has_work, partial(scheduler.run, company=company)),
@@ -92,6 +92,9 @@ def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str
         "inbox_reader": RegisteredJob(
             partial(inbox_reader_has_work, mailbox=settings.imap_username),
             partial(inbox_reader.run, settings=settings),
+        ),
+        "bank_validation": RegisteredJob(
+            bank_validation.has_work, partial(bank_validation.run, settings=settings, company=company)
         ),
     }
 
