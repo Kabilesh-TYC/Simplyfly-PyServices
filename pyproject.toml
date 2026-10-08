@@ -23,6 +23,12 @@ dependencies = [
     "tzdata>=2024.2",
     "cryptography>=43",
     "boto3>=1.35",
+    "pyjwt>=2.9",
+    "openpyxl>=3.1",
+    "msoffcrypto-tool>=5.4",
+    "anthropic>=0.40",
+    "openai>=1.55",
+    "nh3>=0.2",
 ]
 
 [project.scripts]

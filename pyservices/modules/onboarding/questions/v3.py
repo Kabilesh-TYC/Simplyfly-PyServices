@@ -344,3 +344,75 @@ SECTIONS = QUESTIONNAIRE.sections
 BANKING_NOTE = (
     "The Validation is done through RBI approved banking channels and uses SIMPLYFLY LLP banking services only"
 )
+
+
+# --- Storage mapping (PRD API §4.6, served by GET /meta) --------------------------------------------------------------
+
+QUESTIONNAIRE_VERSION = "v3"
+
+MAX_CONTACTS_PER_CATEGORY = 10
+
+
+@dataclass(frozen=True)
+class AnswerKey:
+    """One stored answer (``onboarding_answers.question_key``): a yes/no flag or a text."""
+
+    key: str
+    label: str
+    type: Literal["yes_no", "text"] = "yes_no"
+    max_length: int | None = None
+
+
+@dataclass(frozen=True)
+class QuestionStorage:
+    """Where a question's answer is stored: answer keys, contact categories, a bank purpose (with its account limit),
+    and whether attachments belong to it."""
+
+    answer_keys: tuple[AnswerKey, ...] = ()
+    contact_categories: tuple[str, ...] = ()
+    bank_purpose: str | None = None
+    max_accounts: int | None = None
+    attachments: bool = False
+
+
+# In question order; the answer keys in this order are the AnswerKey order of §4.6.
+QUESTION_STORAGE: dict[str, QuestionStorage] = {
+    "slot_format": QuestionStorage(
+        answer_keys=(AnswerKey("slot_format", "Specific slot format required"),), attachments=True
+    ),
+    "slot_request_emails": QuestionStorage(contact_categories=("slot_request",)),
+    "slot_followup": QuestionStorage(
+        answer_keys=(AnswerKey("slot_followup", "Slot approval follow-up needed"),),
+        contact_categories=("slot_followup",),
+    ),
+    "ppr_mandatory": QuestionStorage(answer_keys=(AnswerKey("ppr_mandatory", "PPR mandatory"),)),
+    "aocc_contacts": QuestionStorage(contact_categories=("aocc",)),
+    "landing_parking_restrictions": QuestionStorage(
+        answer_keys=(
+            AnswerKey("landing_parking_restrictions", "Landing / parking restrictions", type="text", max_length=500),
+        ),
+    ),
+    "atc_satco_contacts": QuestionStorage(
+        answer_keys=(AnswerKey("atc_satco_not_applicable", "ATC / SATCO not applicable"),),
+        contact_categories=("atc", "satco"),
+    ),
+    "security_team_required": QuestionStorage(
+        answer_keys=(AnswerKey("security_team_required", "Approved security team required"),),
+        contact_categories=("security_org",),
+    ),
+    "gha_contacts": QuestionStorage(
+        answer_keys=(AnswerKey("gha_none_available", "No approved GHAs"),), contact_categories=("gha",)
+    ),
+    "catering_contacts": QuestionStorage(
+        answer_keys=(AnswerKey("catering_none_available", "No approved catering providers"),),
+        contact_categories=("catering",),
+    ),
+    "mro_contacts": QuestionStorage(
+        answer_keys=(AnswerKey("mro_none_available", "No approved MRO providers"),), contact_categories=("mro",)
+    ),
+    "bank_aai_ans": QuestionStorage(bank_purpose="bank_aai_ans", max_accounts=3, attachments=True),
+    "bank_landing_parking_housing": QuestionStorage(
+        bank_purpose="bank_landing_parking_housing", max_accounts=3, attachments=True
+    ),
+    "other_agency_fees": QuestionStorage(bank_purpose="other_agency_fees", max_accounts=10, attachments=True),
+}

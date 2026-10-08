@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pyservices.core.exceptions import ConfigMissing
@@ -80,6 +80,17 @@ class Settings(BaseSettings):
     s3_prefix: str = "pyservices"
     aws_region: str | None = None
 
+    # --- Inbox, AI providers, IFSC lookup (PRD API §2) ---
+    # Optional like the keys above; checked where they are used (ConfigMissing). IMAP_USERNAME / IMAP_PASSWORD default
+    # to the SMTP values (see _imap_defaults_to_smtp).
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+    imap_username: str | None = None
+    imap_password: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    ifsc_data_file: str | None = None
+
     @field_validator(
         "dev_api_key",
         "smtp_username",
@@ -94,12 +105,26 @@ class Settings(BaseSettings):
         "hmac_keys",
         "s3_bucket",
         "aws_region",
+        "imap_username",
+        "imap_password",
+        "anthropic_api_key",
+        "openai_api_key",
+        "ifsc_data_file",
         mode="before",
     )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         # The blank `SMTP_USERNAME=` / `DATABASE_URL=` lines copied from .env.example mean "not set".
         return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _imap_defaults_to_smtp(self) -> "Settings":
+        # The inbox is the sending Gmail account unless IMAP_USERNAME / IMAP_PASSWORD say otherwise (PRD API §2).
+        if self.imap_username is None:
+            self.imap_username = self.smtp_username
+        if self.imap_password is None:
+            self.imap_password = self.smtp_password
+        return self
 
     @field_validator("mail_file_dir")
     @classmethod

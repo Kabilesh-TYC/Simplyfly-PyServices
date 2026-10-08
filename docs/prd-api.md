@@ -2,11 +2,34 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
-| Depends on | [`prd-database.md`](prd-database.md) v2.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
+| Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.3 (2026-10-08, decision B26; written before MS2, no endpoint or schema change)
+
+- `daily_limit_reached` blocker condition written out (§4.2).
+- `ChangeSetItem.summary` lines for rows without an old or new value (§4.8).
+- A deleted airport: reads 404 without `records.delete`, writes 404 for everyone except delete / restore (§7.3).
+- `notContactableReason` is cleared when an airport becomes contactable (§7.5).
+- `restorable` written out (§15.3).
+
+### Changes in v2.3.2 (2026-10-08, decision B25; MS1 review, no endpoint change)
+
+- 422 messages: the exact rule that keeps input out of them, and client dict keys masked in `field` (§3.1).
+- Check order: content type (415) and JSON syntax (400) come before the permission check; field validation (422)
+  after it (§3.2).
+
+### Changes in v2.3.1 (2026-10-08, decision B24; written before MS1, no endpoint or schema change)
+
+- `current_user` takes its session as `DbSession`: with the default scope FastAPI would open a second session for the
+  same request (verified on FastAPI 0.142.1). Wiring of the Node directory, the token secret, the `Actor` and the
+  permission service written out (§3.2).
+- Dev-only routes keep their `{"error": …}` body; 405 `method_not_allowed`; a request that matches no route logs
+  `route: null` (§3.3, §3.7).
+- Start-up checks run in the app's lifespan (`check_settings`, then `check_schema`); health checks never raise (§5.1).
 
 ### Changes in v2.3 (2026-10-07)
 
@@ -231,6 +254,12 @@ Dependencies to add: `uv add "pyjwt>=2.9" "openpyxl>=3.1" "msoffcrypto-tool>=5.4
   mismatch acknowledgement and superadmin reasons ≤ 500 (422 above).
 - **422 details never echo input** (B16): each entry is built from the field location and a fixed message only;
   pydantic's `input`, `ctx` and `url` are dropped, so no address, name or bank value appears in an error body or log.
+  The message (B25): our own `ValueError` texts (validators raise fixed texts only); pydantic's full message for the
+  types built from our schema or limits (`missing`, `extra_forbidden`, `literal_error`, `enum`, `string_too_short`,
+  `string_too_long`, `string_pattern_mismatch`, `greater_than`, `greater_than_equal`, `less_than`,
+  `less_than_equal`, `too_short`, `too_long`); for every other type the part before the first comma (`uuid_parsing`
+  quotes input characters after it). In `field`, a path part that does not match `^[A-Za-z0-9_]{1,80}$` (e.g. an
+  email used as a dict key) is shown as `•••`.
 - `extraAnswers` (where accepted): object of ≤ 20 keys matching `^[a-z0-9_]{1,80}$`, values string ≤ 500, bool or
   null; never bank data.
 - Times out: `DateTime` UTC with `Z`. Date filters `xFrom`/`xTo` are `Date`, inclusive, converted with
@@ -240,7 +269,7 @@ Dependencies to add: `uv add "pyjwt>=2.9" "openpyxl>=3.1" "msoffcrypto-tool>=5.4
 ### 3.2 Authentication and permissions (`core/auth.py`)
 
 ```python
-def current_user(request: Request, session: Session = Depends(get_session)) -> AuthUser
+def current_user(request: Request, session: DbSession) -> AuthUser      # the route's own session (§3.6, B24)
 def require(permission: str) -> Callable[..., AuthUser]              # e.g. Depends(require("answers.review"))
 def require_any(*permissions: str) -> Callable[..., AuthUser]
 def require_superadmin() -> Callable[..., AuthUser]                  # confirmed superadmin only
@@ -259,7 +288,20 @@ def require_superadmin() -> Callable[..., AuthUser]                  # confirmed
    `Actor` = `Actor(type="admin", user_id, name=display_name, email, role, ip=request.client.host)`.
 
 `require(p)` → `PermissionService.has(user, p)` else 403. `require_superadmin()` → `user.role == "superadmin"` else 403.
-The permission check runs **before** any body processing or database change.
+The permission check runs **before** any body processing or database change, except that the content type
+(415) and the JSON syntax (400) are checked first: FastAPI reads the body before it runs dependencies, and neither
+check reveals anything (B25). Body field validation (422) comes after the permission check.
+
+**Wiring (B24):**
+- `get_node_admins(request: Request) -> NodeAdminDirectory` is a dependency (tests override it): one directory per
+  app, kept on `app.state.node_admins`, built on first use from `get_engine()` and `NODE_DB_NAME` of
+  `app.state.settings` (`ConfigMissing("NODE_DB_NAME")` when not set), so its 60 s cache is shared by all requests.
+- `ACCESS_TOKEN_SECRET` is read from `request.app.state.settings`; not set → `ConfigMissing` → 500 (§3.3).
+- Step 6 stores the `Actor` on `request.state.actor`; routes pass it to `ChangeRecorder` (DB §10.6).
+- `Module` (`core/module.py`) gains `permissions: tuple[PermissionDef, ...] = ()`; the onboarding module passes
+  `ONBOARDING_PERMISSIONS` (DB §12). `require` and `require_any` take `module: str = "onboarding"` as a keyword
+  (`require_superadmin` needs no module); checks use one `PermissionService(session, module, app.state.modules[module].permissions)`
+  per module per request (kept on `request.state`), so every check in a request shares its cache (DB §10.9).
 
 ### 3.3 Errors
 
@@ -280,6 +322,7 @@ present. `details` present only where listed (validation, some conflicts). `requ
 | 403 | `superadmin_required` | Restore (preview) of a settings, permission or superadmin change by a user who is not a confirmed superadmin (§15.5) |
 | 404 | `not_found` | Unknown id, or a deleted airport for users without `records.delete`, or another module's record |
 | 404 | `no_current_answers` | `GET /airports/{id}/answers` when the airport has no confirmed set |
+| 405 | `method_not_allowed` | A known path called with another method (B24) |
 | 409 | see each endpoint | Conflicts and wrong states (complete list in §3.4) |
 | 410 | `content_deleted`, `link_expired` | Retention removed the content; expired form link |
 | 413 | `file_too_large` | Upload above its limit |
@@ -296,7 +339,9 @@ Domain exceptions (DB §10.14) map exactly: `StaleRecord` → 409 `stale`; `Wron
 `validation_failed` with `details: [{field, message}]`; `SettingInvalid`/`SettingsInvalid` → 422 `invalid_settings`;
 `FileTooLarge` → 413 `file_too_large`; `FileContentDeleted` → 410 `content_deleted`; `DecryptionFailed`, `BlobMissing`
 → 500 `internal_error` (logged with the request id). `ConfigMissing` → 500 `internal_error` (logged with the key name).
-`details` is always an **array**.
+`details` is always an **array**. A path that matches no route → 404 `not_found` in this format. **Dev-only routes**
+(`ENVIRONMENT=development` only, P6; `ApiError` in `core/errors.py`) keep their `{"error": "…"}` body; they still get
+`X-Request-ID` and `Cache-Control: no-store` (B24).
 
 **Database races (B11)** — a uniqueness or locking error that the endpoint's own checks did not catch (two requests at
 the same moment) never becomes a 500. This also covers the request commit: it runs in the `DbSession` dependency before
@@ -358,6 +403,7 @@ descending). Response `Page<T>`: `{ "items": T[], "total": int, "page": int, "li
   X-Export-Password, Content-Disposition`. Never `*`.
 - Access log: one JSON line per request — `ts, level, msg="request", requestId, method, route` (the **route
   template**, e.g. `/api/v1/onboarding/public/forms/{token}`, never the raw path), `status, durationMs, userId`.
+  A request that matches no route logs `route: null` (B24).
   Never: query strings, bodies, headers, tokens.
 - Swagger/OpenAPI at `/api/v1/docs` (and its schema) only when `ENVIRONMENT=development`; otherwise not mounted (P6).
 - **Routing (P3):** nginx routes exactly the prefix `/api/v1/` to PyServices (never `/api/`, which Node's frontend
@@ -419,7 +465,7 @@ Both are computed in SQL for lists (subqueries / `EXISTS`) so that filtering and
 `mailing_disabled` (setting `mailing.enabled` false) · `inactive` · `not_contactable` · `auto_off` · `paused`
 (`until` = `paused_until`) · `no_to_recipient` (same rule as `no_recipient` above, so `use_cc` airports with a usable
 CC are not blocked) · `outside_window` (`until` = next window opening, UTC) ·
-`blackout_date` (`until` = next non-blackout window opening) · `daily_limit_reached` (`until` = next local midnight) ·
+`blackout_date` (`until` = next non-blackout window opening) · `daily_limit_reached` (today's counted addresses + the airport's usable addresses > `mailing.daily_limit`, the count of §9.6; `until` = next local midnight, B26) ·
 `max_reminders_reached` (open cycle `awaiting_answer`, `reminders_sent >= max_per_cycle`, `after_max <> keep_reminding`).
 `Blocker { code: string, until: DateTime? }`.
 
@@ -620,6 +666,10 @@ JobRun { id: Id, job: string, runTrigger: "schedule"|"manual", requestedBy: User
 
 `timeline.label` = the airport's ICAO.
 
+`summary` (B26): the first five field changes of the change set in recording order, one line each,
+`<entityLabel>: <field> <old> → <new>`; a missing side (`added`, `removed`) is shown as `—`; a row without a field is
+`<entityLabel>: <action>`; values as in `FieldChange` (sensitive ones masked, table below).
+
 **Masking of sensitive history values** (B12; in `FieldChange`, `ChangeSetItem.summary` and restore previews; the
 last path segment, or the field, decides; DB §10.5 functions):
 
@@ -657,8 +707,11 @@ Health { status: "ok"|"fail", version: string, checks: { database: "ok"|"fail", 
 - `nodeAdmins`: `NodeAdminDirectory.check_schema()`.
 - `worker`: a `core_job_runs` row with `job='scheduler'`, `status='succeeded'`, `finished_at` within the last 15 min.
 - No error text, ever. The existing `{"status":"ok"}` health route is replaced by this one.
-- Also at start-up (`create_app`): run `check_schema()`; on failure log `ERROR node_admins_schema_unreadable` (the app
-  still starts).
+- Each check catches every error (including `ConfigMissing` when `DATABASE_URL` or `NODE_DB_NAME` is not set) and
+  reports `fail`; a failure is logged with the error's class name only.
+- Start-up, in the app's lifespan (B23, B24): first `check_settings(app.state.settings)` (DB §3) — its `ValueError`
+  stops the start (the message names the key only); then `check_schema()` through `get_node_admins`; on any failure
+  (including `ConfigMissing`) log `ERROR node_admins_schema_unreadable` (the app still starts).
 
 ### 5.2 `GET /api/v1/me`
 
@@ -778,6 +831,11 @@ filters, values with count 0 omitted, sorted by value.
 
 **200** `Airport`. A deleted airport → 404 unless the user has `records.delete`.
 
+**Deleted airports in every `/airports/{id}/…` endpoint (B26):** reads (§7.3, §8.1, §9.1, §9.5, §15.2) → 404 unless
+the user has `records.delete`; writes (§7.5, §8.2–§8.7, §9.2–§9.4, §9.6–§9.8) → 404 for everyone (the airport and its
+recipients are hidden), except §7.6 (409 `wrong_state`) and §7.7. `GET /cycles/{id}` and `POST /cycles/{id}/cancel`
+follow the cycle's airport.
+
 ### 7.4 `POST /airports`
 
 Body:
@@ -813,7 +871,7 @@ airport with that ICAO) · 409 `iata_exists` (also when a deleted airport holds 
 Body: `lockVersion` (req) + any of `iataCode`, `name`, `operatorName`, `operatorType`, `state`, `city`,
 `atcSatcoApplicable`, `emailContactable`, `notContactableReason`, `isActive`; optional `reason`.
 Rules: `icaoCode` in the body → 422 "ICAO cannot be changed"; `iataCode` only when the stored value is NULL, else 422
-"IATA cannot be changed"; `notContactableReason` required when the result has `emailContactable = false`.
+"IATA cannot be changed"; `notContactableReason` required when the result has `emailContactable = false`; when the result has `emailContactable = true`, `not_contactable_reason` is set to NULL (recorded as `changed`, B26).
 **200** `Airport`. **Errors:** 404 · 409 `stale` · 409 `iata_exists` · 422.
 **Effects:** one change set (`admin_edit`) with `changed` per field; if `emailContactable` or `isActive` changed, the
 scheduler re-evaluates on its next run (no immediate mail).
@@ -1342,7 +1400,15 @@ the user has `records.delete`.
 
 ### 15.3 `GET /change-sets/{id}` → **200** `ChangeSetItem + { fieldChanges: FieldChange[] }`.
 
-`restorable` is true when §15.5 allows the field and the action is `changed`/`added`/`removed`.
+`restorable` (B26) = this field change could be restored by `fieldChangeIds` now (§15.5), i.e. all of:
+- the value was not truncated (DB §10.6 rule 4);
+- `onboarding_airports`, `onboarding_recipients`, `onboarding_airport_mailing`: action `changed` and a field §15.5
+  allows (`added` / `removed` rows of these records belong to their create / delete endpoints, B12); `iata_code` only
+  when its `old_value` is not NULL and the airport's current `iata_code` is NULL;
+- `core_settings`, `core_admin_permissions`, `core_permission_defaults`: action `changed`, `added` or `removed`;
+- everything else (answer sets — restored as a whole by `asOfChangeSetId` —, `core_superadmins`, `viewed`,
+  `exported`) → false.
+The user's own rights do not change it (the restore endpoints check them).
 
 ### 15.4 `POST /field-changes/{id}/reveal`
 

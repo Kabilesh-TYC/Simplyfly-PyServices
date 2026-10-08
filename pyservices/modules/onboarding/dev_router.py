@@ -98,7 +98,7 @@ class SendTestEmailRequest(BaseModel):
         seen: set[str] = set()
         for address in to:
             if address.casefold() in seen:
-                raise ValueError(f"duplicate recipient: {address!r}")
+                raise ValueError("duplicate recipient")  # fixed text: a 422 never echoes the address
             seen.add(address.casefold())
         return to
 

@@ -1,0 +1,164 @@
+"""Fixtures of the API tests (PRD API §25).
+
+Settings are built with ``Settings(_env_file=None, ...)`` and a test ``ACCESS_TOKEN_SECRET``. Tests that need MySQL use
+the shared fixtures of ``tests/conftest.py`` (marked ``db``, skipped without ``TEST_DATABASE_URL``): ``get_session`` is
+overridden with the rolled-back test session (DB §14.1) and ``get_node_admins`` with a directory on the stand-in Node
+``Admins`` table. No test uses ``DATABASE_URL`` or Node's real database.
+"""
+
+import json
+import logging
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import jwt
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from pyservices.core.auth import get_node_admins
+from pyservices.core.config import Settings
+from pyservices.core.db import get_session
+from pyservices.core.ids import new_id
+from pyservices.core.logging import JsonFormatter
+from pyservices.core.models.core import CoreAdminPermission, CoreSuperadmin
+from pyservices.core.node_admins import NodeAdminDirectory
+from pyservices.main import create_app
+
+SECRET = "pyservices-api-tests-only-secret-" + "0123456789abcdef" * 3  # for tests only; never a real key
+
+
+def make_settings(**values: Any) -> Settings:
+    defaults = {
+        "access_token_secret": SECRET,
+        "environment": "production",
+        "public_base_url": "http://localhost:8000",
+        "frontend_url": "http://localhost:5174",
+    }
+    return Settings(_env_file=None, **(defaults | values))
+
+
+def make_token(
+    user_id: Any,
+    *,
+    secret: str = SECRET,
+    algorithm: str = "HS256",
+    expires_in: int | None = 300,
+    **claims: Any,
+) -> str:
+    payload: dict[str, Any] = {"userId": user_id, "type": "access", "iat": int(time.time())}
+    if expires_in is not None:
+        payload["exp"] = int(time.time()) + expires_in
+    payload.update(claims)
+    return jwt.encode({k: v for k, v in payload.items() if v is not None}, secret, algorithm=algorithm)
+
+
+def bearer(user_id: Any, **kwargs: Any) -> dict[str, str]:
+    return {"Authorization": f"Bearer {make_token(user_id, **kwargs)}"}
+
+
+@pytest.fixture(autouse=True)
+def _keep_caplog(monkeypatch: pytest.MonkeyPatch) -> None:
+    # create_app's setup_logging() replaces the root handlers, which would detach caplog (CLAUDE.md).
+    monkeypatch.setattr("pyservices.main.setup_logging", lambda: None)
+
+
+@pytest.fixture
+def log_lines(caplog: pytest.LogCaptureFixture) -> Callable[[], list[str]]:
+    """Every captured record as the production JSON formatter writes it, except the test client's own (``httpx``
+    logs the URLs it requests, query strings included; it is not part of the app)."""
+    caplog.set_level(logging.DEBUG)
+    formatter = JsonFormatter()
+    return lambda: [formatter.format(r) for r in caplog.records if not r.name.startswith("httpx")]
+
+
+def access_lines(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    formatter = JsonFormatter()
+    return [json.loads(formatter.format(r)) for r in caplog.records if r.name == "pyservices.access"]
+
+
+# --- With the test database ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stand_in_directory(test_engine: Engine, node_db_name: str) -> NodeAdminDirectory:
+    """A Node admin directory on the stand-in ``Admins`` table (never Node's real database)."""
+    return NodeAdminDirectory(test_engine, node_db_name)
+
+
+@pytest.fixture
+def session_calls() -> list[int]:
+    return []
+
+
+@pytest.fixture
+def make_db_app(
+    db_session: Session, stand_in_directory: NodeAdminDirectory, session_calls: list[int]
+) -> Callable[..., FastAPI]:
+    """An app whose requests use the rolled-back test session and the stand-in directory."""
+
+    def override_session() -> Iterator[Session]:
+        # Like get_session: commit on success (a savepoint here), roll back on an exception.
+        session_calls.append(1)
+        try:
+            yield db_session
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            raise
+
+    def override_node_admins(request: Request) -> NodeAdminDirectory:
+        return stand_in_directory
+
+    def build(**settings: Any) -> FastAPI:
+        app = create_app(make_settings(**settings))
+        app.dependency_overrides[get_session] = override_session
+        app.dependency_overrides[get_node_admins] = override_node_admins
+        return app
+
+    return build
+
+
+@pytest.fixture
+def db_app(make_db_app: Callable[..., FastAPI]) -> FastAPI:
+    return make_db_app()
+
+
+@pytest.fixture
+def client(db_app: FastAPI) -> TestClient:
+    return TestClient(db_app)
+
+
+@pytest.fixture
+def admin(node_admins: Callable[..., str]) -> str:
+    """A live Node admin (role ``admin``); returns the user id."""
+    return node_admins(role="admin", first_name="Asha", last_name="Rao", email="asha.rao@example.org")
+
+
+@pytest.fixture
+def confirm_superadmin(db_session: Session) -> Callable[..., None]:
+    """Adds a ``core_superadmins`` row (rolled back with the test)."""
+
+    def add(user_id: str, *, active: bool = True) -> None:
+        db_session.add(CoreSuperadmin(id=new_id(), admin_user_id=user_id, active=active, reason="test"))
+        db_session.flush()
+
+    return add
+
+
+@pytest.fixture
+def grant(db_session: Session) -> Callable[..., None]:
+    """Adds a per-admin permission override (rolled back with the test)."""
+
+    def add(user_id: str, key: str, allowed: bool = True) -> None:
+        db_session.add(
+            CoreAdminPermission(
+                id=new_id(), module="onboarding", admin_user_id=user_id, permission_key=key, allowed=allowed
+            )
+        )
+        db_session.flush()
+
+    return add

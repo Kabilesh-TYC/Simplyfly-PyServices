@@ -69,7 +69,7 @@ def test_docs_disabled_outside_development(tmp_path, environment):
     client = make_client(tmp_path, environment=environment)
     for path in ("/api/v1/docs", "/api/v1/openapi.json", "/docs", "/openapi.json", "/redoc"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/health").status_code == 503  # §5.1: no database in this test
 
 
 def test_docs_and_schema_in_development(client):

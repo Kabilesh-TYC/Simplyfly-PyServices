@@ -1,17 +1,31 @@
 """FastAPI entry point: ``uvicorn pyservices.main:create_app --factory``."""
 
 import importlib
+import importlib.metadata
 import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from typing import Literal
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import select, text
 
 from pyservices import __version__
-from pyservices.core.config import Settings, get_settings
-from pyservices.core.errors import install_error_handlers
+from pyservices.core import clock
+from pyservices.core.auth import CurrentUser, install_auth_handlers, resolve_node_admins
+from pyservices.core.config import Settings, check_settings, get_settings
+from pyservices.core.db import get_engine
+from pyservices.core.errors import Utf8JSONResponse, install_error_handlers
+from pyservices.core.http import ApiRoute, CamelModel, install_http
 from pyservices.core.logging import setup_logging
+from pyservices.core.models.core import CoreJobRun
 from pyservices.core.module import API_PREFIX, Module
 
 logger = logging.getLogger(__name__)
+
+WORKER_HEARTBEAT = timedelta(minutes=15)
 
 
 def load_module(name: str) -> Module:
@@ -26,12 +40,113 @@ def load_module(name: str) -> Module:
     return module
 
 
-health_router = APIRouter()
+# --- Group 1 — Platform, global part (PRD API §5.1, §5.2) ------------------------------------------------------------
+
+platform_router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
+
+CheckResult = Literal["ok", "fail"]
 
 
-@health_router.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+class HealthChecks(CamelModel):
+    database: CheckResult
+    node_admins: CheckResult
+    worker: CheckResult
+
+
+class Health(CamelModel):
+    status: CheckResult
+    version: str
+    checks: HealthChecks
+
+
+class Me(CamelModel):
+    user_id: str
+    first_name: str | None
+    last_name: str | None
+    email: str | None
+    role: Literal["admin", "superadmin"]
+    node_role: Literal["admin", "superadmin"]
+    superadmin_confirmed: bool
+
+
+def _check(name: str, probe: Callable[[], bool]) -> CheckResult:
+    """``ok`` or ``fail``; never raises. A failure is logged with the error's class name only."""
+    try:
+        if probe():
+            return "ok"
+        logger.warning("health_check_failed", extra={"check": name})
+    except Exception as exc:  # every error, ConfigMissing included (§5.1)
+        logger.warning("health_check_failed", extra={"check": name, "error": type(exc).__name__})
+    return "fail"
+
+
+def _database_ok() -> bool:
+    with get_engine().connect() as connection:
+        return connection.execute(text("SELECT 1")).scalar_one() == 1
+
+
+def _worker_ok() -> bool:
+    """A scheduler run that succeeded and finished within the last 15 minutes."""
+    query = (
+        select(CoreJobRun.id)
+        .where(
+            CoreJobRun.job == "scheduler",
+            CoreJobRun.status == "succeeded",
+            CoreJobRun.finished_at >= clock.utcnow() - WORKER_HEARTBEAT,
+        )
+        .limit(1)
+    )
+    with get_engine().connect() as connection:
+        return connection.execute(query).first() is not None
+
+
+@platform_router.get("/health", response_model=Health, responses={503: {"model": Health}})
+def health(request: Request) -> Utf8JSONResponse:
+    """No login. 200 when every check is ``ok``, else 503 with the same body; never an error text."""
+    checks = HealthChecks(
+        database=_check("database", _database_ok),
+        node_admins=_check("nodeAdmins", lambda: resolve_node_admins(request.app, request).check_schema()),
+        worker=_check("worker", _worker_ok),
+    )
+    ok = all(result == "ok" for result in (checks.database, checks.node_admins, checks.worker))
+    body = Health(status="ok" if ok else "fail", version=importlib.metadata.version("pyservices"), checks=checks)
+    return Utf8JSONResponse(status_code=200 if ok else 503, content=body.model_dump(by_alias=True))
+
+
+@platform_router.get("/me", response_model=Me)
+def me(user: CurrentUser) -> Me:
+    return Me(
+        user_id=user.user_id,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        email=user.email,
+        role=user.role,
+        node_role=user.node_role,
+        superadmin_confirmed=user.superadmin_confirmed,
+    )
+
+
+# --- The app -------------------------------------------------------------------------------------------------------
+
+
+def _check_node_schema(app: FastAPI) -> None:
+    """``check_schema()`` through ``get_node_admins``; any failure (ConfigMissing included) is logged, never raised."""
+    error: str | None = None
+    try:
+        readable = resolve_node_admins(app).check_schema()
+    except Exception as exc:
+        readable, error = False, type(exc).__name__
+    if not readable:
+        logger.error("node_admins_schema_unreadable", extra={"error": error})
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Start-up checks (§5.1, B23, B24): a malformed key stops the start (``ValueError`` naming the key only); an
+    unreadable Node ``Admins`` schema is logged and the app still starts."""
+    check_settings(app.state.settings)
+    await run_in_threadpool(_check_node_schema, app)
+    yield
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -48,9 +163,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.is_development
         else {"docs_url": None, "openapi_url": None}
     )
-    app = FastAPI(title="SimplyFly PyServices", version=__version__, redoc_url=None, **docs)
-    install_error_handlers(app)
-    app.include_router(health_router, prefix=API_PREFIX, tags=["health"])
+    app = FastAPI(title="SimplyFly PyServices", version=__version__, redoc_url=None, lifespan=lifespan, **docs)
+    install_error_handlers(app)  # dev-only routes: ApiError -> {"error": ...}
+    install_auth_handlers(app)
+    install_http(app, settings)
+    app.include_router(platform_router, prefix=API_PREFIX, tags=["platform"])
 
     modules = [load_module(name) for name in settings.enabled_module_names]
     dev_mounted: list[str] = []

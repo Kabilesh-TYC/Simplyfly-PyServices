@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.5 · 2026-10-07 · for `prd-database.md` v2.3 and `prd-api.md` v2.3 |
+| Version | 1.7 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.3 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -276,35 +276,104 @@ core services it must use **as they are** (never change the schema for API conve
 ### MS1 — Platform: middleware, errors, auth, health, me, permissions, meta
 
 ```text
-Build milestone MS1 of docs/prd-api.md (§27 table). This task explicitly brings JWT/admin auth into scope.
+Build milestone MS1 of docs/prd-api.md (§27 table): the API platform. This task explicitly brings JWT/admin auth into
+scope.
 
 Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests except the
 local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally: paths, fields, types, status
-codes, error codes and side effects exactly as written; do not add or leave out anything. Use the DB layer
-(docs/prd-database.md §10) as built; never change the schema (API §0 rule 6). Do not ask me about anything the PRDs
-specify; stop and report section numbers for genuine gaps.
+codes, error codes and side effects exactly as written; do not add or leave out anything. The database layer is
+finished (DB PRD v2.3.3, phases 1-5 and B23 committed): use its models and core services as they are. Never change
+the schema, a model or a core service's behaviour (API §0 rule 6); the only core changes are the ones listed below.
+If something seems to need more, stop and report. Do not ask me about anything the PRDs specify; stop and report
+section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §1, §2, §3 (all), §4.1, §4.5, §4.6, §5 (all), §25 (the "every endpoint" and
-"cross-cutting" rules), §27, §28 item 4. DB PRD §10.9, §10.10, §10.14.
+Read first:
+- prd-api.md "Changes in v2.3.1", §0, §0.1, §1, §2, §3 (all), §4.1, §4.2 (option values for /meta), §4.5, §4.6,
+  §5 (all), §25 (opening paragraph, "For every endpoint", "Cross-cutting"), §27, §28 item 4.
+- prd-database.md §3 (config keys, check_settings, ConfigMissing), §10.1 (get_session, DbSession), §10.6 (Actor),
+  §10.9, §10.10, §10.14, §12, §14.1.
+- The code you build on: core/config.py, db.py, errors.py, exceptions.py, logging.py, permissions.py,
+  node_admins.py, module.py, validators.py; main.py; modules/onboarding/__init__.py, router.py, dev_router.py,
+  questions.py, permission_defs.py, models.py; core/models/core.py; tests/conftest.py, tests/db/conftest.py,
+  tests/test_health.py.
 
 Build exactly:
-- §2: dependencies (the exact uv add), new config keys, and the questions/ package: move today's
-  modules/onboarding/questions.py unchanged to questions/v3.py, add QUESTIONNAIRE_VERSION and QUESTION_STORAGE
-  (§4.6), questions/__init__.py with CURRENT and get(); every existing import keeps working; the golden snapshot
-  tests stay green unchanged.
-- §3: core/http.py (request id, access log with route templates, Cache-Control no-store, camelCase base models, Page
-  model, error handlers with the exact bodies) and core/auth.py (§3.2 token checks, the exact 401
-  {"error":"expired token"} body, 403 rules, permission dependencies, confirmed-superadmin dependency).
-- §5: GET /api/v1/health (checks, version from importlib.metadata), GET /api/v1/me, GET /my-permissions, GET /meta.
-- Swagger only when ENVIRONMENT=development (P6).
-- B23: the app calls `check_settings()` at start-up (lifespan) and refuses to start on a format error (key names only
-  in the message); the worker does the same when it is built.
-- Tests under tests/api/ per §25 for these endpoints and the cross-cutting rules, plus the MS1 demo as an end-to-end
-  test (stand-in Node admin token gets /me; expired token gets the exact 401 body).
+- §2 dependencies: the exact `uv add` line. Config: add IMAP_HOST, IMAP_PORT, IMAP_USERNAME, IMAP_PASSWORD,
+  ANTHROPIC_API_KEY, OPENAI_API_KEY, IFSC_DATA_FILE to Settings (optional; passwords and API keys as SecretStr;
+  blank = unset like the existing keys). The DB §3 keys already exist, and .env.example already lists every key, so
+  check it and add nothing twice.
+- questions/ package: move modules/onboarding/questions.py unchanged to questions/v3.py (git mv). Add
+  QUESTIONNAIRE_VERSION = "v3" and QUESTION_STORAGE (§4.6). questions/__init__.py has CURRENT, get(version) (KeyError
+  for an unknown version) and re-exports CURRENT's names, so every existing
+  `from pyservices.modules.onboarding.questions import ...` keeps working. The golden snapshot tests stay green
+  unchanged.
+- core/validators.py EmailAddress per §3.1 (B16): ASCII only, at most 254 characters, the fixed message
+  "invalid email address". Today's message echoes the input.
+- §3, core/http.py:
+  - request-id and access-log middleware, logging the route template, or null when no route matches;
+  - Cache-Control: no-store, and CORS per §3.7;
+  - CamelModel and the request base with extra="forbid", Page, and input normalisation;
+  - every error of §3.3: domain exceptions, 400 for malformed JSON, 405, 415, 422 without echoing the input, the B11
+    race mapping, 503 busy, and 500 without the exception text.
+  X-Request-ID and no-store go on every response: 500s, unknown-path 404s, 405s and the 401 expired-token response
+  included.
+- §3.2, core/auth.py: current_user (steps 1-6), require, require_any, require_superadmin and get_node_admins, all
+  with the B24 wiring:
+  - current_user takes DbSession;
+  - one directory per app, on app.state;
+  - the secret is read from app.state.settings;
+  - request.state.actor;
+  - Module.permissions, with onboarding passing ONBOARDING_PERMISSIONS;
+  - one PermissionService per module per request.
+- §5:
+  - GET /api/v1/health and GET /api/v1/me go in main.py.
+  - GET /api/v1/onboarding/my-permissions and GET /api/v1/onboarding/meta go in modules/onboarding/routers/platform.py,
+    with their models in schemas/platform.py; router.py includes them.
+  - /meta option values: one tuple per list in one module of the onboarding package, in CHECK order, with a test that
+    each tuple equals the IN (...) list of its model's CheckConstraint, order included.
+- Start-up, in the lifespan (§5.1, B23): check_settings, then check_schema. Swagger only when
+  ENVIRONMENT=development (P6); create_app already does this, so keep it.
+- Dev-only routes keep their {"error": ...} bodies (§3.3, B24), and their tests stay green.
 
-Done when: `uv run pytest` (all, incl. existing email tests and golden snapshots) and ruff green.
+Tests, in tests/api/:
+- Fixtures and settings:
+  - Share the DB fixtures of tests/db/conftest.py with tests/api: move the shared ones to one place, never copy them.
+  - Tests that need MySQL are marked db and skipped without TEST_DATABASE_URL, as in tests/db.
+  - Override get_session (the §14.1 rolled-back session) and get_node_admins (a directory on the stand-in Admins
+    table).
+  - Use a test ACCESS_TOKEN_SECRET via Settings(_env_file=None, ...).
+  - No test uses DATABASE_URL or Node's real database.
+- §25 "For every endpoint", for the four endpoints. /meta needs `view`, which is always_on, so its 403 cases are
+  only no token and an invalid token.
+- §25 "Cross-cutting", in full:
+  - each §3.2 auth rule is its own test;
+  - the access log records the route template;
+  - no token, body or query string appears in any captured log line.
+- Conventions that MS1 has no endpoint for go on a test-only router added to the app inside the test:
+  - a JSON body: 400 malformed, 415, 422 for an unknown field without echoing the input;
+  - B11 races;
+  - 503 busy;
+  - each domain exception;
+  - 500.
+- Health:
+  - every check ok → 200;
+  - each check failing on its own → 503 with the same body;
+  - no DATABASE_URL or NODE_DB_NAME → fail, never 500.
+- Lifespan:
+  - a malformed key refuses the start, naming the key only;
+  - an unreadable Node schema logs the ERROR and the app still starts.
+- The MS1 demo, end to end: a stand-in Node admin with a valid token gets 200 from /me; an expired token gets 401
+  with exactly {"error":"expired token"}.
+- Existing tests you may change, and only these assertions:
+  - tests/test_health.py, the old {"status":"ok"} body and 200 without a database;
+  - tests/modules/onboarding/test_dev_router.py, the health 200 without a database.
+  Change them to the §5.1 contract and nothing else.
 
-Report: files, test summary, "Deviations / gaps".
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL. Without it the db tests are skipped. All
+existing tests pass, including the email tests and golden snapshots. Ruff is clean.
+
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), which CHECK feeds each /meta
+option list, "Deviations / gaps".
 ```
 
 Commit: `Add API platform: middleware, errors, auth, health, me, permissions, meta`.
@@ -312,27 +381,71 @@ Commit: `Add API platform: middleware, errors, auth, health, me, permissions, me
 ### MS2 — Airports, recipients, mailing settings, history
 
 ```text
-Build milestone MS2 of docs/prd-api.md (§27 table).
+Build milestone MS2 of docs/prd-api.md (§27 table): airports, recipients, airport mailing settings and cycles (read
+and cancel), and the history read API.
 
 Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests except the
-local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and
-never change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section
-numbers for genuine gaps.
+local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally: paths, fields, types, status
+codes, error codes and side effects exactly as written; do not add or leave out anything. The DB layer and the MS1
+platform are committed: use their models, core services, core/http.py and core/auth.py as they are. Never change the
+schema, a model or a core service's behaviour (API §0 rule 6); if something seems to need it, stop and report. Do not
+ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.1–§4.4, §4.8, §7, §8 (incl. §8.8 rules after every recipient change), §9.1–§9.5
-and §9.7 (§9.6 and §9.8 queue emails — build their endpoints in MS4), §15.1–§15.3, §25, §27. DB PRD §8.2–§8.5, §10.6,
-§10.7, §11, §12.
+Read first:
+- prd-api.md "Changes in v2.3.3", §0, §0.1, §3 (all, incl. the §3.6 lock order), §4.1-§4.4, §4.8, §7, §8, §9 (§9.6
+  and §9.8 are MS4: read them for the shared rules only), §11.6 (the reject_answer_set helper), §15.1-§15.3 and
+  §15.5 (only to compute `restorable`), §23.2 step 3 (recalculate_airport) and §23.3 step 4b (the window), §25, §27.
+- prd-database.md §8.2-§8.6, §8.10 (lock order), §10.5, §10.6, §10.7, §11 (mailing.*, reminders.*, bounce.*), §12.
+- The code you build on: core/http.py, core/auth.py, core/history.py, core/locking.py, core/masking.py,
+  core/crypto.py (get_crypto), core/settings_registry.py, core/node_admins.py (lookup_any for UserRef),
+  core/clock.py; modules/onboarding/models.py, sensitive.py, settings_defs.py, permission_defs.py, options.py,
+  routers/platform.py; tests/conftest.py and tests/api/conftest.py.
 
-Build exactly the endpoints, services (services/airports.py, recipients.py, mailing.py, status.py, history_views.py)
-and schemas of those sections, with every history write (sources, actions, sensitive values only in secrets),
-lock_version handling, the restored-airport-comes-back-paused rule, ICAO immutable / IATA set-once, recipient email
-fixed, auto-lift of the system no_to_recipient pause, and the timeline read. Nothing that queues or sends email yet.
+Build exactly:
+- Routers routers/airports.py, recipients.py, mailing.py, history.py; schemas/ one file per router; services
+  airports.py, recipients.py, mailing.py, status.py, history_views.py. Endpoints:
+  - §7: all seven airport endpoints, including the Location header, the `airport_deleted` / `iata_exists` /
+    `icao_exists` cases, and delete steps 1-6 in the §3.6 lock order;
+  - §8.1-§8.7, with the §8.8 rules in the same transaction and change set, and the `email_used_by_other_airport`
+    warning;
+  - §9.1-§9.5 and §9.7.
+  Every change writes one change set (source, timeline airport, reason) with sensitive values only in secrets, and
+  checks and bumps lockVersion with locking.check_and_bump.
+- Shared helpers that later milestones reuse (B26), built once here:
+  - jobs/scheduler.py: `recalculate_airport` = §23.2 step 3 exactly, used by §9.2, §9.4 and §9.7. The other steps
+    and the job itself are MS4.
+  - services/answers.py: `reject_answer_set(set, note, reviewer_user_id, recorder)` = §11.6, used by §7.6 step 2. The
+    endpoints are MS6.
+  - services/mailing.py: the sending-window functions (window open now; the next window opening; the next
+    non-blackout opening; today's counted addresses), used by the §4.2 blockers now and by the sender in MS4.
+  - services/restore.py: `is_restorable(field_change, current_state)` = §15.3 (B26). Preview and restore are MS8.
+- §4.2 in services/status.py: answerStatus and mailingState as SQL expressions (filters, facets and paging in the
+  database); blockers for AirportMailing.
+- §15.1-§15.3: history list, airport timeline (F13), change-set detail. Masking per the §4.8 table, summary lines
+  (B26), UserRef names via get_node_admins().lookup_any.
+- Deleted airports per §7.3 (B26) in every /airports/{id}/... and /cycles/{id}... endpoint.
+- Nothing that queues, renders or sends an email. §9.6 and §9.8 are MS4.
 
-Tests per §25 for each endpoint + the MS2 demo end-to-end (add an airport with recipients, pause it, see the timeline).
+Tests, in tests/api/ (shared fixtures; test data inserted through the models where MS2 has no endpoint, e.g. cycles,
+emails, answer sets):
+- §25 "For every endpoint", for each endpoint above: success and shape; 403 without the permission (incl.
+  `deleted=only` / `include` and `mailing` / `mailRole` without `airport_mailing.edit`); 404; one 422; every 409
+  listed for it; the history rows it writes (source, actions, sensitive values only in secrets); no-store and
+  X-Request-ID.
+- Every §8.8 rule, both `bounce.no_to_action` values, and the auto-lift of only the `no_to_recipient` pause.
+- recalculate_airport: one test per rule of §23.2 step 3.
+- reject_answer_set: the B17 cases (cycle back to awaiting_answer; stays answer_received while another needs_review
+  set of the cycle remains; attachments delete_after = now + 180 days).
+- Status and blockers: each answerStatus and mailingState value and each blocker; the B17 use_cc case.
+- Lock order: §7.6 with an email `sending` → 409 `email_sending` and nothing changed.
+- Rule tests of §25 for these sections: restore reason 255 / 256 characters; B17 airport delete with an
+  answer_received cycle; B12 history masking (excel_description → ••••); B26 restorable cases.
+- The MS2 demo, end to end: add an airport with recipients, pause it, read the timeline.
 
-Done when: `uv run pytest` and ruff green.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green) and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add airports, recipients, mailing settings and history read API`.
@@ -385,7 +498,8 @@ Read first: prd-api.md §0, §0.1, §3, §4.4, §9.6, §9.8, §10 (emails group)
 questionnaire by recorded version), §25 (jobs: scheduler, sender), §27. DB PRD §0.1 (F3, F4, F7), §8.3, §8.5–§8.7,
 §10.12, §11 (mailing.* and reminders.* settings).
 
-Build exactly: worker.py (loop, has_work, run_job), jobs/scheduler.py, jobs/sender.py, services/emails.py (queue_email),
+Build exactly: worker.py (loop, has_work, run_job), jobs/scheduler.py (steps 1, 2, 2a, 4, 5; recalculate_airport
+and the window functions in services/mailing.py exist from MS2 — use them), jobs/sender.py, services/emails.py (queue_email),
 the §9.6 start-cycle-now and §9.8 send-reminder endpoints, the §10 emails endpoints (list, detail, preview re-rendered
 with tokens shown as ••••, mark-sent, requeue), §22 jobs endpoints and the dev routes, the core/mailer.py rework of
 §24.3 (one attempt, the given Message-ID, MailSendError; update tests/test_mailer.py to it) and FakeMailer in
@@ -445,6 +559,7 @@ review queue incl. aiSkippedBudget filter, corrections, confirm transaction incl
 late answers, admin edit), §25, §27. DB PRD §8.10–§8.13, §10.6 (rule 7, diff), §10.7.
 
 Build exactly §6 and §11 (routers, services/answers.py, services/dashboard.py, schemas) with their tests.
+reject_answer_set exists in services/answers.py from MS2: every rejection uses it.
 
 Demo end-to-end: confirm a set; the airport's next revalidation is scheduled 180 days later; the timeline shows the
 field differences (old → new).
@@ -500,6 +615,7 @@ superadmins), §17 (settings: superadmin-only by default, group permissions, val
 DB PRD §10.6, §10.8, §10.9, §10.13, §11, §12.
 
 Build exactly §15.4–§15.6, §16, §17 (routers, services/restore.py, schemas) with their tests.
+is_restorable exists in services/restore.py from MS2: preview and restore use it.
 
 Demo end-to-end: restore a field; grant bank.reveal to an admin; change a setting; an admin with history.restore
 cannot restore a settings change (403 superadmin_required).
