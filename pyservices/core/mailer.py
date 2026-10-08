@@ -1,9 +1,14 @@
-"""Outgoing mail: an SMTP sender (Gmail) and a file writer for previews and tests.
+"""Outgoing mail: an SMTP sender (Gmail) and a file writer for previews and tests (PRD API §24.3).
 
 Pick one with ``get_mailer(settings)`` based on ``MAIL_BACKEND``. The default is ``file``, so nothing
 is sent unless ``MAIL_BACKEND=smtp`` is set explicitly.
 
-Logging rule: log recipients as a count and domains only, and never the password or the HTML body.
+Every message carries the caller's ``Message-ID`` exactly (B9: an email keeps one identity for its whole life).
+``SmtpMailer`` makes **one** attempt with the step-by-step ``smtplib`` calls, so it knows the stage of a failure, and
+raises ``MailSendError``; retries are the sender job's work (§23.3).
+
+Logging rule: log recipients as a count and domains only, and never the password, the HTML body or an SMTP server's
+text (it can hold addresses): a failure is logged with its stage, SMTP code and exception class only.
 """
 
 import contextlib
@@ -11,13 +16,12 @@ import logging
 import re
 import smtplib
 import ssl
-import time
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
-from email.utils import formataddr, formatdate, make_msgid
+from email.utils import formataddr, formatdate
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import SecretStr
 
@@ -25,12 +29,10 @@ from pyservices.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-AUTH_HELP = (
-    "SMTP authentication failed. Gmail needs an app password, not the normal account password: turn on "
-    "2-Step Verification, then create one under Google Account → Security → 2-Step Verification → "
-    "App passwords, and put it in SMTP_PASSWORD."
-)
 FILE_BACKEND_FROM = "no-reply@localhost"
+
+SendStage = Literal["connect", "tls", "login", "mail_from", "rcpt", "data"]
+_ACCEPTED_RCPT = (250, 251)
 
 
 class MailerError(Exception):
@@ -41,21 +43,41 @@ class MailerNotConfiguredError(MailerError):
     """The selected backend is missing required settings (e.g. SMTP credentials)."""
 
 
+class MailSendError(MailerError):
+    """One SMTP attempt failed (§24.3). ``stage`` = where; ``smtp_code`` = the server's reply code, ``None`` when the
+    server gave none (timeout, lost connection); ``temporary`` = 4xx, timeout or connection error. The text holds
+    these values and the exception class only, never the server's message, an address or the password."""
+
+    def __init__(self, stage: SendStage, smtp_code: int | None, temporary: bool, error_class: str) -> None:
+        self.stage = stage
+        self.smtp_code = smtp_code
+        self.temporary = temporary
+        self.error_class = error_class
+        code = "no reply code" if smtp_code is None else f"code {smtp_code}"
+        kind = "temporary" if temporary else "permanent"
+        super().__init__(f"SMTP {stage} failed ({kind}, {code}, {error_class})")
+
+
 @dataclass(frozen=True)
 class OutgoingEmail:
     to: list[str]
     subject: str
     html: str
+    message_id: str  # used exactly as given (B9)
     reply_to: str | None = None
+    cc: list[str] = field(default_factory=list)
+    text: str | None = None  # the plain-text part; None = HTML only
 
     def __post_init__(self) -> None:
         if not self.to:
             raise ValueError("OutgoingEmail needs at least one recipient")
+        if not self.message_id:
+            raise ValueError("OutgoingEmail needs a Message-ID")
 
 
 class Mailer(Protocol):
     def send(self, email: OutgoingEmail) -> str:
-        """Send ``email`` and return its Message-ID."""
+        """Send ``email`` and return its Message-ID (the given one)."""
         ...
 
 
@@ -63,33 +85,51 @@ def build_message(email: OutgoingEmail, from_name: str, from_address: str) -> Em
     msg = EmailMessage()
     msg["From"] = formataddr((from_name, from_address))
     msg["To"] = ", ".join(email.to)
+    if email.cc:
+        msg["Cc"] = ", ".join(email.cc)
     msg["Subject"] = email.subject
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain=from_address.rpartition("@")[2] or None)
+    msg["Message-ID"] = email.message_id
     if email.reply_to:
         msg["Reply-To"] = email.reply_to
-    # HTML only, as decided. Quoted-printable keeps the long lines of inlined HTML under SMTP's line limit.
-    msg.set_content(email.html, subtype="html", charset="utf-8", cte="quoted-printable")
+    # Quoted-printable keeps the long lines of inlined HTML under SMTP's line limit.
+    if email.text is None:
+        msg.set_content(email.html, subtype="html", charset="utf-8", cte="quoted-printable")
+    else:
+        msg.set_content(email.text, charset="utf-8", cte="quoted-printable")
+        msg.add_alternative(email.html, subtype="html", charset="utf-8", cte="quoted-printable")
     return msg
 
 
-def _recipient_summary(to: list[str]) -> dict[str, object]:
+def _recipient_summary(addresses: list[str]) -> dict[str, object]:
     return {
-        "recipient_count": len(to),
-        "recipient_domains": sorted({addr.rpartition("@")[2].lower() for addr in to}),
+        "recipient_count": len(addresses),
+        "recipient_domains": sorted({addr.rpartition("@")[2].lower() for addr in addresses}),
     }
 
 
-def _is_transient(exc: BaseException) -> bool:
-    if isinstance(exc, smtplib.SMTPAuthenticationError):
-        return False
-    if isinstance(exc, (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError, TimeoutError)):
+def _reply_code(exc: BaseException) -> int | None:
+    code = getattr(exc, "smtp_code", None) if isinstance(exc, smtplib.SMTPResponseException) else None
+    return code if isinstance(code, int) and 100 <= code < 600 else None
+
+
+def _is_temporary(code: int | None, exc: BaseException | None) -> bool:
+    """4xx, or no reply code and a timeout / connection error."""
+    if code is not None:
+        return 400 <= code < 500
+    if isinstance(exc, smtplib.SMTPServerDisconnected):
         return True
-    if isinstance(exc, smtplib.SMTPResponseException):
-        return 400 <= exc.smtp_code < 500
-    if isinstance(exc, smtplib.SMTPRecipientsRefused):
-        return bool(exc.recipients) and all(400 <= code < 500 for code, _ in exc.recipients.values())
-    return False
+    # smtplib.SMTPException is an OSError too; only the socket's own errors (timeout, refused, reset, TLS) count.
+    return isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
+
+
+def _failure(stage: SendStage, exc: BaseException) -> MailSendError:
+    code = _reply_code(exc)
+    return MailSendError(stage, code, _is_temporary(code, exc), type(exc).__name__)
+
+
+def _refused(stage: SendStage, code: int, error_class: str) -> MailSendError:
+    return MailSendError(stage, code, 400 <= code < 500, error_class)
 
 
 @dataclass
@@ -101,7 +141,6 @@ class SmtpMailer:
     from_name: str
     from_address: str | None
     timeout: float = 20
-    retry_delay: float = 2.0
 
     def send(self, email: OutgoingEmail) -> str:
         if not self.username or not self.password or not self.password.get_secret_value():
@@ -110,43 +149,65 @@ class SmtpMailer:
             )
         from_address = self.from_address or self.username
         msg = build_message(email, self.from_name, from_address)
-
-        for attempt in (1, 2):
-            try:
-                self._deliver(msg)
-                break
-            except smtplib.SMTPAuthenticationError as exc:
-                raise MailerError(AUTH_HELP) from exc
-            except (smtplib.SMTPException, OSError) as exc:
-                if attempt == 1 and _is_transient(exc):
-                    logger.warning(
-                        "SMTP send failed (%s), retrying once", type(exc).__name__, extra={"error": type(exc).__name__}
-                    )
-                    time.sleep(self.retry_delay)
-                    continue
-                raise MailerError(f"Sending via {self.host}:{self.port} failed: {type(exc).__name__}: {exc}") from exc
-
+        addresses = [*email.to, *email.cc]
+        failure = self._deliver(from_address, addresses, msg.as_bytes(policy=SMTP_POLICY))
+        if failure is not None:
+            logger.warning(
+                "smtp_send_failed",
+                extra={
+                    "message_id": email.message_id,
+                    "stage": failure.stage,
+                    "smtp_code": failure.smtp_code,
+                    "temporary": failure.temporary,
+                    "error": failure.error_class,
+                    **_recipient_summary(addresses),
+                },
+            )
+            raise failure  # raised outside any except block: no server text in its context
         logger.info(
             "sent email %s to %d recipient(s)",
-            msg["Message-ID"],
-            len(email.to),
-            extra={"subject": email.subject, "message_id": msg["Message-ID"], **_recipient_summary(email.to)},
+            email.message_id,
+            len(addresses),
+            extra={"subject": email.subject, "message_id": email.message_id, **_recipient_summary(addresses)},
         )
-        return msg["Message-ID"]
+        return email.message_id
 
-    def _deliver(self, msg: EmailMessage) -> None:
-        smtp = smtplib.SMTP(self.host, self.port, timeout=self.timeout)
+    def _deliver(self, from_address: str, addresses: list[str], data: bytes) -> MailSendError | None:
+        """One attempt, stage by stage. Returns the failure (never raises for an SMTP or connection error)."""
+        smtp: smtplib.SMTP | None = None
+        stage: SendStage = "connect"
+        failure: MailSendError | None = None
         try:
+            smtp = smtplib.SMTP(self.host, self.port, timeout=self.timeout)
             smtp.ehlo()
+            stage = "tls"
             smtp.starttls(context=ssl.create_default_context())
             smtp.ehlo()
+            stage = "login"
             smtp.login(self.username, self.password.get_secret_value())
-            smtp.send_message(msg)
-            # The message is accepted at this point; a failing QUIT must not trigger a (duplicate) retry.
+            stage = "mail_from"
+            code, _ = smtp.mail(from_address)
+            if code != 250:
+                return _refused(stage, code, "SMTPSenderRefused")
+            stage = "rcpt"
+            codes = [smtp.rcpt(address)[0] for address in addresses]
+            if not any(code in _ACCEPTED_RCPT for code in codes):  # all refused: nothing is sent
+                temporary = all(400 <= code < 500 for code in codes)
+                return MailSendError(stage, codes[0], temporary, "SMTPRecipientsRefused")
+            stage = "data"
+            code, _ = smtp.data(data)
+            if code != 250:
+                return _refused(stage, code, "SMTPDataError")
+            # The message is accepted: a failing QUIT is still a success (§24.3).
             with contextlib.suppress(smtplib.SMTPException, OSError):
                 smtp.quit()
+        except (smtplib.SMTPException, OSError) as exc:
+            failure = _failure(stage, exc)
         finally:
-            smtp.close()
+            if smtp is not None:
+                with contextlib.suppress(Exception):
+                    smtp.close()
+        return failure
 
 
 @dataclass
@@ -162,22 +223,21 @@ class FileMailer:
 
     def send(self, email: OutgoingEmail) -> str:
         msg = build_message(email, self.from_name, self.from_address or FILE_BACKEND_FROM)
-        message_id = msg["Message-ID"]
-        path = self.path_for(message_id)
+        path = self.path_for(email.message_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(msg.as_bytes(policy=SMTP_POLICY))
         logger.info(
             "wrote email %s to %s",
-            message_id,
+            email.message_id,
             path,
             extra={
                 "subject": email.subject,
-                "message_id": message_id,
+                "message_id": email.message_id,
                 "path": str(path),
-                **_recipient_summary(email.to),
+                **_recipient_summary([*email.to, *email.cc]),
             },
         )
-        return message_id
+        return email.message_id
 
 
 def get_mailer(settings: Settings) -> SmtpMailer | FileMailer:

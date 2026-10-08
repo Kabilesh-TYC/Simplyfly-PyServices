@@ -1,0 +1,488 @@
+"""Email composition (PRD API §24) and the emails group (§10).
+
+- ``queue_email`` (§24.1, §24.2): inserts a ``queued`` request / reminder with its ``render_context``, settings
+  snapshot, token hashes (derived from the email id, DB F3, B9) and its one ``message_id``.
+- ``render_stored`` (§24.3): the one render function of the sender and the preview. A stored email is rendered from
+  ``TEMPLATES[template_key][template_version]``, its ``render_context`` and the questionnaire it recorded
+  (``questions.get``, never ``CURRENT``); the text part is ``html_to_text`` of the HTML (B30).
+- §10.1-§10.5: list, detail, preview, mark-sent, requeue.
+
+``template_key`` / ``template_version`` are recorded only (E3): nothing here branches on them except the choice of the
+file to render. ``bank_notice`` joins ``TEMPLATES`` in MS7 (B30).
+"""
+
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import case, exists, func, select
+from sqlalchemy.orm import Session
+
+from pyservices.core import clock, crypto
+from pyservices.core.addressing import plus_address
+from pyservices.core.config import Settings
+from pyservices.core.crypto import Hmac, token_hash
+from pyservices.core.exceptions import NotFound, WrongState
+from pyservices.core.history import ChangeRecorder
+from pyservices.core.http import HttpError, Page
+from pyservices.core.ids import new_id
+from pyservices.core.locking import check_and_bump
+from pyservices.core.mailer import FILE_BACKEND_FROM, MailerNotConfiguredError
+from pyservices.core.module import API_PREFIX
+from pyservices.core.templates import html_to_text
+from pyservices.modules.onboarding import emails as onboarding_emails
+from pyservices.modules.onboarding import questions
+from pyservices.modules.onboarding.context import OnboardingEmailContext
+from pyservices.modules.onboarding.models import (
+    OnboardingAirport,
+    OnboardingCycle,
+    OnboardingEmail,
+    OnboardingEmailRecipient,
+    OnboardingRecipient,
+)
+from pyservices.modules.onboarding.schemas.common import EmailListItem, UserRef
+from pyservices.modules.onboarding.schemas.emails import EmailAddress, EmailDetail
+from pyservices.modules.onboarding.services import mailing as mailing_service
+from pyservices.modules.onboarding.services import status
+from pyservices.modules.onboarding.settings import OnboardingSettings
+
+EMAILS = "onboarding_emails"
+
+# §24.1: template key -> version -> file. A released version's file is never edited (copy to a new file and add a
+# version). bank_notice is added by MS7 (B30).
+TEMPLATES: dict[str, dict[str, str]] = {
+    "reply": {"1": "email/onboarding_reply.html.j2"},
+    "link": {"1": "email/onboarding_link.html.j2"},
+}
+
+EMAIL_KINDS = ("request", "reminder", "bank_validation_notice")
+EMAIL_STATUSES = ("awaiting_approval", "queued", "sending", "sent", "failed", "unknown", "discarded")
+TRIGGERS = ("system", "admin")
+CYCLE_EMAIL_KINDS = ("request", "reminder")
+OPEN_CYCLE_STATUSES = status.OPEN_CYCLE_STATUSES
+REMINDER_PREFIX = "Reminder: "
+DEFAULT_RECIPIENT_NAME = "Airport Director"
+MESSAGE_ID_DOMAIN = "pyservices.simplyfly"
+PUBLIC_FORM_PATH = f"{API_PREFIX}/onboarding/public/forms/"
+REPLY_TAG_PREFIX = "onb-"
+
+# §10.3 / B30: placeholders, and the valid stand-ins the context is validated with before they are put in.
+PREVIEW_FORM_URL = "https://••••"
+PREVIEW_REPLY_TO = "••••@••••"
+STAND_IN_FORM_URL = "https://example.invalid/f"
+STAND_IN_REPLY_TO = "r@example.invalid"
+
+SORT_COLUMNS = {"createdAt": OnboardingEmail.created_at, "sentAt": OnboardingEmail.sent_at}
+SORTS = ("-createdAt", "createdAt", "sentAt", "-sentAt")
+
+UserRefs = Callable[[str | None], UserRef | None]
+
+
+# --- Queueing (§24.1, §24.2) ---------------------------------------------------------------------------------------
+
+
+def newest_version(template_key: str) -> str:
+    """The newest version in ``TEMPLATES[template_key]`` (versions are numbers as text)."""
+    return max(TEMPLATES[template_key], key=int)
+
+
+def new_message_id() -> str:
+    """``<{uuid4 hex}@pyservices.simplyfly>`` — generated once per email and never changed (B9)."""
+    return f"<{uuid.uuid4().hex}@{MESSAGE_ID_DOMAIN}>"
+
+
+def settings_snapshot(settings: Mapping[str, Any], ignore_window: bool) -> dict[str, Any]:
+    """All ``mailing.*``, ``reminders.*`` and ``template.active`` values + ``ignoreWindow`` (DB F4)."""
+    values = {
+        key: value
+        for key, value in settings.items()
+        if key.startswith(("mailing.", "reminders.")) or key == "template.active"
+    }
+    return {**values, "ignoreWindow": ignore_window}
+
+
+def usable_recipients(session: Session, airport_id: str, role: str) -> list[OnboardingRecipient]:
+    """The airport's usable recipients (DB §8.4) of ``mail_role = role``, oldest first."""
+    return list(
+        session.scalars(
+            select(OnboardingRecipient)
+            .where(OnboardingRecipient.airport_id == airport_id, status.usable(), OnboardingRecipient.mail_role == role)
+            .order_by(OnboardingRecipient.created_at, OnboardingRecipient.id)
+        )
+    )
+
+
+def build_render_context(session: Session, airport: OnboardingAirport, company: OnboardingSettings) -> dict[str, Any]:
+    """§24.2 for a request / reminder: never tokens, URLs with tokens or the ``+onb-`` address."""
+    to = usable_recipients(session, airport.id, "to")
+    name = to[0].name if to and to[0].name else DEFAULT_RECIPIENT_NAME
+    return {
+        "questionnaireVersion": questions.CURRENT.QUESTIONNAIRE_VERSION,
+        "airportName": airport.name,
+        "icaoCode": airport.icao_code,
+        "recipientName": name,
+        "cin": company.cin,
+        "gstin": company.gstin,
+        "senderName": company.sender_name,
+        "contactEmail": company.contact_email,
+        "contactPhone": company.contact_phone,
+        "websiteUrl": company.website_url,
+    }
+
+
+def subject_for(kind: str) -> str:
+    """§24.3: request = ``emails.SUBJECT``; reminder = ``"Reminder: " + emails.SUBJECT``."""
+    return REMINDER_PREFIX + onboarding_emails.SUBJECT if kind == "reminder" else onboarding_emails.SUBJECT
+
+
+def cycle_email_count(session: Session, cycle_id: str) -> int:
+    """The cycle's request / reminder emails."""
+    return session.scalar(
+        select(func.count()).where(OnboardingEmail.cycle_id == cycle_id, OnboardingEmail.kind.in_(CYCLE_EMAIL_KINDS))
+    )
+
+
+def queue_email(
+    session: Session,
+    *,
+    kind: Literal["request", "reminder"],
+    airport: OnboardingAirport,
+    cycle: OnboardingCycle,
+    triggered_by: Literal["system", "admin"],
+    user_id: str | None,
+    ignore_window: bool,
+    settings: Mapping[str, Any],
+    company: OnboardingSettings,
+    now: datetime,
+) -> OnboardingEmail:
+    """§24.1: a ``queued`` request or reminder of ``cycle`` (``sequence_in_cycle`` = the cycle's request / reminder
+    emails + 1). The caller holds the airport (and cycle) locks and records the change set."""
+    if kind not in CYCLE_EMAIL_KINDS:
+        raise ValueError("only requests and reminders are queued here")
+    hmac = crypto.get_hmac()
+    template_key = settings["template.active"]
+    email_id = new_id()  # first: the tokens are derived from it (DB F3)
+    email = OnboardingEmail(
+        id=email_id,
+        airport_id=airport.id,
+        cycle_id=cycle.id,
+        kind=kind,
+        sequence_in_cycle=cycle_email_count(session, cycle.id) + 1,
+        triggered_by=triggered_by,
+        triggered_by_user_id=user_id,
+        template_key=template_key,
+        template_version=newest_version(template_key),
+        render_context=build_render_context(session, airport, company),
+        subject=subject_for(kind),
+        form_token_hash=token_hash(hmac.email_token(email_id, "form")),
+        reply_token_hash=token_hash(hmac.email_token(email_id, "reply")),
+        link_expires_at=now + timedelta(days=settings["mailing.link_validity_days"]),  # provisional
+        message_id=new_message_id(),
+        status="queued",
+        queued_at=now,
+        settings_snapshot=settings_snapshot(settings, ignore_window),
+        created_by=user_id,
+        updated_by=user_id,
+    )
+    session.add(email)
+    session.flush()
+    return email
+
+
+# --- Tokens (DB F3, B9) --------------------------------------------------------------------------------------------
+
+
+def _token_for(hmac: Hmac, email_id: str, purpose: Literal["form", "reply"], stored: bytes) -> str | None:
+    """The token of the configured key that reproduces ``stored``, else None."""
+    for key_id in hmac.key_ids:
+        token = hmac.email_token(email_id, purpose, key_id)
+        if token_hash(token) == stored:
+            return token
+    return None
+
+
+def email_tokens(email: OnboardingEmail, hmac: Hmac) -> tuple[str, str]:
+    """``(form_token, reply_token)`` re-derived from the email id: each configured key is tried until ``token_hash``
+    equals the stored hash (a key rotation keeps the links); when no key matches, a new token of the current key is
+    derived and its hash stored."""
+    form = _token_for(hmac, email.id, "form", email.form_token_hash)
+    if form is None:
+        form = hmac.email_token(email.id, "form")
+        email.form_token_hash = token_hash(form)
+    reply = _token_for(hmac, email.id, "reply", email.reply_token_hash)
+    if reply is None:
+        reply = hmac.email_token(email.id, "reply")
+        email.reply_token_hash = token_hash(reply)
+    return form, reply
+
+
+def form_url(settings: Settings, form_token: str) -> str:
+    """``{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}`` (§24.3)."""
+    return f"{settings.public_base_url.rstrip('/')}{PUBLIC_FORM_PATH}{form_token}"
+
+
+def reply_address(settings: Settings, reply_token: str) -> str:
+    """``plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, "onb-<token>")`` (§24.3); the file mailer's sender stands in
+    when neither is set and mail is written to files."""
+    base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
+    if base is None:
+        raise MailerNotConfiguredError("the reply address needs MAIL_FROM_ADDRESS or SMTP_USERNAME")
+    return plus_address(base, REPLY_TAG_PREFIX + reply_token)
+
+
+# --- Rendering (§24.3) ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RenderedEmail:
+    subject: str
+    html: str
+    text: str
+
+
+def _context(render_context: Mapping[str, Any], url: str, reply_to: str) -> OnboardingEmailContext:
+    return OnboardingEmailContext(
+        recipient_name=render_context["recipientName"],
+        airport_name=render_context["airportName"],
+        icao_code=render_context["icaoCode"],
+        form_url=url,
+        reply_to_address=reply_to,
+        cin=render_context["cin"],
+        gstin=render_context["gstin"],
+        sender_name=render_context["senderName"],
+        contact_email=render_context["contactEmail"],
+        contact_phone=render_context["contactPhone"],
+        website_url=render_context["websiteUrl"],
+    )
+
+
+def render_stored(
+    email: OnboardingEmail, *, form_url: str | None = None, reply_to: str | None = None, preview: bool = False
+) -> RenderedEmail:
+    """Renders a stored request / reminder: ``TEMPLATES[template_key][template_version]`` with ``render_context`` and
+    ``questions.get(render_context.questionnaireVersion)``; the text part is the converted HTML (B30).
+
+    ``preview=True`` (§10.3, B30): the context is validated with valid stand-ins, then the placeholders
+    ``https://••••`` / ``••••@••••`` are put in with ``model_copy`` — no real token or address is computed."""
+    if email.kind not in CYCLE_EMAIL_KINDS:
+        raise ValueError("bank notices are rendered from MS7 on")  # B30
+    template = TEMPLATES[email.template_key][email.template_version]
+    questionnaire = questions.get(email.render_context["questionnaireVersion"])
+    if preview:
+        context = _context(email.render_context, STAND_IN_FORM_URL, STAND_IN_REPLY_TO).model_copy(
+            update={"form_url": PREVIEW_FORM_URL, "reply_to_address": PREVIEW_REPLY_TO}
+        )
+    else:
+        context = _context(email.render_context, form_url, reply_to)
+    _, html = onboarding_emails.render_onboarding_email(email.template_key, context, questionnaire, template=template)
+    return RenderedEmail(subject=email.subject, html=html, text=html_to_text(html))
+
+
+# --- §10.1 list, §10.2 detail ----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EmailFilters:
+    airport_id: str | None = None
+    cycle_id: str | None = None
+    kind: tuple[str, ...] | None = None
+    status: tuple[str, ...] | None = None
+    triggered_by: tuple[str, ...] | None = None
+    has_bounces: bool | None = None
+    sent_from: date | None = None
+    sent_to: date | None = None
+
+
+def _bounced() -> Any:
+    return exists().where(
+        OnboardingEmailRecipient.email_id == OnboardingEmail.id, OnboardingEmailRecipient.bounced_at.is_not(None)
+    )
+
+
+def list_emails(
+    session: Session,
+    filters: EmailFilters,
+    sort: str,
+    page: int,
+    limit: int,
+    *,
+    can_see_deleted: bool,
+    timezone: str,
+    users: UserRefs,
+) -> Page[EmailListItem]:
+    """§10.1: emails of deleted airports only for users with ``records.delete``; tie-breaker ``id`` ascending."""
+    conditions: list[Any] = []
+    if not can_see_deleted:
+        conditions.append(OnboardingAirport.deleted_at.is_(None))
+    if filters.airport_id is not None:
+        conditions.append(OnboardingEmail.airport_id == filters.airport_id)
+    if filters.cycle_id is not None:
+        conditions.append(OnboardingEmail.cycle_id == filters.cycle_id)
+    if filters.kind:
+        conditions.append(OnboardingEmail.kind.in_(filters.kind))
+    if filters.status:
+        conditions.append(OnboardingEmail.status.in_(filters.status))
+    if filters.triggered_by:
+        conditions.append(OnboardingEmail.triggered_by.in_(filters.triggered_by))
+    if filters.has_bounces is not None:
+        conditions.append(_bounced() if filters.has_bounces else ~_bounced())
+    if filters.sent_from is not None:
+        conditions.append(OnboardingEmail.sent_at >= clock.day_bounds_utc(filters.sent_from, timezone)[0])
+    if filters.sent_to is not None:
+        conditions.append(OnboardingEmail.sent_at < clock.day_bounds_utc(filters.sent_to, timezone)[1])
+
+    def joined(query: Any) -> Any:
+        return query.join(OnboardingAirport, OnboardingAirport.id == OnboardingEmail.airport_id).where(*conditions)
+
+    total = session.scalar(joined(select(func.count()).select_from(OnboardingEmail)))
+    column = SORT_COLUMNS[sort.lstrip("-")]
+    order = column.desc() if sort.startswith("-") else column.asc()
+    emails = list(
+        session.scalars(
+            joined(select(OnboardingEmail)).order_by(order, OnboardingEmail.id).offset((page - 1) * limit).limit(limit)
+        )
+    )
+    items = mailing_service.email_list_items(session, emails, users)
+    return Page[EmailListItem].of(items, total=total, page=page, limit=limit)
+
+
+def visible_email(session: Session, email_id: str, *, can_see_deleted: bool) -> OnboardingEmail:
+    """Reads: 404 for an unknown email, and for one of a deleted airport unless the user has ``records.delete``."""
+    email = session.get(OnboardingEmail, email_id)
+    if email is None:
+        raise NotFound("email not found")
+    airport = session.get(OnboardingAirport, email.airport_id)
+    if airport.deleted_at is not None and not can_see_deleted:
+        raise NotFound("email not found")
+    return email
+
+
+def email_detail(session: Session, email: OnboardingEmail, users: UserRefs) -> EmailDetail:
+    """§4.4 ``EmailDetail``: addresses To first, then CC, each in the order written."""
+    session.flush()
+    [item] = mailing_service.email_list_items(session, [email], users)
+    rows = session.scalars(
+        select(OnboardingEmailRecipient)
+        .where(OnboardingEmailRecipient.email_id == email.id)
+        .order_by(
+            case({"to": 0, "cc": 1}, value=OnboardingEmailRecipient.role),
+            OnboardingEmailRecipient.created_at,
+            OnboardingEmailRecipient.id,
+        )
+    ).all()
+    return EmailDetail(
+        **item.model_dump(),
+        addresses=[
+            EmailAddress(
+                id=row.id,
+                role=row.role,
+                email_address=row.email_address,
+                recipient_id=row.recipient_id,
+                bounced_at=row.bounced_at,
+                bounce_reason=row.bounce_reason,
+            )
+            for row in rows
+        ],
+        approved_by=users(email.approved_by_user_id),
+        approved_at=email.approved_at,
+        discarded_by=users(email.discarded_by_user_id),
+        discarded_at=email.discarded_at,
+        discard_reason=email.discard_reason,
+        message_id=email.message_id,
+        link_expires_at=email.link_expires_at,
+        sending_started_at=email.sending_started_at,
+        last_error=email.last_error,
+        html_size_bytes=email.html_size_bytes,
+        settings_snapshot=email.settings_snapshot,
+        lock_version=email.lock_version,
+    )
+
+
+# --- §10.4 mark-sent, §10.5 requeue ----------------------------------------------------------------------------------
+
+
+def _email_label(airport: OnboardingAirport, email: OnboardingEmail) -> str:
+    return f"{airport.icao_code}: {email.kind} email"
+
+
+def _lock_email(session: Session, email_id: str, *, deleted_ok: bool) -> tuple[OnboardingAirport, OnboardingEmail]:
+    """Lock order (§3.6): the airport, the email's cycle, then the email ``FOR UPDATE``."""
+    from pyservices.modules.onboarding.services.airports import lock_airport
+
+    row = session.execute(
+        select(OnboardingEmail.airport_id, OnboardingEmail.cycle_id).where(OnboardingEmail.id == email_id)
+    ).first()
+    if row is None:
+        raise NotFound("email not found")
+    airport = lock_airport(session, row.airport_id, deleted_ok=deleted_ok)
+    if row.cycle_id is not None:
+        session.get(OnboardingCycle, row.cycle_id, with_for_update=True, populate_existing=True)
+    email = session.get(OnboardingEmail, email_id, with_for_update=True, populate_existing=True)
+    return airport, email
+
+
+def _record(
+    recorder: ChangeRecorder, airport: OnboardingAirport, email: OnboardingEmail, field: str, value: Any
+) -> None:
+    recorder.changed(EMAILS, email.id, _email_label(airport, email), field, getattr(email, field), value)
+    setattr(email, field, value)
+
+
+def mark_sent(
+    session: Session,
+    email_id: str,
+    lock_version: int,
+    recorder_for: Callable[[str], ChangeRecorder],
+    settings: Mapping[str, Any],
+    now: datetime,
+) -> OnboardingEmail:
+    """§10.4: only ``unknown`` (else 409 ``wrong_state``); ``sent``, ``sent_at = sending_started_at``; the mailing's
+    ``last_sent_at`` when later (not recorded, DB §10.6); recalculate. A deleted airport → 404 (B26)."""
+    from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
+
+    airport, email = _lock_email(session, email_id, deleted_ok=False)
+    check_and_bump(email, lock_version)
+    if email.status != "unknown":
+        raise WrongState("Only an email whose outcome is unknown can be marked as sent.")
+    recorder = recorder_for(airport.id)
+    _record(recorder, airport, email, "status", "sent")
+    _record(recorder, airport, email, "sent_at", email.sending_started_at)
+    email.updated_by = recorder.actor.user_id
+    mailing = mailing_service.lock_mailing(session, airport.id)
+    if email.sent_at is not None and (mailing.last_sent_at is None or email.sent_at > mailing.last_sent_at):
+        mailing.last_sent_at = email.sent_at
+    session.flush()
+    recalculate_airport(session, airport.id, now=now, settings=settings)
+    return email
+
+
+def requeue(
+    session: Session,
+    email_id: str,
+    lock_version: int,
+    recorder_for: Callable[[str], ChangeRecorder],
+    now: datetime,
+) -> OnboardingEmail:
+    """§10.5: only ``unknown`` or ``failed`` (else 409 ``wrong_state``); 409 ``not_mailable`` when the airport is
+    deleted or the request / reminder's cycle is not open. ``queued`` again with ``queued_at = now``, ``last_error``
+    cleared and ``ignoreWindow`` false; the tokens and ``message_id`` are kept (DB F3, B9)."""
+    airport, email = _lock_email(session, email_id, deleted_ok=True)
+    check_and_bump(email, lock_version)
+    if email.status not in ("unknown", "failed"):
+        raise WrongState("Only an email that failed or whose outcome is unknown can be queued again.")
+    if airport.deleted_at is not None:
+        raise HttpError(409, "not_mailable", "The airport is deleted.")
+    if email.kind in CYCLE_EMAIL_KINDS:
+        cycle = session.get(OnboardingCycle, email.cycle_id)
+        if cycle.status not in OPEN_CYCLE_STATUSES:
+            raise HttpError(409, "not_mailable", "The email's cycle is not open.")
+    recorder = recorder_for(airport.id)
+    _record(recorder, airport, email, "status", "queued")
+    _record(recorder, airport, email, "queued_at", now)
+    _record(recorder, airport, email, "last_error", None)
+    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": False}
+    email.updated_by = recorder.actor.user_id
+    session.flush()
+    return email

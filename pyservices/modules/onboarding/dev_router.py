@@ -12,6 +12,7 @@ admin-authenticated send and submission endpoints come later with the data model
 """
 
 import secrets
+import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -158,12 +159,18 @@ def send_test_email(
             context = context.model_copy(update={"reply_to_address": reply_to})
 
         subject, html = render_onboarding_email(body.variant, context)
-        email = OutgoingEmail(to=list(body.to), subject=TEST_SUBJECT_PREFIX + subject, html=html, reply_to=reply_to)
+        email = OutgoingEmail(
+            to=list(body.to),
+            subject=TEST_SUBJECT_PREFIX + subject,
+            html=html,
+            message_id=f"<{uuid.uuid4().hex}@pyservices.simplyfly>",  # as API §24.1 (B30)
+            reply_to=reply_to,
+        )
         mailer = get_mailer(settings)
         message_id = mailer.send(email)
     except MailerNotConfiguredError as exc:
         raise ApiError(503, f"mail backend not configured: {exc}") from exc
-    except MailerError as exc:
+    except MailerError as exc:  # MailSendError: its text is the stage, code and class only (B30)
         raise ApiError(502, str(exc)) from exc
 
     return SendTestEmailResponse(

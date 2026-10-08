@@ -26,3 +26,9 @@ class OnboardingSettings(BaseSettings):
 @lru_cache
 def get_onboarding_settings() -> OnboardingSettings:
     return OnboardingSettings()
+
+
+def company_settings() -> OnboardingSettings:
+    """Dependency for the routes that queue email (company values for ``render_context``, API §24.2); tests override
+    it so the developer's ``.env`` is never read."""
+    return get_onboarding_settings()

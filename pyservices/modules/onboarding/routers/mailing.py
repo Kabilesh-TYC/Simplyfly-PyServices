@@ -1,4 +1,4 @@
-"""Group 5 — Airport mailing and cycles (PRD API §9.1-§9.5, §9.7). §9.6 and §9.8 queue email and are MS4."""
+"""Group 5 — Airport mailing and cycles (PRD API §9); §9.6 and §9.8 queue email (MS4)."""
 
 from typing import Annotated
 
@@ -10,26 +10,54 @@ from pyservices.core.auth import require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
 from pyservices.core.exceptions import NotFound
+from pyservices.core.history import ChangeRecorder
 from pyservices.core.http import ApiRoute
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding.models import OnboardingAirport, OnboardingCycle
-from pyservices.modules.onboarding.routers.airports import PathId, Users, has_permission, recorder, recorder_for
+from pyservices.modules.onboarding.routers.airports import (
+    MODULE,
+    PathId,
+    Users,
+    has_permission,
+    recorder,
+    recorder_for,
+)
 from pyservices.modules.onboarding.schemas.common import AirportMailing, Cycle
+from pyservices.modules.onboarding.schemas.emails import EmailQueued
 from pyservices.modules.onboarding.schemas.mailing import (
     CycleCancel,
     CycleDetail,
     CycleList,
+    CycleStart,
+    CycleStarted,
     MailingPause,
     MailingResume,
     MailingUpdate,
+    ReminderRequest,
 )
 from pyservices.modules.onboarding.services import mailing as service
 from pyservices.modules.onboarding.services.airports import lock_airport, visible_airport
+from pyservices.modules.onboarding.settings import OnboardingSettings, company_settings
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
 Viewer = Annotated[AuthUser, Depends(require("view"))]
 MailingEditor = Annotated[AuthUser, Depends(require("airport_mailing.edit"))]
+ReminderSender = Annotated[AuthUser, Depends(require("reminders.send"))]
+Company = Annotated[OnboardingSettings, Depends(company_settings)]
+
+
+def email_recorder_for(request: Request, session: Session, reason: str | None) -> service.EmailRecorderFor:
+    """The change set of §9.6 / §9.8: ``admin_edit``, timeline = the airport, related = the queued email."""
+    return lambda airport_id, email_id: ChangeRecorder(
+        session,
+        module=MODULE,
+        actor=request.state.actor,
+        source="admin_edit",
+        reason=reason,
+        timeline=("airport", airport_id),
+        related=("email", email_id),
+    )
 
 
 def _view(session: Session, airport: OnboardingAirport) -> AirportMailing:
@@ -129,3 +157,42 @@ def cancel_cycle(
         clock.utcnow(),
     )
     return service.cycle_view(session, cycle)
+
+
+@router.post("/airports/{airport_id}/cycles", response_model=CycleStarted, status_code=202)
+def start_cycle(
+    airport_id: PathId, body: CycleStart, request: Request, session: DbSession, user: MailingEditor, company: Company
+) -> CycleStarted:
+    """§9.6: start a new cycle now; its request is queued (no SMTP call in a request)."""
+    cycle, email = service.start_cycle_now(
+        session,
+        str(airport_id),
+        user_id=request.state.actor.user_id,
+        recorder_for=email_recorder_for(request, session, body.reason),
+        settings=service.load_settings(session),
+        company=company,
+        now=clock.utcnow(),
+    )
+    return CycleStarted(cycle_id=cycle.id, email_id=email.id)
+
+
+@router.post("/airports/{airport_id}/send-reminder", response_model=EmailQueued, status_code=202)
+def send_reminder(
+    airport_id: PathId,
+    body: ReminderRequest,
+    request: Request,
+    session: DbSession,
+    user: ReminderSender,
+    company: Company,
+) -> EmailQueued:
+    """§9.8: queue a reminder now."""
+    email = service.send_reminder(
+        session,
+        str(airport_id),
+        user_id=request.state.actor.user_id,
+        recorder_for=email_recorder_for(request, session, body.reason),
+        settings=service.load_settings(session),
+        company=company,
+        now=clock.utcnow(),
+    )
+    return EmailQueued(email_id=email.id)

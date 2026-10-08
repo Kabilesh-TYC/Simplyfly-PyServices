@@ -8,10 +8,13 @@ The MySQL test-database fixtures (PRD database §14.1) are shared by tests/db/ a
 inside a transaction that is rolled back.
 """
 
+import secrets
 import smtplib
 from argparse import Namespace
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from email import message_from_bytes
+from email.policy import default as default_policy
 from pathlib import Path
 
 import pytest
@@ -20,8 +23,10 @@ from alembic.config import Config
 from sqlalchemy import Engine, bindparam, inspect, make_url, text
 from sqlalchemy.orm import Session
 
+from pyservices.core import crypto as crypto_module
 from pyservices.core import db
 from pyservices.core.config import _DB_NAME_RE, PROJECT_ROOT, Settings, get_settings
+from pyservices.core.crypto import Hmac
 from pyservices.core.db import VERSION_TABLE, make_engine
 from pyservices.core.ids import new_id
 
@@ -41,18 +46,33 @@ def _block_smtp(monkeypatch):
 
 
 class FakeSMTP:
-    """Stands in for smtplib.SMTP. `script` holds exceptions to raise from send_message, one per connection."""
+    """Stands in for smtplib.SMTP with the step-by-step calls the mailer makes (``mail``, ``rcpt``, ``data``).
+
+    ``script`` holds exceptions to raise from ``data``, one per connection; ``errors`` maps a call (``connect``,
+    ``starttls``, ``login``, ``mail``, ``rcpt``, ``data``, ``quit``) to the exception it raises; ``replies`` maps
+    ``mail`` / ``data`` to a reply code and ``rcpt`` to a code or ``{address: code}``. ``sent`` holds the parsed
+    messages the server accepted."""
 
     instances: list["FakeSMTP"] = []
     script: list[BaseException | None] = []
     login_error: BaseException | None = None
+    errors: dict[str, BaseException] = {}
+    replies: dict[str, object] = {}
 
     def __init__(self, host, port, timeout=None):
         self.host, self.port, self.timeout = host, port, timeout
         self.calls: list[str] = []
         self.sent = []
         self.login_args = None
+        self.mail_from = None
+        self.rcpt_to: list[str] = []
         FakeSMTP.instances.append(self)
+        self._raise("connect")
+
+    def _raise(self, call):
+        error = FakeSMTP.errors.get(call)
+        if error is not None:
+            raise error
 
     def ehlo(self):
         self.calls.append("ehlo")
@@ -60,22 +80,42 @@ class FakeSMTP:
     def starttls(self, context=None):
         assert context is not None
         self.calls.append("starttls")
+        self._raise("starttls")
 
     def login(self, user, password):
         self.calls.append("login")
         self.login_args = (user, password)
         if FakeSMTP.login_error:
             raise FakeSMTP.login_error
+        self._raise("login")
 
-    def send_message(self, msg):
-        self.calls.append("send_message")
+    def mail(self, sender):
+        self.calls.append("mail")
+        self._raise("mail")
+        self.mail_from = sender
+        return FakeSMTP.replies.get("mail", 250), b"ok"
+
+    def rcpt(self, address):
+        self.calls.append("rcpt")
+        self._raise("rcpt")
+        self.rcpt_to.append(address)
+        reply = FakeSMTP.replies.get("rcpt", 250)
+        return (reply.get(address, 250) if isinstance(reply, dict) else reply), b"ok"
+
+    def data(self, msg):
+        self.calls.append("data")
         error = FakeSMTP.script.pop(0) if FakeSMTP.script else None
         if error:
             raise error
-        self.sent.append(msg)
+        self._raise("data")
+        code = FakeSMTP.replies.get("data", 250)
+        if code == 250:
+            self.sent.append(message_from_bytes(msg, policy=default_policy))
+        return code, b"queued"
 
     def quit(self):
         self.calls.append("quit")
+        self._raise("quit")
 
     def close(self):
         self.calls.append("close")
@@ -83,7 +123,7 @@ class FakeSMTP:
 
 @pytest.fixture
 def fake_smtp(monkeypatch):
-    FakeSMTP.instances, FakeSMTP.script, FakeSMTP.login_error = [], [], None
+    FakeSMTP.instances, FakeSMTP.script, FakeSMTP.login_error, FakeSMTP.errors, FakeSMTP.replies = [], [], None, {}, {}
     monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
     return FakeSMTP
 
@@ -97,6 +137,15 @@ def _no_app_database(monkeypatch):
     monkeypatch.setattr(db, "get_settings", lambda: settings)
     yield
     db.get_engine.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def test_hmac(monkeypatch) -> Hmac:
+    """Safety net: ``crypto.get_hmac()`` (email tokens, account fingerprints) uses a generated test key, never the
+    developer's ``HMAC_KEYS``."""
+    keys = Hmac([("t1", secrets.token_bytes(32))])
+    monkeypatch.setattr(crypto_module, "get_hmac", lambda: keys)
+    return keys
 
 
 # --- The MySQL test database (PRD database §14.1) -------------------------------------------------------------------

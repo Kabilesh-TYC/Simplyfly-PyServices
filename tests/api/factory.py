@@ -192,7 +192,15 @@ class Data:
         return file
 
     def setting(self, key: str, value: Any) -> None:
-        self._flush(CoreSetting(id=new_id(), module="onboarding", setting_key=key, value=value))
+        """Stores the setting (a second call for the same key changes the value)."""
+        row = self.session.scalar(
+            select(CoreSetting).where(CoreSetting.module == "onboarding", CoreSetting.setting_key == key)
+        )
+        if row is None:
+            self._flush(CoreSetting(id=new_id(), module="onboarding", setting_key=key, value=value))
+        else:
+            row.value = value
+            self.commit()
 
     # --- History ------------------------------------------------------------------------------------------------
 

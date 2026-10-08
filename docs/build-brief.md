@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.8.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.6 |
+| Version | 1.9.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.8 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -521,33 +521,71 @@ Commit: `Add Excel import (preview, decisions, apply, cancel)`.
 ### MS4 — Worker, scheduler, sender, emails
 
 ```text
-Build milestone MS4 of docs/prd-api.md (§27 table). This task explicitly brings scheduling and the worker process
-into scope.
+Build milestone MS4 of docs/prd-api.md (§27 table): the worker, the scheduler and sender jobs, queueing, the emails
+group, the jobs endpoints, and §9.6 / §9.8. This task explicitly brings scheduling and the worker process into scope.
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets, never send real email — tests use
-the file mailer —, no network in tests except the local MySQL test database, uv only, ruff 120, do not commit).
-Follow the PRD literally; use the DB layer as built and never change the schema (API §0 rule 6). Do not ask me about
-anything the PRDs specify; stop and report section numbers for genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets or the SMTP password, never send real
+email: tests use FakeMailer or the file mailer, no network in tests except the local MySQL test database, uv only,
+ruff 120, do not commit). Follow the PRD literally: paths, fields, types, status codes, error codes and side effects
+exactly as written; do not add or leave out anything. The DB layer, MS1, MS2 and MS3 are committed: use their models,
+core services, core/http.py, core/auth.py and the MS2 services as they are. Never change the schema, a model or a core
+service's behaviour (API §0 rule 6) except the §24.3 mailer rework, which the PRD orders; if something else seems to
+need it, stop and report. Do not ask me about anything the PRDs specify; stop and report section numbers for genuine
+gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.4, §9.6, §9.8, §10 (emails group), §22 (dev routes and jobs), §23.1–§23.3,
-§24.1–§24.3 (queueing, render_context, rendering/sending, Gmail SMTP behind the Mailer interface, template version map,
-questionnaire by recorded version), §25 (jobs: scheduler, sender), §27. DB PRD §0.1 (F3, F4, F7), §8.3, §8.5–§8.7,
-§10.12, §11 (mailing.* and reminders.* settings).
+Read first:
+- prd-api.md "Changes in v2.3.7", §0, §0.1, §3 (all, incl. the §3.6 lock order), §4.2 (blockers), §4.4 (Cycle,
+  EmailListItem, EmailDetail), §9 (§9.6 and §9.8 are built now; §9.1-§9.5 and §9.7 exist), §10, §22, §23.1-§23.3,
+  §24.1-§24.3, §25 (worker, scheduler, sender, emails, jobs, and the B9, B11, B17 rule tests), §27.
+- prd-database.md §0.1 (F3, F4, F7), §8.3, §8.5-§8.7, §10.1, §10.4 (Hmac.email_token, token_hash), §10.6, §10.12,
+  §11 (mailing.*, reminders.*, bounce.*, template.active).
+- The code you build on: core/jobs.py (JOBS, JobContext, run_job, queue_manual_run, HasWork), core/mailer.py and
+  tests/test_mailer.py (reworked per §24.3), core/crypto.py, core/addressing.py (plus_address), core/templates.py
+  (render_email, html_size_bytes), core/permissions.py (jobs.run capability), core/clock.py; modules/onboarding/
+  models.py, emails.py (render_onboarding_email, SUBJECT), context.py (OnboardingEmailContext), questions/ (get,
+  CURRENT), settings.py (OnboardingSettings), dev_router.py, jobs/scheduler.py (recalculate_airport,
+  reminder_limit_applies), services/mailing.py (window functions, todays_counted_addresses, email_list_items,
+  cycle views), services/status.py (usable, blockers), services/recipients.py (apply_recipient_rules = §8.8);
+  routers/mailing.py and routers/airports.py (patterns); tests/conftest.py and tests/api/conftest.py.
 
-Build exactly: worker.py (loop, has_work, run_job), jobs/scheduler.py (steps 1, 2, 2a, 4, 5; recalculate_airport
-and the window functions in services/mailing.py exist from MS2 — use them), jobs/sender.py, services/emails.py (queue_email),
-the §9.6 start-cycle-now and §9.8 send-reminder endpoints, the §10 emails endpoints (list, detail, preview re-rendered
-with tokens shown as ••••, mark-sent, requeue), §22 jobs endpoints and the dev routes, the core/mailer.py rework of
-§24.3 (one attempt, the given Message-ID, MailSendError; update tests/test_mailer.py to it) and FakeMailer in
-tests/fakes.py.
+Build exactly:
+- services/emails.py: queue_email (§24.1, §24.2), the render function shared by the sender and the preview (§24.3),
+  and the §10 services. TEMPLATES has `reply` and `link` only (B30: bank_notice is MS7).
+- core/mailer.py rework (§24.3): OutgoingEmail gains cc, text, message_id, reply_to; one attempt with the step-by-step
+  smtplib calls; MailSendError(stage, smtp_code, temporary, error_class) with no server text, addresses or password;
+  the given Message-ID exactly; QUIT failure after accepted data = success. Update tests/test_mailer.py to it and
+  the dev test-email route per B30. FakeMailer in tests/fakes.py.
+- core/templates.py: html_to_text (B30, the §23.5 step 1 method), used for every text part now and by MS5 later.
+- jobs/scheduler.py: the job, steps 1, 2, 2a, 4, 5 around the existing recalculate_airport (step 3), one transaction
+  per airport that first locks the airport row; B11 per-airport failures; history only for the D15/B7 events.
+- jobs/sender.py: §23.3 steps 1-5 exactly, incl. both commits, the B9 outcome table (unknown is never retried and
+  stops the run), the limits, the window, address resolution with use_cc, and tokens re-derived from the email id.
+- worker.py (pyservices-worker entry already in pyproject): §23.1 loop, cadence, has_work per the table, manual runs
+  first, SIGINT/SIGTERM, start-up checks, and the B30 registry with scheduler and sender only.
+- Endpoints: §9.6, §9.8, §10.1-§10.5, §22 jobs endpoints (confirmed superadmin with jobs.run). The dev routes stay as
+  they are apart from the B30 message_id change.
 
-Tests per §25 (scheduler and sender cases, and the v2.2 rules B9, B11, B17 that concern §9, §23.2, §23.3) + the MS4
-demo end-to-end (first emails land in the file
-mailbox; limits and window hold; a stuck email becomes `unknown` and is never resent).
+Tests, in tests/ (FakeMailer by default; one end-to-end test through the file mailer under tmp_path):
+- §25 "For every endpoint", for each new endpoint: success and shape; 403; 404; one 422; every 409 listed for it in
+  the PRD order; the history rows it writes; no-store and X-Request-ID. §9.6 / §9.8 races: two calls give one cycle /
+  one reminder (lock order).
+- Scheduler: one test per step 1, 2, 2a, 4 (request and reminder, ignoreWindow rules, no addresses → §8.8 step 2), the
+  summary counts, B11 (one airport raising does not stop the others), and that it writes no field-level history.
+- Sender: each row of the §23.3 outcome table via FakeMailer errors; stuck `sending` → `unknown`; window and blackout
+  skip unless ignoreWindow; paused skip; withdrawn cases; daily and hourly limits stop the run; send_order; the same
+  tokens and message_id on every attempt (B9); render_failed on a render error and on HTML over 90 000 bytes.
+- Mailer: the stage of each failure, temporary vs permanent, no server text in the exception, QUIT after data.
+- Worker: has_work per job, no run row without work, manual runs first, an unregistered job's manual run stays queued.
+- Emails group: filters and sort, deleted airports only with records.delete, preview placeholders and CSP header and
+  ?format=text, no access log, mark-sent and requeue rules (tokens and message_id kept).
+- The MS4 demo, end to end: an airport with recipients; the scheduler starts a cycle; the sender delivers through the
+  file mailer (the .eml has the stored Message-ID, To/Cc, Reply-To +onb- address); the daily limit and the window
+  hold; a `sending` email older than 10 minutes becomes `unknown` and is never resent.
 
-Done when: `uv run pytest` and ruff green; no test opens a network socket.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green), no test opens a network socket, and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add worker, scheduler, sender and emails API`.
@@ -569,6 +607,8 @@ created as `queued`), §25 (inbox reader and parser cases), §27. DB PRD §8.8�
 
 Build exactly: core/imap.py, jobs/inbox_reader.py, jobs/matching.py, jobs/parsing.py (rules parser), the §13 and §14
 endpoints and services. AI fallback is MS9: where §23.5 calls it, use the "rules only" path.
+Reuse core/templates.py html_to_text (MS4) for §23.5 step 1, and register inbox_reader in the worker registry
+(B30).
 
 Tests per §25 (all parser fixtures listed, inbox reader cases) + the MS5 demo end-to-end (a reply .eml fixture becomes
 an answer set). Fixtures use example.com addresses and fake bank numbers only.
@@ -623,7 +663,9 @@ provider = none, carry-over, history only for carry-overs and notice-producing r
 template rules and draft wording), §25 (bank cases and v2.1 rules), §27. DB PRD §8.13, §8.14, §10.4, §10.6, §11
 (bank_validation.*).
 
-Build exactly §12, §23.7, the bank/ package, the bank_notice templates, with their tests.
+Build exactly §12, §23.7, the bank/ package, the bank_notice templates, with their tests. B30: also add
+bank_notice to TEMPLATES, its render branch in the sender and its preview (§10.3, masked values), and register
+bank_validation in the worker registry.
 
 Demo end-to-end: a name mismatch blocks confirm until acknowledged with a reason; a notice awaits approval and is
 sent only after approval.
@@ -679,7 +721,8 @@ airport actor without name/email), §23.5 (AI fallback hook), §23.6 (provider f
 masking always on, budget and cost, nothing stored), §23.8 (retention), §23.9 (re-encryption), §25, §27, §28.
 DB PRD §7.9, §10.4, §10.5, §10.11, §11 (ai.*, retention).
 
-Build exactly §18, §20, §21, §23.6 (core/ai/), §23.8, §23.9, the AI hook in parsing, with their tests.
+Build exactly §18, §20, §21, §23.6 (core/ai/), §23.8, §23.9, the AI hook in parsing, with their tests. B30:
+register retention_cleanup and reencryption in the worker registry.
 
 Demo end-to-end: the full bank export opens only with the shown password; a reply below the rules threshold is parsed
 via FakeAiProvider with masking (no real value reaches the fake); a budget-exceeded parse is flagged aiSkippedBudget.

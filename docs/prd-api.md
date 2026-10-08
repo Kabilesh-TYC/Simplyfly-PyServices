@@ -2,11 +2,25 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.8 (2026-10-08, decision B31; MS4 review, no endpoint or schema change)
+
+- Sender: a failure before the server saw the message for a reason outside the email (connect, TLS, login, MAIL FROM,
+  mailer or reply address not configured) puts the email back to `queued` without using an attempt and stops the run
+  (§23.3).
+- §9.6 on a deleted airport → 404 (B26), not `not_mailable`.
+
+### Changes in v2.3.7 (2026-10-08, decision B30; written before MS4, no endpoint or schema change)
+
+- The worker runs only the jobs built so far; the others are added by their milestones (§23.1).
+- `bank_notice` joins `TEMPLATES` with its files in MS7; the HTML-to-text helper is built once in MS4 (§24.1, §24.3).
+- Preview placeholders bypass the context's address and URL validation; the dev test-email route passes a
+  `message_id` (§24.3, §22).
 
 ### Changes in v2.3.6 (2026-10-08, decision B29; MS3 review, no endpoint or schema change)
 
@@ -1035,7 +1049,7 @@ code); recalculates (a send that fell due is due now; window still applies). **2
 ### 9.6 `POST /airports/{id}/cycles` — start a new cycle now
 
 Body `{ reason: string }`. First locks the airport row (§3.6); the checks run after the lock, so two clicks or a
-click racing the scheduler give one cycle and one 409 `cycle_open`. Checks in this order → 409: `not_mailable` (deleted, inactive or not contactable) ·
+click racing the scheduler give one cycle and one 409 `cycle_open`. Checks in this order → 409: `not_mailable` (inactive or not contactable; a deleted airport → 404, B26/B31) ·
 `cycle_open` · `paused` · `no_to_recipient` (no usable `to` and `bounce.no_to_action = pause_airport`, or no usable
 recipient at all) · `mailing_disabled` · `daily_limit` (today's addresses — To + CC of emails in
 `sending`/`sent`/`unknown` with `sending_started_at` since local midnight — + the airport's usable addresses >
@@ -1884,6 +1898,11 @@ for `reencryption`.
 - Start-up: the worker refuses to start without `DATABASE_URL`, `NODE_DB_NAME`, `ENCRYPTION_KEYS`, `HMAC_KEYS`
   (DB §3, B16).
 - Settings are read fresh at the start of every run (`SettingsService`).
+- **Built jobs only (B30):** `worker.py` holds a registry job → (`has_work`, job function). A milestone registers its
+  job when it builds it: MS4 `scheduler`, `sender`; MS5 `inbox_reader`; MS7 `bank_validation`; MS9
+  `retention_cleanup`, `reencryption`. A job not in the registry gets no scheduled run, and its queued manual runs stay
+  `queued` (no run row is touched). `GET /jobs` still lists all six (`core.jobs.JOBS`), `nextScheduledAt` null for a
+  job not in the registry; `POST /jobs/{job}/run` queues for all six.
 
 ### 23.2 Scheduler job
 
@@ -1967,6 +1986,14 @@ updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle coun
       | `MailSendError` with `stage = 'data'` and no reply code (timeout or lost connection while or after sending the message data — it may have been delivered) | **`unknown`**, `last_error='smtp outcome unknown: <Class>'`; never retried automatically (a person marks it sent or requeues it, §10.4/§10.5); stops the run |
 
       `last_error` holds the SMTP code or the exception class only, never the server text (it can contain addresses).
+
+      **Not the email's fault (B31), before every row above:** a `MailSendError` with `stage` `connect`, `tls`,
+      `login` or `mail_from` (temporary or permanent), a `MailerNotConfiguredError` from the mailer, or the reply
+      address not configured (§24.3) → the email goes back to `queued` with `attempt_count` and `sending_started_at`
+      restored to their values before commit 1 (the attempt does not count; the recipient rows stay), `last_error =
+      'smtp <stage>: <code or Class>'` or `'mailer not configured'`; count `requeued`; **stop the run**. So a server
+      outage or a wrong password never fails an email, and an email that never reached the server never becomes
+      `unknown`. Any other exception from the mailer → `unknown` as the last row (its outcome cannot be known).
 5. Summary: `sent`, `failed`, `requeued`, `unknown`, `skippedWindow`, `skippedPaused`, `stuckToUnknown`,
    `limitReached` (0/1).
 
@@ -2296,7 +2323,9 @@ Never tokens, URLs with tokens, or the `+onb-` address.
   `questions.get(render_context.questionnaireVersion)` (never `CURRENT` for a stored email). Subject: request = `emails.SUBJECT`; reminder =
   `"Reminder: " + emails.SUBJECT`.
 - notice: `bank_notice.html.j2` / `.txt.j2`; subject `"Please check your bank account details – {airportName}"`.
-- Text part: the `.txt.j2` where it exists, else the HTML converted to text (§23.5 step 1 method).
+- Text part: the `.txt.j2` where it exists, else the HTML converted to text (§23.5 step 1 method). B30: no `.txt.j2`
+  exists for `reply` / `link`, so their text part is always the converted HTML; the conversion is one function,
+  `core/templates.py: html_to_text(html) -> str`, built in MS4 and reused by the MS5 parser (§23.5 step 1).
 - `core/mailer.py` `OutgoingEmail` gains `cc: list[str]`, `text: str | None`, `message_id: str`, `reply_to: str`; the
   SMTP and file mailers set `Message-ID` (**exactly the given value**; they no longer generate one), `Reply-To`, `To`,
   `Cc`, `From` (`MAIL_FROM_NAME <address>`), `Date`.
@@ -2311,7 +2340,15 @@ Never tokens, URLs with tokens, or the `+onb-` address.
   behaviour.
   The sender calls only the `Mailer` interface (Gmail SMTP for now, §2 "Mail"; file mailer in development/tests); the
   SMTP password is never logged, and SMTP error texts are not logged (class name / SMTP code only, §23.3).
-- Preview (§10.3) renders the same way with `form_token`/`reply_token` placeholders `••••`.
+- Preview (§10.3) renders the same way with `form_token`/`reply_token` placeholders `••••`. B30:
+  `OnboardingEmailContext` validates `reply_to_address` as an email address, which `••••@••••` is not, so the preview
+  validates the context with the stored `render_context` and syntactically valid stand-ins
+  (`https://example.invalid/f`, `r@example.invalid`), then `model_copy(update=…)` sets `form_url = "https://••••"` and
+  `reply_to_address = "••••@••••"` before rendering (no real token or address is ever computed for a preview).
+- **`bank_notice` (B30):** its `TEMPLATES` entry, its `.html.j2` / `.txt.j2` files, its render branch in the sender and
+  its preview are built in MS7 with the §24.4 wording. Until then no notice exists (only MS7 queues them).
+- **Dev test-email route (B30):** with the mailer rework it builds `message_id` as §24.1 and passes it; a
+  `MailSendError` keeps the route's existing 502 response, whose text is the error's stage, code and class only.
 
 ### 24.4 `bank_notice` v1 wording (draft — client approval needed before go-live)
 

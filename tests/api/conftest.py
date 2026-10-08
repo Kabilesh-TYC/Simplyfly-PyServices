@@ -31,10 +31,22 @@ from pyservices.core.models.core import CoreAdminPermission, CoreSuperadmin
 from pyservices.core.node_admins import NodeAdminDirectory
 from pyservices.core.storage import FileService, LocalBlobStore, get_file_service
 from pyservices.main import create_app
+from pyservices.modules.onboarding.settings import OnboardingSettings, company_settings
 
 from .factory import Data
 
 SECRET = "pyservices-api-tests-only-secret-" + "0123456789abcdef" * 3  # for tests only; never a real key
+
+# Company values of queued emails (API §24.2); invented, never the developer's ONBOARDING_* settings.
+COMPANY = OnboardingSettings(
+    _env_file=None,
+    cin="TEST-CIN-0001",
+    gstin="TEST-GSTIN-0001",
+    sender_name="Test Sender",
+    contact_email="onboarding@example.com",
+    contact_phone="+91 00000 00000",
+    website_url="https://example.com",
+)
 
 
 def make_settings(**values: Any) -> Settings:
@@ -123,6 +135,7 @@ def make_db_app(
         app = create_app(make_settings(**settings))
         app.dependency_overrides[get_session] = override_session
         app.dependency_overrides[get_node_admins] = override_node_admins
+        app.dependency_overrides[company_settings] = lambda: COMPANY
         return app
 
     return build

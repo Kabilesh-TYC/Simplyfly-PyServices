@@ -5,13 +5,16 @@ css-inline so clients that strip ``<style>`` (Gmail app, Outlook) still get the 
 ``@media`` rules are kept in ``<style>`` for clients that support them.
 """
 
+import html as html_module
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import css_inline
+import nh3
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 CORE_TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -88,3 +91,15 @@ def render_email(template: str, context: Mapping[str, Any], *, template_dirs: Se
             extra={"template": template, "size_bytes": size, "limit_bytes": GMAIL_CLIP_BYTES},
         )
     return html
+
+
+# §23.5 step 1: these tags end a line of text.
+_LINE_BREAKS = re.compile(r"<br\s*/?>|</p\s*>|</tr\s*>|</div\s*>", re.IGNORECASE)
+
+
+def html_to_text(html: str) -> str:
+    """HTML converted to text (PRD API §23.5 step 1, B30): ``<br>``, ``</p>``, ``</tr>`` and ``</div>`` become
+    newlines, then ``nh3.clean(html, tags=set())`` drops every tag (and the content of ``<script>`` / ``<style>``),
+    then ``html.unescape``. The text part of every outgoing email (§24.3) and the parser's text of an HTML-only reply
+    (MS5)."""
+    return html_module.unescape(nh3.clean(_LINE_BREAKS.sub("\n", html), tags=set()))

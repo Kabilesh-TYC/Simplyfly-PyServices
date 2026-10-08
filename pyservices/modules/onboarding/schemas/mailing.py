@@ -43,3 +43,22 @@ class CycleList(CamelModel):
 
 class CycleDetail(Cycle):
     emails: list[EmailListItem]  # oldest first
+
+
+class CycleStart(RequestModel):
+    """§9.6."""
+
+    reason: Reason
+
+
+class CycleStarted(CamelModel):
+    """202 of §9.6."""
+
+    cycle_id: str
+    email_id: str
+
+
+class ReminderRequest(RequestModel):
+    """§9.8."""
+
+    reason: Reason | None = None

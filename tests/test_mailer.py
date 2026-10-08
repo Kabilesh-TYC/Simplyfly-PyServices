@@ -1,3 +1,6 @@
+"""The mailers (PRD API §24.3, B9): one SMTP attempt with the step-by-step calls, the given Message-ID, To / Cc /
+Reply-To / From / Date, a ``MailSendError`` with the stage and no server text, and QUIT after accepted data."""
+
 import logging
 import smtplib
 from email import message_from_bytes
@@ -8,13 +11,33 @@ import pytest
 from pydantic import SecretStr
 
 from pyservices.core.config import PROJECT_ROOT, Settings
-from pyservices.core.mailer import FileMailer, MailerError, OutgoingEmail, SmtpMailer, get_mailer
+from pyservices.core.mailer import (
+    FileMailer,
+    MailerError,
+    MailerNotConfiguredError,
+    MailSendError,
+    OutgoingEmail,
+    SmtpMailer,
+    get_mailer,
+)
 
 PASSWORD = "abcd efgh ijkl mnop"  # app-password shaped
+SERVER_TEXT = b"5.1.1 <one@airport.test> secret server text"
+MESSAGE_ID = "<0123456789abcdef0123456789abcdef@pyservices.simplyfly>"
 EMAIL = OutgoingEmail(
     to=["one@airport.test", "two@Example.test"],
     subject="Partnering in India’s Aviation Boom",
     html="<!DOCTYPE html><html><body><p>Hello ’ world</p></body></html>",
+    message_id=MESSAGE_ID,
+    reply_to="reply@simplyfly.test",
+)
+WITH_CC_AND_TEXT = OutgoingEmail(
+    to=["one@airport.test"],
+    cc=["cc@airport.test"],
+    subject="Subject",
+    html="<p>Hello</p>",
+    text="Hello",
+    message_id=MESSAGE_ID,
     reply_to="reply@simplyfly.test",
 )
 
@@ -28,7 +51,6 @@ def smtp_mailer(**overrides) -> SmtpMailer:
         from_name="SIMPLYFLY.AERO",
         from_address=None,
         timeout=7,
-        retry_delay=0,
     )
     return SmtpMailer(**{**values, **overrides})
 
@@ -36,13 +58,20 @@ def smtp_mailer(**overrides) -> SmtpMailer:
 def assert_headers(msg):
     assert parseaddr(msg["From"]) == ("SIMPLYFLY.AERO", "sender@simplyfly.test")
     assert msg["To"] == "one@airport.test, two@Example.test"
+    assert msg["Cc"] is None
     assert msg["Subject"] == EMAIL.subject
     assert msg["Reply-To"] == "reply@simplyfly.test"
     assert msg["Date"]
-    assert msg["Message-ID"].startswith("<") and msg["Message-ID"].endswith("@simplyfly.test>")
+    assert msg["Message-ID"] == MESSAGE_ID  # exactly the given value
     assert msg["Content-Type"] == 'text/html; charset="utf-8"'
-    assert not msg.is_multipart()  # HTML only
+    assert not msg.is_multipart()  # no text part given: HTML only
     assert msg.get_content().rstrip("\r\n") == EMAIL.html  # .eml files use CRLF line endings
+
+
+def send_failure(email: OutgoingEmail = EMAIL) -> MailSendError:
+    with pytest.raises(MailSendError) as info:
+        smtp_mailer().send(email)
+    return info.value
 
 
 def test_smtp_send_happy_path(fake_smtp, caplog):
@@ -51,21 +80,34 @@ def test_smtp_send_happy_path(fake_smtp, caplog):
 
     [conn] = fake_smtp.instances
     assert (conn.host, conn.port, conn.timeout) == ("smtp.gmail.com", 587, 7)
-    assert conn.calls.index("starttls") < conn.calls.index("login") < conn.calls.index("send_message")
-    assert conn.calls[-2:] == ["quit", "close"]
+    assert conn.calls == ["ehlo", "starttls", "ehlo", "login", "mail", "rcpt", "rcpt", "data", "quit", "close"]
     assert conn.login_args == ("sender@simplyfly.test", PASSWORD)
+    assert conn.mail_from == "sender@simplyfly.test"
+    assert conn.rcpt_to == ["one@airport.test", "two@Example.test"]
     [msg] = conn.sent
     assert_headers(msg)
-    assert msg["Message-ID"] == message_id
+    assert message_id == MESSAGE_ID
 
     [record] = [r for r in caplog.records if r.name == "pyservices.core.mailer"]
     assert record.levelno == logging.INFO
-    assert record.message_id == message_id
+    assert record.message_id == MESSAGE_ID
     assert record.recipient_count == 2
     assert record.recipient_domains == ["airport.test", "example.test"]
     assert "one@airport.test" not in caplog.text
     assert PASSWORD not in caplog.text
     assert "Hello" not in caplog.text  # no HTML body in logs
+
+
+def test_cc_and_text_part(fake_smtp):
+    smtp_mailer().send(WITH_CC_AND_TEXT)
+    [conn] = fake_smtp.instances
+    assert conn.rcpt_to == ["one@airport.test", "cc@airport.test"]  # Cc addresses are recipients too
+    [msg] = conn.sent
+    assert msg["To"] == "one@airport.test" and msg["Cc"] == "cc@airport.test"
+    assert msg.get_content_type() == "multipart/alternative"
+    plain, html = msg.iter_parts()
+    assert plain.get_content_type() == "text/plain" and plain.get_content().rstrip("\r\n") == "Hello"
+    assert html.get_content_type() == "text/html" and html.get_content().rstrip("\r\n") == "<p>Hello</p>"
 
 
 def test_from_address_overrides_username(fake_smtp):
@@ -74,55 +116,85 @@ def test_from_address_overrides_username(fake_smtp):
     assert parseaddr(msg["From"]) == ("SIMPLYFLY.AERO", "desk@simplyfly.test")
 
 
-def test_retries_once_on_disconnect(fake_smtp, caplog):
-    fake_smtp.script = [smtplib.SMTPServerDisconnected("gone")]
+def test_one_attempt_only(fake_smtp):
+    fake_smtp.errors["data"] = smtplib.SMTPServerDisconnected("gone")
+    send_failure()
+    assert len(fake_smtp.instances) == 1  # no internal retry (the sender job retries, §23.3)
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "stage", "code", "temporary"),
+    [
+        ("connect", ConnectionRefusedError("refused"), "connect", None, True),
+        ("connect", smtplib.SMTPConnectError(421, SERVER_TEXT), "connect", 421, True),
+        ("connect", TimeoutError("timed out"), "connect", None, True),
+        ("starttls", smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server."), "tls", None, False),
+        ("starttls", smtplib.SMTPResponseException(454, SERVER_TEXT), "tls", 454, True),
+        ("login", smtplib.SMTPAuthenticationError(535, SERVER_TEXT), "login", 535, False),
+        ("login", smtplib.SMTPServerDisconnected("lost"), "login", None, True),
+        ("mail", smtplib.SMTPServerDisconnected("lost"), "mail_from", None, True),
+        ("rcpt", TimeoutError("timed out"), "rcpt", None, True),
+        ("data", smtplib.SMTPDataError(451, SERVER_TEXT), "data", 451, True),
+        ("data", smtplib.SMTPDataError(554, SERVER_TEXT), "data", 554, False),
+        ("data", smtplib.SMTPServerDisconnected("lost"), "data", None, True),
+        ("data", TimeoutError("timed out"), "data", None, True),
+    ],
+)
+def test_failure_stage_and_kind(fake_smtp, caplog, call, error, stage, code, temporary):
+    fake_smtp.errors[call] = error
     with caplog.at_level(logging.DEBUG):
-        message_id = smtp_mailer().send(EMAIL)
-
-    first, second = fake_smtp.instances
-    assert "close" in first.calls and not first.sent
-    assert [m["Message-ID"] for m in second.sent] == [message_id]  # same message, same Message-ID
-    assert PASSWORD not in caplog.text
-
-
-def test_retries_once_on_4xx_then_gives_up(fake_smtp):
-    fake_smtp.script = [smtplib.SMTPDataError(421, b"try later"), smtplib.SMTPDataError(421, b"try later")]
-    with pytest.raises(MailerError, match="SMTPDataError"):
-        smtp_mailer().send(EMAIL)
-    assert len(fake_smtp.instances) == 2
+        failure = send_failure()
+    assert (failure.stage, failure.smtp_code, failure.temporary) == (stage, code, temporary)
+    assert failure.error_class == type(error).__name__
+    assert failure.__context__ is None and failure.__cause__ is None  # nothing chains the server's exception
+    for text in (str(failure), caplog.text):
+        assert "secret server text" not in text and "one@airport.test" not in text and PASSWORD not in text
+    if call != "connect":  # a connection that was made is closed
+        assert fake_smtp.instances[0].calls[-1] == "close"
 
 
-def test_no_retry_on_5xx(fake_smtp):
-    fake_smtp.script = [smtplib.SMTPDataError(550, b"rejected")]
-    with pytest.raises(MailerError):
-        smtp_mailer().send(EMAIL)
-    assert len(fake_smtp.instances) == 1
+@pytest.mark.parametrize(
+    ("reply", "stage", "code", "temporary"),
+    [
+        ({"mail": 451}, "mail_from", 451, True),
+        ({"mail": 550}, "mail_from", 550, False),
+        ({"rcpt": 450}, "rcpt", 450, True),
+        ({"rcpt": 550}, "rcpt", 550, False),
+        ({"rcpt": {"one@airport.test": 450, "two@Example.test": 550}}, "rcpt", 450, False),
+        ({"data": 421}, "data", 421, True),
+        ({"data": 554}, "data", 554, False),
+    ],
+)
+def test_refusal_reply_codes(fake_smtp, reply, stage, code, temporary):
+    fake_smtp.replies.update(reply)
+    failure = send_failure()
+    assert (failure.stage, failure.smtp_code, failure.temporary) == (stage, code, temporary)
+    assert "data" not in fake_smtp.instances[0].calls or stage == "data"  # nothing sent after a refusal
 
 
-def test_auth_error_not_retried_and_explained(fake_smtp, caplog):
-    fake_smtp.login_error = smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
-    with caplog.at_level(logging.DEBUG), pytest.raises(MailerError, match="app password") as info:
-        smtp_mailer().send(EMAIL)
-
-    assert "2-Step Verification" in str(info.value)
-    assert len(fake_smtp.instances) == 1
-    assert fake_smtp.instances[0].calls[-1] == "close"
-    assert PASSWORD not in caplog.text
-    assert PASSWORD not in str(info.value)
+def test_one_refused_recipient_still_sends(fake_smtp):
+    fake_smtp.replies["rcpt"] = {"two@Example.test": 550}
+    assert smtp_mailer().send(EMAIL) == MESSAGE_ID
+    assert len(fake_smtp.instances[0].sent) == 1
 
 
-def test_connection_closed_when_send_fails(fake_smtp):
-    fake_smtp.script = [smtplib.SMTPDataError(554, b"nope")]
-    with pytest.raises(MailerError):
-        smtp_mailer().send(EMAIL)
-    assert fake_smtp.instances[0].calls[-1] == "close"
+def test_quit_failure_after_accepted_data_is_success(fake_smtp):
+    fake_smtp.errors["quit"] = smtplib.SMTPServerDisconnected("lost")
+    assert smtp_mailer().send(EMAIL) == MESSAGE_ID
+    assert fake_smtp.instances[0].calls[-2:] == ["quit", "close"]
+
+
+def test_mail_send_error_is_a_mailer_error():
+    error = MailSendError("rcpt", 450, True, "SMTPRecipientsRefused")
+    assert isinstance(error, MailerError)
+    assert str(error) == "SMTP rcpt failed (temporary, code 450, SMTPRecipientsRefused)"
 
 
 @pytest.mark.parametrize(
     "overrides", [{"username": None}, {"password": None}, {"password": SecretStr("")}], ids=["user", "pw", "blank"]
 )
 def test_smtp_without_credentials_raises_before_connecting(fake_smtp, overrides):
-    with pytest.raises(MailerError, match="SMTP_USERNAME and SMTP_PASSWORD"):
+    with pytest.raises(MailerNotConfiguredError, match="SMTP_USERNAME and SMTP_PASSWORD"):
         smtp_mailer(**overrides).send(EMAIL)
     assert fake_smtp.instances == []
 
@@ -131,11 +203,19 @@ def test_file_mailer_writes_parseable_eml(tmp_path):
     mailer = FileMailer(directory=tmp_path / "mail", from_address="sender@simplyfly.test")
     message_id = mailer.send(EMAIL)
 
+    assert message_id == MESSAGE_ID
     path = mailer.path_for(message_id)
     assert path.parent == tmp_path / "mail" and path.suffix == ".eml"
     msg = message_from_bytes(path.read_bytes(), policy=default_policy)
     assert_headers(msg)
-    assert msg["Message-ID"] == message_id
+
+
+def test_file_mailer_cc_and_text(tmp_path):
+    mailer = FileMailer(directory=tmp_path / "mail")
+    mailer.send(WITH_CC_AND_TEXT)
+    msg = message_from_bytes(mailer.path_for(MESSAGE_ID).read_bytes(), policy=default_policy)
+    assert (msg["To"], msg["Cc"], msg["Message-ID"]) == ("one@airport.test", "cc@airport.test", MESSAGE_ID)
+    assert msg.get_content_type() == "multipart/alternative"
 
 
 def _settings(**values) -> Settings:
@@ -169,6 +249,8 @@ def test_smtp_backend_without_credentials_starts_but_fails_on_send(fake_smtp):
     assert fake_smtp.instances == []
 
 
-def test_outgoing_email_needs_a_recipient():
+def test_outgoing_email_needs_a_recipient_and_a_message_id():
     with pytest.raises(ValueError):
-        OutgoingEmail(to=[], subject="s", html="<p>x</p>")
+        OutgoingEmail(to=[], subject="s", html="<p>x</p>", message_id=MESSAGE_ID)
+    with pytest.raises(ValueError):
+        OutgoingEmail(to=["a@example.com"], subject="s", html="<p>x</p>", message_id="")

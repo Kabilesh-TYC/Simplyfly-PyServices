@@ -4,7 +4,7 @@ The window functions are shared with the sender (MS4, B26): they take the time a
 and never an HTTP type. Local days and the window use setting ``mailing.timezone`` (B17).
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -16,6 +16,7 @@ from pyservices.core import clock
 from pyservices.core.exceptions import NotFound, WrongState
 from pyservices.core.history import ChangeRecorder
 from pyservices.core.http import HttpError
+from pyservices.core.ids import new_id
 from pyservices.core.locking import check_and_bump
 from pyservices.core.settings_registry import WEEKDAYS, SettingsService
 from pyservices.modules.onboarding.models import (
@@ -34,6 +35,7 @@ from pyservices.modules.onboarding.schemas.common import (
     RecipientCounts,
     TriggeredBy,
 )
+from pyservices.modules.onboarding.settings import OnboardingSettings
 from pyservices.modules.onboarding.settings_defs import MODULE, ONBOARDING_SETTINGS
 
 MAILING = "onboarding_airport_mailing"
@@ -426,3 +428,175 @@ def cancel_cycle(
     session.flush()
     recalculate_airport(session, airport.id, now=now, settings=settings)
     return cycle
+
+
+# --- §9.6 start a cycle now, §9.8 send a reminder now (queueing, MS4) -----------------------------------------------
+
+
+def lacks_recipient(counts: Mapping[str, int], settings: Mapping[str, Any]) -> bool:
+    """§9.6 ``no_to_recipient``: no usable ``to`` and ``bounce.no_to_action = pause_airport``, or no usable recipient
+    at all."""
+    no_to = counts["to"] == 0 and settings["bounce.no_to_action"] == "pause_airport"
+    return no_to or counts["to"] + counts["cc"] == 0
+
+
+def over_daily_limit(session: Session, counts: Mapping[str, int], settings: Mapping[str, Any], now: datetime) -> bool:
+    """§9.6 / §9.8 ``daily_limit``: today's counted addresses + the airport's usable addresses > the limit."""
+    counted = todays_counted_addresses(session, now, settings)
+    return counted + counts["to"] + counts["cc"] > settings["mailing.daily_limit"]
+
+
+def create_cycle(session: Session, airport: OnboardingAirport, user_id: str | None, now: datetime) -> OnboardingCycle:
+    """§9.6: ``cycle_number`` = max + 1, ``purpose`` = ``first_request`` when the airport has no cycle else
+    ``revalidation``, ``awaiting_answer``, ``started_at = now`` (the airport row is locked)."""
+    number = session.scalar(
+        select(func.max(OnboardingCycle.cycle_number)).where(OnboardingCycle.airport_id == airport.id)
+    )
+    cycle = OnboardingCycle(
+        id=new_id(),
+        airport_id=airport.id,
+        cycle_number=(number or 0) + 1,
+        purpose="first_request" if number is None else "revalidation",
+        status="awaiting_answer",
+        started_at=now,
+        created_by=user_id,
+        updated_by=user_id,
+    )
+    session.add(cycle)
+    session.flush()
+    return cycle
+
+
+def cycle_label(airport: OnboardingAirport, cycle: OnboardingCycle) -> str:
+    return f"{airport.icao_code}: cycle {cycle.cycle_number}"
+
+
+def record_cycle_started(recorder: ChangeRecorder, airport: OnboardingAirport, cycle: OnboardingCycle) -> None:
+    """The ``added`` row of a new cycle (§9.6, §23.2 step 4)."""
+    values = {
+        "cycle_number": cycle.cycle_number,
+        "purpose": cycle.purpose,
+        "status": cycle.status,
+        "started_at": cycle.started_at,
+    }
+    recorder.added(CYCLES, cycle.id, cycle_label(airport, cycle), values)
+
+
+# (airport id, related email id) -> the change set's recorder (timeline = the airport, related = the email)
+EmailRecorderFor = Callable[[str, str], ChangeRecorder]
+
+
+def start_cycle_now(
+    session: Session,
+    airport_id: str,
+    *,
+    user_id: str,
+    recorder_for: EmailRecorderFor,
+    settings: Mapping[str, Any],
+    company: OnboardingSettings,
+    now: datetime,
+) -> tuple[OnboardingCycle, OnboardingEmail]:
+    """§9.6: locks the airport row first (§3.6; a deleted airport → 404, B26 / B31), then checks, in this order → 409:
+    ``not_mailable`` (inactive or not contactable) · ``cycle_open`` · ``paused`` · ``no_to_recipient`` ·
+    ``mailing_disabled`` · ``daily_limit``. Creates the cycle, queues its request (admin, ``ignoreWindow``), clears
+    ``next_send_*``."""
+    from pyservices.modules.onboarding.services import status
+    from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
+    from pyservices.modules.onboarding.services.emails import queue_email
+
+    airport = lock_airport(session, airport_id)
+    if not airport.is_active or not airport.email_contactable:
+        raise HttpError(409, "not_mailable", "The airport cannot be mailed (inactive or not contactable).")
+    if open_cycle_of(session, airport.id, for_update=True) is not None:
+        raise HttpError(409, "cycle_open", "The airport already has an open cycle.")
+    mailing = lock_mailing(session, airport.id)
+    if status.is_paused(mailing, now):
+        raise HttpError(409, "paused", "The airport's mailing is paused.")
+    counts = status.usable_counts(session, airport.id)
+    if lacks_recipient(counts, settings):
+        raise HttpError(409, "no_to_recipient", "The airport has no usable To recipient.")
+    if not settings["mailing.enabled"]:
+        raise HttpError(409, "mailing_disabled", "Automatic mailing is switched off.")
+    if over_daily_limit(session, counts, settings, now):
+        raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
+    cycle = create_cycle(session, airport, user_id, now)
+    email = queue_email(
+        session,
+        kind="request",
+        airport=airport,
+        cycle=cycle,
+        triggered_by="admin",
+        user_id=user_id,
+        ignore_window=True,
+        settings=settings,
+        company=company,
+        now=now,
+    )
+    mailing.next_send_due_at, mailing.next_send_kind = None, None  # a scheduler field: not recorded (DB §10.6)
+    record_cycle_started(recorder_for(airport.id, email.id), airport, cycle)
+    session.flush()
+    return cycle, email
+
+
+def send_reminder(
+    session: Session,
+    airport_id: str,
+    *,
+    user_id: str,
+    recorder_for: EmailRecorderFor,
+    settings: Mapping[str, Any],
+    company: OnboardingSettings,
+    now: datetime,
+) -> OnboardingEmail:
+    """§9.8: locks the airport row, then the open cycle (§3.6); checks → 409: ``mailing_disabled`` · ``paused`` ·
+    ``no_open_cycle`` · ``already_queued`` · ``max_reminders`` · ``no_to_recipient`` · ``daily_limit``. Queues a
+    reminder (admin, ``ignoreWindow``); the cycle's ``reminders_sent += 1``, ``last_reminder_at = now`` (M7)."""
+    from pyservices.modules.onboarding.jobs.scheduler import reminder_limit_applies
+    from pyservices.modules.onboarding.services import status
+    from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
+    from pyservices.modules.onboarding.services.emails import CYCLE_EMAIL_KINDS, queue_email
+
+    airport = lock_airport(session, airport_id)
+    cycle = open_cycle_of(session, airport.id, for_update=True)
+    mailing = lock_mailing(session, airport.id)
+    if not settings["mailing.enabled"]:
+        raise HttpError(409, "mailing_disabled", "Automatic mailing is switched off.")
+    if status.is_paused(mailing, now):
+        raise HttpError(409, "paused", "The airport's mailing is paused.")
+    if cycle is None or cycle.status != "awaiting_answer":
+        raise HttpError(409, "no_open_cycle", "The airport has no cycle awaiting an answer.")
+    pending = session.scalar(
+        select(func.count()).where(
+            OnboardingEmail.cycle_id == cycle.id,
+            OnboardingEmail.kind.in_(CYCLE_EMAIL_KINDS),
+            OnboardingEmail.status.in_(("queued", "sending")),
+        )
+    )
+    if pending:
+        raise HttpError(409, "already_queued", "A request or reminder of this cycle is already waiting to be sent.")
+    if reminder_limit_applies(cycle, settings):
+        raise HttpError(409, "max_reminders", "The cycle has had the maximum number of reminders.")
+    counts = status.usable_counts(session, airport.id)
+    if lacks_recipient(counts, settings):
+        raise HttpError(409, "no_to_recipient", "The airport has no usable To recipient.")
+    if over_daily_limit(session, counts, settings, now):
+        raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
+    email = queue_email(
+        session,
+        kind="reminder",
+        airport=airport,
+        cycle=cycle,
+        triggered_by="admin",
+        user_id=user_id,
+        ignore_window=True,
+        settings=settings,
+        company=company,
+        now=now,
+    )
+    recorder = recorder_for(airport.id, email.id)
+    label = cycle_label(airport, cycle)
+    _set(recorder, CYCLES, cycle, label, "reminders_sent", cycle.reminders_sent + 1)
+    _set(recorder, CYCLES, cycle, label, "last_reminder_at", now)
+    cycle.updated_by = user_id
+    session.flush()
+    return email

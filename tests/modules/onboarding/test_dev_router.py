@@ -238,29 +238,35 @@ def test_smtp_backend_success(tmp_path, fake_smtp, caplog):
     assert "<!DOCTYPE" not in caplog.text  # no HTML body in logs
 
 
-def test_smtp_failure_is_502(tmp_path, fake_smtp, monkeypatch, caplog):
-    monkeypatch.setattr("pyservices.core.mailer.time.sleep", lambda _: None)  # skip the retry pause
-    # 421 is transient: one retry, then 502.
-    fake_smtp.script = [smtplib.SMTPDataError(421, b"4.7.0 try later"), smtplib.SMTPDataError(421, b"4.7.0 try later")]
+def test_smtp_failure_is_502(tmp_path, fake_smtp, caplog):
+    # One attempt (B9): a 4xx reply to the message data is a 502 at once; the text is stage, code and class only.
+    fake_smtp.replies["data"] = 421
     with caplog.at_level(logging.DEBUG):
         response = post(smtp_client(tmp_path))
 
     assert response.status_code == 502
-    assert "retrying once" in caplog.text  # logs were captured
+    assert len(fake_smtp.instances) == 1
+    assert "smtp_send_failed" in caplog.text  # logs were captured
     body = response.json()
     assert set(body) == {"error"}
-    assert "SMTPDataError" in body["error"]
+    assert body["error"] == "SMTP data failed (temporary, code 421, SMTPDataError)"
     assert "Traceback" not in response.text
     assert PASSWORD not in response.text and PASSWORD not in caplog.text
 
 
-def test_smtp_auth_failure_is_502_with_app_password_hint(tmp_path, fake_smtp, caplog):
+def test_smtp_auth_failure_is_502(tmp_path, fake_smtp, caplog):
     fake_smtp.login_error = smtplib.SMTPAuthenticationError(535, b"Username and Password not accepted")
     with caplog.at_level(logging.DEBUG):
         response = post(smtp_client(tmp_path))
     assert response.status_code == 502
-    assert "app password" in response.json()["error"]
+    assert response.json()["error"] == "SMTP login failed (permanent, code 535, SMTPAuthenticationError)"
+    assert "not accepted" not in response.text and "not accepted" not in caplog.text  # no server text
     assert PASSWORD not in response.text and PASSWORD not in caplog.text
+
+
+def test_message_id_is_generated_as_queued_emails(client):
+    data = post(client).json()
+    assert re.fullmatch(r"<[0-9a-f]{32}@pyservices\.simplyfly>", data["message_id"])
 
 
 def test_smtp_without_credentials_is_503(tmp_path, fake_smtp):
