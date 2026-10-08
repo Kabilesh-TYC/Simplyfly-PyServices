@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from typing import Any
 
 import jwt
@@ -20,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from pyservices.core import clock
 from pyservices.core import crypto as crypto_module
 from pyservices.core.auth import get_node_admins
 from pyservices.core.config import Settings
@@ -27,7 +29,7 @@ from pyservices.core.crypto import Crypto
 from pyservices.core.db import get_session
 from pyservices.core.ids import new_id
 from pyservices.core.logging import JsonFormatter
-from pyservices.core.models.core import CoreAdminPermission, CoreSuperadmin
+from pyservices.core.models.core import CoreAdminPermission, CoreFile, CoreSuperadmin
 from pyservices.core.node_admins import NodeAdminDirectory
 from pyservices.core.storage import FileService, LocalBlobStore, get_file_service
 from pyservices.main import create_app
@@ -216,3 +218,25 @@ def blob_store(db_app: FastAPI, db_session: Session, crypto: Crypto, tmp_path) -
     store = LocalBlobStore(tmp_path / "blobs")
     db_app.dependency_overrides[get_file_service] = lambda: FileService(db_session, store, crypto, "local", "")
     return store
+
+
+PDF = b"%PDF-1.4\n% test file\n"
+
+
+# --- MS5: attachments ----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store(db_session: Session, blob_store: LocalBlobStore, crypto: Crypto) -> Callable[..., CoreFile]:
+    """Saves an attachment file (encrypted, under the test blob store), deleted after 180 days unless linked."""
+
+    def save(data: bytes = PDF, filename: str = "slots.pdf") -> CoreFile:
+        files = FileService(db_session, blob_store, crypto, "local", "")
+        delete_after = clock.utcnow() + timedelta(days=180)
+        stored = files.save(
+            module="onboarding", purpose="attachment", filename=filename, data=data, delete_after=delete_after
+        )
+        db_session.commit()
+        return stored
+
+    return save

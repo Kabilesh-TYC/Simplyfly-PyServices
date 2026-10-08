@@ -1,0 +1,51 @@
+Dear Simplyfly team, here are our answers for Test Field Airport:
+
+1.1 Slot format (Yes/No, attach if specific): Yes
+
+1.2 Slot request email ID(s): slots@example.com
+
+1.3 Slot approval follow-up (Yes/No, contact number): Yes, +91 98765 43210
+
+1.4 PPR mandatory (Yes/No): No
+
+2.1 AOCC contact (email ID & phone): AOCC desk, aocc@example.com, 044 1234 5678
+
+2.2 Landing or parking restrictions: Maximum parking 48 hours on the general aviation apron.
+
+2.3 ATC and SATCO email ID & phone: ATC tower, atc@example.com, 0124 456 7890
+SATCO office, satco@example.com, 0124 456 7891
+
+2.4 Approved security team required (Yes/No, organizations): Yes
+Test Security Services, security@example.com, 98765 00001
+
+3.1 Ground Handling Agencies (GHAs): Test Handling Ltd, gha@example.com, 98765 00002
+
+3.2 Catering Providers: Test Catering, catering@example.com
+
+3.3 MRO service providers: Test MRO Works, 98765 00003
+
+4.1 Bank details for AAI & ANS charges:
+Account holder name: Test Airport Authority
+Bank name & branch: Test Bank, Main Branch
+Account number: 0012 3456 7890
+IFSC: ABCD0123456
+Billing email ID: billing@example.com
+
+4.2 Bank details for Landing, Parking & Housing charges:
+Account holder name: Test Airport Operator
+Bank name & branch: Test Bank, City Branch
+Account number: 1122334455
+IFSC: ABCD0654321
+Billing email ID: fees@example.com
+
+4.3 Bank details for other agency fees:
+Account holder name: Test Fuel Agency
+Bank name & branch: Test Bank, Airport Branch
+Account number: 5566778899
+IFSC: ABCD0111111
+Billing email ID: fuel@example.com
+
+Attachments (e.g. slot application format): please attach to this email.
+
+Regards,
+Test Airport Director

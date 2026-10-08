@@ -1,0 +1,29 @@
+1.1: Yes
+
+1.2: slots@example.com
+
+1.3: Yes 98765 43210
+
+1.4: No
+
+2.1: aocc@example.com
+
+2.2: 
+
+2.3: 
+
+2.4: No
+
+3.1: None
+
+3.2: 
+
+3.3: 
+
+4.1 (Account holder name, Bank name & branch, Account number, IFSC, Billing email ID): Test Airport Authority, Test Bank Main Branch, 0012345678, ABCD0123456, billing@example.com
+
+4.2 (Account holder name, Bank name & branch, Account number, IFSC, Billing email ID): 
+
+4.3 (Account holder name, Bank name & branch, Account number, IFSC, Billing email ID): 
+
+Attachments (e.g. slot application format): please attach to this email.

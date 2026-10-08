@@ -5,12 +5,14 @@ from pyservices.core.http import ApiRoute
 from pyservices.modules.onboarding.routers import (
     airports,
     emails,
+    files,
     history,
     imports,
     jobs,
     mailing,
     platform,
     recipients,
+    replies,
 )
 
 # Mounted at /api/v1/onboarding; includes the group routers (PRD API §2).
@@ -22,4 +24,6 @@ router.include_router(mailing.router)
 router.include_router(history.router)
 router.include_router(imports.router)
 router.include_router(emails.router)
+router.include_router(files.router)
+router.include_router(replies.router)
 router.include_router(jobs.router)

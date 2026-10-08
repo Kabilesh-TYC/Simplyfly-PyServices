@@ -1,0 +1,108 @@
+"""Models of the replies group (PRD API §4.8 ``ReplyListItem``, ``ReplyDetail``, §14)."""
+
+import uuid
+from typing import Literal
+
+from pyservices.core.http import CamelModel, RequestModel
+from pyservices.modules.onboarding.schemas.common import AirportRef, DateTimeZ, Reason, UserRef
+from pyservices.modules.onboarding.schemas.files import Attachment
+
+
+class ReplyListItem(CamelModel):
+    id: str
+    received_at: DateTimeZ
+    kind: str
+    from_address: str
+    from_name: str | None
+    subject: str | None
+    match_status: str
+    matched_by: str | None
+    airport: AirportRef | None
+    matched_email_id: str | None
+    processing_status: str
+    answer_set_id: str | None  # F15: the newest answer set created from the reply
+    attachment_count: int
+    content_deleted: bool
+
+
+class AiCall(CamelModel):
+    provider: str
+    model: str
+    status: str
+    input_tokens: int | None
+    output_tokens: int | None
+    estimated_cost_usd: float | None
+
+
+class SkippedAttachment(CamelModel):
+    filename: str
+    size_bytes: int
+    reason: str
+
+
+class ReplyAnswerSet(CamelModel):
+    id: str
+    status: str
+    created_at: DateTimeZ
+
+
+class ReplyDetail(ReplyListItem):
+    """§4.8 ``ReplyDetail`` = ``ReplyListItem`` + these keys; ``+onb-<token>`` addresses shown as ``+onb-••••``."""
+
+    to_addresses: list[str]
+    cc_addresses: list[str]
+    message_id: str
+    in_reply_to: str | None
+    folder: str | None
+    matched_by_user: UserRef | None
+    processing_error: str | None
+    parse_method: str | None
+    rules_fields_found: int | None
+    ai_call: AiCall | None
+    attachments: list[Attachment]
+    skipped_attachments: list[SkippedAttachment]
+    answer_sets: list[ReplyAnswerSet]
+    lock_version: int
+
+
+class ReplyWarning(CamelModel):
+    code: str
+    airport_id: str
+    answer_set_id: str
+
+
+class ReplyAssigned(ReplyDetail):
+    """§14.5: ``ReplyDetail`` + ``warnings`` (the key is omitted when there is none)."""
+
+    warnings: list[ReplyWarning] | None = None
+
+
+class ReplyAssign(RequestModel):
+    airport_id: uuid.UUID
+    email_id: uuid.UUID | None
+    reason: Reason
+    lock_version: int
+
+
+class ReplyIgnore(RequestModel):
+    reason: Reason
+    lock_version: int
+
+
+class ReplyReprocess(RequestModel):
+    kind: Literal["reply"] | None = None
+    reason: Reason
+    lock_version: int
+
+
+class InboxFolder(CamelModel):
+    mailbox: str
+    folder: str
+    last_checked_at: DateTimeZ | None
+    last_success_at: DateTimeZ | None
+    consecutive_failures: int
+    last_error: str | None
+
+
+class InboxList(CamelModel):
+    items: list[InboxFolder]

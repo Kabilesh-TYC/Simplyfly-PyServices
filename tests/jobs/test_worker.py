@@ -92,9 +92,10 @@ def test_scheduler_always_has_work(db_session: Session) -> None:
 
 
 def test_registry_holds_the_built_jobs_only() -> None:
-    """B30: MS4 registers scheduler and sender; the other four come with their milestones."""
+    """B30 / B32: MS4 registers scheduler and sender, MS5 the inbox reader; the other three come with their
+    milestones."""
     registry = build_registry(Settings(_env_file=None), FakeMailer(), COMPANY)
-    assert set(registry) == REGISTERED_JOBS == {"scheduler", "sender"}
+    assert set(registry) == REGISTERED_JOBS == {"scheduler", "sender", "inbox_reader"}
 
 
 # --- The loop ---------------------------------------------------------------------------------------------------------
@@ -134,12 +135,12 @@ def test_manual_run_without_work_still_runs(
 def test_unregistered_jobs_manual_run_stays_queued(
     make_worker: Callable, db_session: Session, calls: list[str], boss_id: str
 ) -> None:
-    run, _ = queue_manual_run(db_session, "onboarding", "inbox_reader", boss_id)
+    run, _ = queue_manual_run(db_session, "onboarding", "bank_validation", boss_id)
     db_session.commit()
     make_worker().tick()
-    assert "inbox_reader:manual" not in calls
+    assert "bank_validation:manual" not in calls
     assert db_session.get(CoreJobRun, run.id, populate_existing=True).status == "queued"
-    assert runs(db_session, "inbox_reader") == [db_session.get(CoreJobRun, run.id)]  # no scheduled run either
+    assert runs(db_session, "bank_validation") == [db_session.get(CoreJobRun, run.id)]  # no scheduled run either
 
 
 def test_cadence_from_the_last_scheduled_start(

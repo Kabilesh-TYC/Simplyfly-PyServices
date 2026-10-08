@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.9.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.8 |
+| Version | 1.10.1 · 2026-10-08 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.10 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -593,29 +593,67 @@ Commit: `Add worker, scheduler, sender and emails API`.
 ### MS5 — Inbox, matching, parsing, files, replies
 
 ```text
-Build milestone MS5 of docs/prd-api.md (§27 table). This task explicitly brings reading the inbox (IMAP) into scope.
+Build milestone MS5 of docs/prd-api.md (§27 table): the inbox reader job (IMAP), matching, bounces, the rules parser,
+create_answer_set with the bank validation chain on arrival, and the §13 files and §14 replies groups. This task
+explicitly brings reading the inbox (IMAP) into scope.
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests — IMAP is faked
-with .eml fixtures —, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and never
-change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section numbers for
-genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets, the IMAP password or a reply body,
+no network in tests: IMAP is FakeImap serving .eml fixtures, uv only, ruff 120, do not commit). Follow the PRD
+literally: paths, fields, types, status codes, error codes and side effects exactly as written; do not add or leave
+out anything. The DB layer and MS1-MS4 are committed: use their models, core services, core/http.py, core/auth.py,
+the MS2 services and the MS4 worker as they are. Never change the schema, a model or a core service's behaviour (API
+§0 rule 6); if something seems to need it, stop and report. Do not ask me about anything the PRDs specify; stop and
+report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.5, §4.6, §4.8, §13 (files), §14 (replies), §23.4 (inbox reader: folders, EXAMINE
-only, relevance filter, matching order, bounces, auto-replies, row values and truncation rules), §23.5 (parsing and
-answer sets, airport actor without name/email, ASCII contact emails) — without AI —, §23.7 step 1 only (validation rows
-created as `queued`), §25 (inbox reader and parser cases), §27. DB PRD §8.8–§8.15, §10.6, §10.11.
+Read first:
+- prd-api.md "Changes in v2.3.9", §0, §0.1, §3, §4.5, §4.6, §4.7, §4.8 (Attachment, ReplyListItem, ReplyDetail and the
+  masking table), §11.1 (value rules only), §13, §14, §23.1 (the inbox_reader has_work row), §23.4 (all), §23.5
+  (all; AI is MS9, see B32), §23.7 step 1, §23.8 (the attachment file lifecycle line), §25 (inbox reader and parser
+  cases, and the B3, B9, B10, B13, B14, B16, B17, B20 lines that concern replies, parsing and carry-over), §27.
+- prd-database.md §8.8-§8.15 (holder_key in §8.13), §10.4 (Hmac.account, normalize_account_number), §10.6 (rules 4, 7, 8),
+  §10.11 (FileService, raw_email / attachment purposes), §11 (inbox.*, bank_validation.*, retention values used here).
+- The code you build on: core/config.py (IMAP_* settings exist; add them to .env.example if missing), core/crypto.py,
+  core/storage.py (FileService, get_file_service, sniff_content_type, SIZE_LIMITS), core/templates.py (html_to_text,
+  B30), core/history.py, core/locking.py, core/masking.py, core/jobs.py; pyservices/worker.py (registry, B30);
+  modules/onboarding/models.py, sensitive.py, questions/ (CURRENT, v3 QUESTION_STORAGE, BANK_REPLY_FIELDS),
+  emails.py (the reply draft labels the parser must read), services/answers.py (reject_answer_set),
+  services/recipients.py (apply_recipient_rules = §8.8), services/emails.py and jobs/sender.py (message_id,
+  reply tokens); routers/emails.py and routers/airports.py (patterns); tests/fakes.py, tests/conftest.py,
+  tests/api/conftest.py, tests/jobs/conftest.py.
 
-Build exactly: core/imap.py, jobs/inbox_reader.py, jobs/matching.py, jobs/parsing.py (rules parser), the §13 and §14
-endpoints and services. AI fallback is MS9: where §23.5 calls it, use the "rules only" path.
-Reuse core/templates.py html_to_text (MS4) for §23.5 step 1, and register inbox_reader in the worker registry
-(B30).
+Build exactly:
+- core/imap.py: the §23.4 IMAP4_SSL wrapper, EXAMINE only, BODY.PEEK only; FakeImap in tests/fakes.py.
+- jobs/inbox_reader.py: fetch phase steps 1-6 (B10: 30 days on a fresh or reset folder, one bad message never blocks,
+  an outage never advances) and processing phase step 7; jobs/matching.py: §23.4.1-§23.4.3; register inbox_reader in
+  the worker registry with its has_work (B32).
+- jobs/parsing.py: the §23.5 rules parser as pure functions (steps 1-8), html_to_text for step 1; carry-over (B13);
+  the outcome rules. AI fallback off until MS9 (B32).
+- services/answers.py: create_answer_set (steps 1-5) and the §11.1 value rules as plain functions; §23.7 step 1 a, b, c
+  (B32), with carry-over recorded in the caller's recorder (B12 bank_status rows).
+- §13 (services, router, schemas) and §14 (services, router, schemas), incl. the access change sets, the nh3 HTML
+  sanitising and CSP of §14.3, and §14.5 step 1 with reject_answer_set.
 
-Tests per §25 (all parser fixtures listed, inbox reader cases) + the MS5 demo end-to-end (a reply .eml fixture becomes
-an answer set). Fixtures use example.com addresses and fake bank numbers only.
+Tests (fixtures use example.com addresses and fake bank numbers only; never a real reply):
+- §25 "For every endpoint", for each endpoint of §13 and §14: success and shape; 403 (incl. bank.reveal for a bank
+  question download); 404; one 422; every 409 / 410 listed for it; the history rows it writes; no-store and
+  X-Request-ID.
+- Inbox reader: relevance filter, EXAMINE and BODY.PEEK only, UIDVALIDITY reset, duplicate Message-ID across the two
+  folders, too-large message, attachment rules (type, size, max 20), auto-reply never creates a set, a bounce marks
+  email recipient and recipient and pauses an airport left without a To (§8.8), and every B10 case.
+- Matching: token (incl. upper case), In-Reply-To, References last to first, sender (one airport, several, none), a
+  match on a deleted airport skipped; the B9 case deferred from MS4: a reply to the first copy of a requeued email
+  matches by token and by In-Reply-To.
+- Parser: every fixture §25 lists (full draft, "short labels", "numbers only", bank five-field line, two 4.3 accounts,
+  quoted text cut, HTML-only reply, "none available" flags, nothing found) and every B20 parser case.
+- create_answer_set and carry-over: B3 (airport actor without name / email), B13, B14, B20 carry-over, §23.7 step 1
+  a / b / c with bank_validation.enabled on and off, the attachment file lifecycle.
+- The MS5 demo, end to end: a reply .eml fixture served by FakeImap is fetched, matched by its +onb- token, parsed and
+  becomes a needs_review answer set on the airport's cycle (cycle answer_received), visible through §14.2.
 
-Done when: `uv run pytest` and ruff green.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green), no test opens a network socket, and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add inbox reader, matching, rules parser, files and replies API`.

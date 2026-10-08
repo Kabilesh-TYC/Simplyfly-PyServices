@@ -1,6 +1,13 @@
 """Fakes for external services in tests (PRD API §25). Nothing here opens a network connection."""
 
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
 from pyservices.core.mailer import MailSendError, OutgoingEmail
+
+_HEADER_FETCH = r"\(RFC822\.SIZE BODY\.PEEK\[HEADER\.FIELDS \([^)]*\)\]\)"
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 class FakeMailer:
@@ -21,3 +28,111 @@ class FakeMailer:
             raise self._failures.pop(0)
         self.sent.append(email)
         return email.message_id
+
+
+@dataclass
+class FakeFolder:
+    uidvalidity: int
+    messages: dict[int, tuple[bytes, date]] = field(default_factory=dict)  # uid -> (raw message, internal date)
+    sizes: dict[int, int] = field(default_factory=dict)  # uid -> the RFC822.SIZE to report (default: the real size)
+
+
+class FakeImap:
+    """Stands in for ``imaplib.IMAP4_SSL`` (PRD API §25): serves ``.eml`` fixtures from folders, records every command
+    in ``commands`` (``LOGIN``, ``EXAMINE <folder>``, ``SELECT <folder>``, ``UID SEARCH …``, ``UID FETCH …``,
+    ``LOGOUT``) and refuses a FETCH that would mark a message read (anything but ``BODY.PEEK`` / ``RFC822.SIZE``).
+
+    ``fail[command] = exception`` makes that command raise (``LOGIN``, ``EXAMINE``, ``SEARCH``, ``FETCH``);
+    ``fail_uid[uid] = exception`` makes a FETCH of that UID raise; a UID in ``no_uid`` gets a ``NO`` answer to its
+    FETCH."""
+
+    def __init__(self) -> None:
+        self.folders: dict[str, FakeFolder] = {}
+        self.commands: list[str] = []
+        self.fail: dict[str, BaseException] = {}
+        self.fail_uid: dict[int, BaseException] = {}
+        self.no_uid: set[int] = set()
+        self.login_args: tuple[str, str] | None = None
+        self._selected: FakeFolder | None = None
+        self._untagged: dict[str, list[bytes | None]] = {}
+
+    # --- Test set-up -----------------------------------------------------------------------------------------------
+
+    def folder(self, name: str, uidvalidity: int = 1) -> FakeFolder:
+        return self.folders.setdefault(name, FakeFolder(uidvalidity))
+
+    def add(self, folder: str, raw: bytes, *, uid: int | None = None, on: date | datetime | None = None) -> int:
+        """Puts ``raw`` into ``folder`` (created with UIDVALIDITY 1 if new); returns its UID."""
+        box = self.folder(folder)
+        uid = uid if uid is not None else max(box.messages, default=0) + 1
+        day = on.date() if isinstance(on, datetime) else on
+        box.messages[uid] = (raw, day or date(2026, 10, 7))
+        return uid
+
+    # --- The imaplib interface -------------------------------------------------------------------------------------
+
+    def _raise(self, command: str) -> None:
+        if command in self.fail:
+            raise self.fail[command]
+
+    def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+        self.commands.append("LOGIN")
+        self._raise("LOGIN")
+        self.login_args = (user, password)
+        return "OK", [b"logged in"]
+
+    def select(self, mailbox: str = "INBOX", readonly: bool = False) -> tuple[str, list[bytes]]:
+        name = mailbox[1:-1].replace('\\"', '"').replace("\\\\", "\\") if mailbox.startswith('"') else mailbox
+        self.commands.append(f"{'EXAMINE' if readonly else 'SELECT'} {name}")
+        self._raise("EXAMINE")
+        box = self.folders.get(name)
+        if box is None:
+            return "NO", [b"no such folder"]
+        self._selected = box
+        self._untagged = {"UIDVALIDITY": [str(box.uidvalidity).encode()]}
+        return "OK", [str(len(box.messages)).encode()]
+
+    def response(self, code: str) -> tuple[str, list[bytes | None]]:
+        return code, self._untagged.pop(code, [None])
+
+    def uid(self, command: str, *args: str) -> tuple[str, list]:
+        self.commands.append(" ".join(("UID", command, *args)))
+        self._raise(command)
+        assert self._selected is not None, "no folder examined"
+        if command == "SEARCH":
+            return "OK", [self._search(*args).encode()]
+        if command == "FETCH":
+            uid, items = int(args[0]), args[1]
+            peek = items == "(BODY.PEEK[])" or re.fullmatch(_HEADER_FETCH, items)
+            assert peek, f"a FETCH that is not BODY.PEEK: {items}"
+            if uid in self.fail_uid:
+                raise self.fail_uid[uid]
+            if uid in self.no_uid:
+                return "NO", [b"FETCH failed"]
+            if uid not in self._selected.messages:
+                return "OK", [None]
+            raw = self._selected.messages[uid][0]
+            if "HEADER.FIELDS" in items:
+                head = raw.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in raw else raw.split(b"\n\n", 1)[0]
+                size = self._selected.sizes.get(uid, len(raw))
+                meta = f"1 (UID {uid} RFC822.SIZE {size} BODY[HEADER.FIELDS (…)] {{{len(head)}}}".encode()
+                return "OK", [(meta, head + b"\r\n\r\n"), b")"]
+            return "OK", [(f"1 (UID {uid} BODY[] {{{len(raw)}}}".encode(), raw), b")"]
+        raise AssertionError(f"unexpected UID command {command}")
+
+    def _search(self, *criteria: str) -> str:
+        messages = self._selected.messages
+        if criteria[0] == "SINCE":
+            day, month, year = criteria[1].split("-")
+            since = date(int(year), _MONTHS.index(month) + 1, int(day))
+            uids = [uid for uid, (_, on) in messages.items() if on >= since]
+        elif criteria[0] == "UID":
+            first = int(criteria[1].split(":")[0])
+            uids = [uid for uid in messages if uid >= first] or ([max(messages)] if messages else [])
+        else:
+            raise AssertionError(f"unexpected search {criteria}")
+        return " ".join(str(uid) for uid in sorted(uids))
+
+    def logout(self) -> tuple[str, list[bytes]]:
+        self.commands.append("LOGOUT")
+        return "BYE", [b"bye"]

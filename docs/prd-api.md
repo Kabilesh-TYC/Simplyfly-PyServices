@@ -2,11 +2,22 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.10 (2026-10-08, decision B33; MS5 review, no endpoint or schema change)
+
+- Inbox reader: every error of one message except an outage skips that message; only the outage errors stop the
+  folder (§23.4 step 5).
+- Carry-over works per question, never per answer key or contact category (§23.5).
+
+### Changes in v2.3.9 (2026-10-08, decision B32; written before MS5, no endpoint or schema change)
+
+- Which milestone builds the shared pieces of §23.5 / §23.7 step 1 / §11.1, and how they behave before MS7 and MS9
+  (§23.5).
 
 ### Changes in v2.3.8 (2026-10-08, decision B31; MS4 review, no endpoint or schema change)
 
@@ -2030,12 +2041,14 @@ updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle coun
    `delete_after` +180 d and an `onboarding_attachments` row `email_attachment`; others → `skipped_attachments`
    `{filename, sizeBytes, reason: "type"|"size"}`; max 20), matching (§23.4.2), `processing_status`: `received` for
    `reply`, `ignored` for `auto_reply`/`other`, bounces per §23.4.3. Commit per message, then `last_seen_uid = uid`.
-   **One bad message never blocks the folder (B10):** each message is handled in its own transaction; a parse or data
-   error for that message (`email.errors.*`, `UnicodeError`, `ValueError`, `PlaintextTooLong`, `IntegrityError`,
-   `DataError`) → rollback, WARNING `inbox_message_failed` (folder, UID, exception class only), count
-   `messagesFailed`, and `last_seen_uid = uid` is still committed so the next message is read. A connection or
-   database-availability error (`imaplib.IMAP4.abort`, `OSError`, `OperationalError`) stops the folder **without**
-   advancing (folder error, step 6), so nothing is skipped by an outage.
+   **One bad message never blocks the folder (B10):** each message is handled in its own transaction; **any** error
+   while handling that message other than the outage errors below (B33) — e.g. `email.errors.*`, `UnicodeError`,
+   `ValueError`, `PlaintextTooLong`, `IntegrityError`, `DataError`, an `imaplib.IMAP4.error` or `NO`/`BAD` answer to
+   that message's FETCH, and library bugs such as the `AttributeError` the standard address parser raises for
+   `From: a@[` — → rollback, WARNING `inbox_message_failed` (folder, UID, exception class only), count
+   `messagesFailed`, and `last_seen_uid = uid` is still committed so the next message is read. Only a connection or
+   database-availability error (`imaplib.IMAP4.abort`, `OSError` incl. timeouts and TLS errors, SQLAlchemy
+   `OperationalError` / `InterfaceError`) stops the folder **without** advancing (folder error, step 6), so nothing is skipped by an outage.
 6. Folder done: `last_checked_at = last_success_at = now`, `consecutive_failures = 0`, `last_error = NULL`. Folder error:
    `consecutive_failures += 1`, `last_error` = exception class name only, `last_checked_at = now`; continue with the
    next folder.
@@ -2124,9 +2137,12 @@ after the call returns (B11), so a later failure in this reply never loses the c
 parsed — and paid — again automatically (it ends `failed`; a person may reprocess it, §14.7).
 
 **Unanswered parts are carried over (B13)** — email replies only, after rules and AI: when the airport has a current
-set, every part the reply left empty is copied from it, with `field_meta` source `carried`, confidence `high`:
-an answer key with no value (§4.6) → the current value; a contact category with no contact and no "none available"
-flag → the current contacts of that category; a bank purpose with no account in the reply → all live current accounts of that purpose, same positions
+set, every **question** (§4.6 row) the reply left empty is copied from it, with `field_meta` source `carried`,
+confidence `high`. **The unit is the question (B33):** a question with no value in the reply (no value for its answer
+key, no contact in any of its categories, no account of its purpose — exactly what `found` counts, step 8) gets the
+current set's answer key, the contacts of all its categories and its live accounts; a question with any value in the
+reply copies nothing (so `2.3` with only SATCO contacts carries no ATC contacts, and `3.1` listing GHAs never carries a
+current `gha_none_available = true`). For the bank questions: a bank purpose with no account in the reply → all live current accounts of that purpose, same positions
 (encrypted values and HMAC copied; validation via carry-over, §23.7 step 1); a purpose the reply gave any account for
 copies none of them (B20), so an account the airport left out never comes back. A part the reply did answer is never
 mixed with current values. `found`/`ratio` count only what the reply contained. So a reply to a bank notice that
@@ -2156,6 +2172,14 @@ Exceptions → `failed`, `processing_error` = class name.
    `Actor(type="airport")` with `name`, `email`, `user_id` all `None`: B3, no airport staff data in immutable columns;
    `ChangeRecorder` raises `ValueError` on a non-null `user_id`/`name`/`email` for an airport actor, DB §10.6 rule 8); admin edit passes its
    `admin_edit` recorder. One change set per action.
+
+**Build order of the shared pieces (B32):** MS5 builds `create_answer_set` complete (steps 1–5) in `services/answers.py`,
+and the §11.1 value rules (contact rules, bank position limits, account number / IFSC normalisation and validity, the
+800-byte limits) as plain functions there, used by parser step 6 now and by the §11 endpoints and the form later (MS6,
+MS9). MS5 builds §23.7 step 1 complete (a, b, c): the `manual` row of step c is written directly with the columns
+given there (MS7's `ManualVerifier` writes the same row); `queued` rows wait for the MS7 job. Until MS9 the AI fallback is
+off whatever the settings say: the rules result is final, `parse_method='rules'`, no `core_ai_calls` row, `ai_call_id`
+NULL. The worker registry (B30) gets `inbox_reader` with its §23.1 `has_work`.
 
 ### 23.6 AI fallback (`core/ai/`)
 
@@ -2452,7 +2476,9 @@ name mismatch / pending + webhook, budget skip, notice drafted once per set); re
 - B10: a fresh folder state reads only the last 30 days (`UID SEARCH SINCE`), never `UID 1:*`; a changed UIDVALIDITY
   re-reads 30 days without duplicates; a message without `From` and one with a 300-character `From` are stored; a
   message that fails to parse is logged as `inbox_message_failed`, skipped, and the next message is stored;
-  `has_work` is true on a fresh install; an upper-case `+onb-` token matches.
+  `has_work` is true on a fresh install; an upper-case `+onb-` token matches; B33: a message with `From: a@[`
+  (the email library raises `AttributeError`) is skipped the same way and the message after it is stored; a FETCH
+  `NO` for one message skips it; an `OSError` still stops the folder without advancing.
 - B11: two concurrent `POST /airports/{id}/cycles` → one 202 and one 409 `cycle_open`; two concurrent send-reminder
   calls → one reminder; a scheduler run where one airport raises still processes the others (`airportsFailed` = 1);
   an `IntegrityError` 1062 on `uq_onboarding_recipients_live_email` → 409 `recipient_exists`, on an unmapped key →
@@ -2465,7 +2491,9 @@ name mismatch / pending + webhook, budget skip, notice drafted once per set); re
   `not_restorable`; reveal returns `truncated: true`.
 - B13: a reply with only bank details (current set exists) → the new set has the other answers, contacts and accounts
   of the current set with `source = "carried"`; confirming it keeps them; a reply answering a question with "none
-  available" is not overwritten by carried contacts.
+  available" is not overwritten by carried contacts; B33: a `2.3` reply with only SATCO contacts carries no ATC
+  contacts, a `3.1` reply listing GHAs (current set: none available) carries no `gha_none_available`, a `1.3` reply
+  "Yes" without a phone carries no phones.
 - B14: same HMAC but another holder name → no carry-over, a normal check is queued.
 - B16: 422 bodies and logs contain no submitted email address; `EmailAddress` refuses a non-ASCII address and one of
   255 characters with the fixed message.

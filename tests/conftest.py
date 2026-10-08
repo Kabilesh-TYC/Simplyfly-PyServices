@@ -1,6 +1,7 @@
 """Fixtures for every test.
 
-Safety nets (autouse): no real SMTP connection, and ``get_engine()`` never sees the developer's ``DATABASE_URL``.
+Safety nets (autouse): no real SMTP or IMAP connection, and ``get_engine()`` never sees the developer's
+``DATABASE_URL``.
 
 The MySQL test-database fixtures (PRD database §14.1) are shared by tests/db/ and tests/api/. ``TEST_DATABASE_URL`` and
 ``TEST_NODE_DB_NAME`` come from ``get_settings()`` (which loads ``.env``); their values are read, never printed. Without
@@ -8,6 +9,7 @@ The MySQL test-database fixtures (PRD database §14.1) are shared by tests/db/ a
 inside a transaction that is rolled back.
 """
 
+import imaplib
 import secrets
 import smtplib
 from argparse import Namespace
@@ -43,6 +45,18 @@ class _NoNetworkSMTP:
 def _block_smtp(monkeypatch):
     """Safety net: any test that reaches smtplib.SMTP without its own fake fails instead of sending."""
     monkeypatch.setattr(smtplib, "SMTP", _NoNetworkSMTP)
+
+
+def _no_network_imap(*args, **kwargs):
+    raise AssertionError("tests must not open real IMAP connections; use tests/fakes.py FakeImap")
+
+
+@pytest.fixture(autouse=True)
+def _block_imap(monkeypatch):
+    """Safety net: any test that reaches an imaplib connection without a fake fails instead of connecting (the
+    classes stay, so ``imaplib.IMAP4.abort`` and ``IMAP4.error`` can still be raised by fakes)."""
+    monkeypatch.setattr(imaplib.IMAP4, "open", _no_network_imap)
+    monkeypatch.setattr(imaplib.IMAP4_SSL, "open", _no_network_imap)
 
 
 class FakeSMTP:

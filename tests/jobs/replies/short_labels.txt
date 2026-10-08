@@ -1,0 +1,44 @@
+1.1 Slot format: No
+
+1.2 Slot request email ID: slots@example.com
+
+1.3 Slot approval follow-up: No
+
+1.4 PPR mandatory: Yes
+
+2.1 AOCC contact: aocc@example.com, 044 1234 5678
+
+2.2 Landing or parking restrictions: None
+
+2.3 ATC and SATCO email ID & phone: Not applicable
+
+2.4 Approved security team required: No
+
+3.1 Ground Handling Agencies: Test Handling Ltd, gha@example.com
+
+3.2 Catering Providers: nil
+
+3.3 MRO service providers: Not available
+
+4.1 Bank details for AAI & ANS charges:
+Account holder name: Test Airport Authority
+Bank name & branch: Test Bank, Main Branch
+Account number: 0012345678
+IFSC: ABCD0123456
+Billing email ID: billing@example.com
+
+4.2 Bank details for Landing, Parking & Housing charges:
+Account holder name: 
+Bank name & branch: 
+Account number: 
+IFSC: 
+Billing email ID: 
+
+4.3 Bank details for other agency fees:
+Account holder name: 
+Bank name & branch: 
+Account number: 
+IFSC: 
+Billing email ID: 
+
+Attachments (e.g. slot application format): please attach to this email.

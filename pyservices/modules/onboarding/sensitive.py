@@ -15,6 +15,9 @@ SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
     "onboarding_cycles": frozenset(),
     "onboarding_emails": frozenset(),
     "onboarding_imports": frozenset(),  # from MS3 (API §19.6, B28): status and file viewed, nothing sensitive
+    # From MS5 (API §13, §14): matching and status columns, and downloads / body views; nothing sensitive.
+    "onboarding_inbound_emails": frozenset(),
+    "onboarding_attachments": frozenset(),
     "onboarding_answer_contacts": frozenset({"organization_name", "contact_person", "email", "phone"}),
     "onboarding_answer_sets": frozenset({"contacts.*", "bank.*", "submitted_by_email"}),  # prefix match on "*"
     "onboarding_answer_bank_accounts": frozenset(
