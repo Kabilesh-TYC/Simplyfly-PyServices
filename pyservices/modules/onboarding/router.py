@@ -13,9 +13,11 @@ from pyservices.modules.onboarding.routers import (
     imports,
     jobs,
     mailing,
+    permissions,
     platform,
     recipients,
     replies,
+    settings,
 )
 
 # Mounted at /api/v1/onboarding; includes the group routers (PRD API §2).
@@ -34,3 +36,5 @@ router.include_router(bank.webhook_router)  # §12.10: no login dependency (B40)
 router.include_router(files.router)
 router.include_router(replies.router)
 router.include_router(jobs.router)
+router.include_router(permissions.router)
+router.include_router(settings.router)

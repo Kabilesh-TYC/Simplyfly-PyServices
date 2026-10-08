@@ -445,10 +445,12 @@ def test_second_account_added_to_an_awaiting_notice(run_bank: Callable, data: Da
     run_bank()  # the first lookup fails, the second passes (a manual check waits)
     [notice] = notices(db_session, answer_set)
     assert [entry["bankAccountId"] for entry in notice.render_context["accounts"]] == [first.id]
+    loaded = notice.lock_version
     give_status(db_session, db_session.get(OnboardingAnswerBankAccount, second.id), "name_mismatch")  # later
     run_bank()
     [notice] = notices(db_session, answer_set)
     assert [entry["bankAccountId"] for entry in notice.render_context["accounts"]] == [first.id, second.id]
+    assert notice.lock_version == loaded + 1  # B41: an approver who loaded it before gets 409 stale
 
 
 def test_sent_notice_not_reused(run_bank: Callable, data: Data, db_session: Session) -> None:
@@ -471,6 +473,21 @@ def test_has_work(data: Data, db_session: Session, run_bank: Callable) -> None:
     _, answer_set = reply_set(data, db_session)
     assert bank_validation.has_work(db_session) is True  # a queued validation
     run_bank()  # valid lookup → manual pending: nothing to do
+    assert bank_validation.has_work(db_session) is False
+
+
+def test_has_work_for_an_interrupted_check_alone(
+    run_bank: Callable, frozen: Clock, data: Data, db_session: Session
+) -> None:
+    """B41: a provider check still pending without a reference, requested more than 60 minutes ago, is work by
+    itself (no queued validation, no notice candidate)."""
+    _, _, row = provider_ready(data, db_session)
+    run_bank(verifier=Raising(db_session))  # pending, cost committed, no reference
+    assert bank_validation.has_work(db_session) is False
+    frozen.now = NOW + timedelta(minutes=61)
+    assert bank_validation.has_work(db_session) is True
+    run_bank()
+    assert (latest(db_session, row).status, latest(db_session, row).error_code) == ("error", "interrupted")
     assert bank_validation.has_work(db_session) is False
 
 

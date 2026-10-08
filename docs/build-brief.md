@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.12.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.17 |
+| Version | 1.13.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.18 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -802,27 +802,72 @@ Commit: `Add bank validation, reveals and bank notices`.
 ### MS8 — Restore, reveals, permissions, superadmins, settings
 
 ```text
-Build milestone MS8 of docs/prd-api.md (§27 table).
+Build milestone MS8 of docs/prd-api.md (§27 table): §15.4-§15.6 (history reveal, restore preview and restore, bank
+access log), §16 (permissions and superadmins) and §17 (settings); plus two MS7 follow-ups (B41).
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests except the
-local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB layer as built and
-never change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and report section
-numbers for genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets or revealed values, no network in
+tests except the local MySQL test database, uv only, ruff 120, do not commit). Follow the PRD literally: paths, fields,
+types, status codes, error codes and side effects exactly as written; do not add or leave out anything. The DB layer
+and MS1-MS7 are committed: use their models, core services and the MS2-MS7 services as they are. Never change the
+schema, a model or a core service's behaviour (API §0 rule 6); if something seems to need it, stop and report. Do not
+ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §4.8, §15.4–§15.6 (reveal, restore preview/restore incl. superadmin_required for
-settings/permission rows, typed expectedLockVersion, bank access log), §16 (permissions incl. per-change lockVersion,
-superadmins), §17 (settings: superadmin-only by default, group permissions, values and options separate), §25, §27.
-DB PRD §10.6, §10.8, §10.9, §10.13, §11, §12.
+Read first:
+- prd-api.md "Changes in v2.3.18" (B41), §0, §0.1, §3 (incl. §3.6 lock order), §4.8, §7.5, §8.3-§8.5, §8.8, §9,
+  §11.9 (with the B34 / B35 notes), §15 (all; §15.5 with the B41 build notes), §16, §17, §23.1 (bank_validation
+  has_work), §23.7 step 6, §25 (incl. the v2.1 B2 rules), §27.
+- prd-database.md §10.6 (history rules, secrets, truncation), §10.8, §10.9, §10.13, §11 (settings catalogue and
+  groups), §12 (permissions, resolution, always_on).
+- decisions.md B2, B12, B26, B27, B35, B41.
+- The code you build on: services/restore.py (is_restorable, RESTORABLE_FIELDS), services/history_views.py and
+  routers/history.py (§15.1-§15.3), core/history.py (secrets, truncation), core/permissions.py (PermissionService),
+  core/settings_registry.py (SettingsService), core/node_admins.py (NodeAdminDirectory), core/auth.py
+  (superadmin_confirmed), settings_defs.py, permission_defs.py, services/airports.py (update_airport),
+  services/recipients.py (update_recipient, set_mail_role, set_do_not_contact), services/mailing.py (update_mailing,
+  pause_mailing, resume_mailing), services/answers.py (admin_edit and its helpers), bank/__init__.py
+  (provider_registry), jobs/bank_validation.py, services/bank.py (draft_notice, notice_candidates),
+  tests/api/factory.py and the conftests.
 
-Build exactly §15.4–§15.6, §16, §17 (routers, services/restore.py, schemas) with their tests.
-is_restorable exists in services/restore.py from MS2: preview and restore use it.
+Build exactly:
+- §15.4, §15.5, §15.6 (routers/history.py additions, services/restore.py, schemas). Restore as the B41 notes:
+  business records through their own edit services with the restore recorder (source='restore',
+  restore_of_change_set_id); pause columns together; answer-set restore copies version N (reuse the admin_edit
+  helpers, do not duplicate them); settings and permission rows by fieldChangeIds only, value or reset. The
+  superadmin_required check comes first, for preview and restore.
+- §16 (routers/permissions.py, schemas/permissions.py) and §17 (routers/settings.py, schemas/settings.py); §2 has no
+  service file for them: use PermissionService, SettingsService and NodeAdminDirectory as they are;
+  bank_validation.provider choices from the provider registry (B41).
+- MS7 follow-ups (B41): the bank_validation has_work also true for an interrupted provider check; adding an account
+  to a notice awaiting approval bumps its lock_version.
 
-Demo end-to-end: restore a field; grant bank.reveal to an admin; change a setting; an admin with history.restore
-cannot restore a settings change (403 superadmin_required).
+Tests (fixtures use example.com addresses and fake bank numbers only):
+- §25 "For every endpoint", for each endpoint of §15.4-§15.6, §16 and §17: success and shape; 403; 404; one 422;
+  every 409 listed for it; the history rows it writes; no-store and X-Request-ID.
+- §15.4: old / new, a non-sensitive change 422, a truncated value with truncated true, the access row.
+- §15.5: every restorable field of airports, recipients and mailing; iata_code only back to non-null while NULL;
+  a truncated change not_restorable; fieldChangeIds of two entities 422; expectedLockVersion null for a business
+  record 422 and stale 409; restoring auto_mailing_enabled recalculates next_send_due_at; restoring mail_role /
+  do_not_contact runs §8.8; pause restored as a whole, an inconsistent selection 422; preview saves nothing and
+  masks sensitive values; answer-set restore to version 1 while version 3 is current (accounts copied with their
+  encrypted values, a removed account, acks kept / required); settings and permission rows: value back, reset when
+  the old value was the default, a row deleted by a reset; core_superadmins not_restorable; the B2 cases.
+- §15.6: each `what` kind, filters, never a value.
+- §16: catalog order, defaults GET / PATCH (view false 422, unknown key 422, stale, delete -> code default),
+  admins list (q, overrideCount, lastActivityAt), per-admin overrides (the three lockVersion mismatch cases, not a
+  live admin 404, all-or-nothing), superadmins confirm (not_node_superadmin, upsert, lockVersion), revoke
+  (last_superadmin, wrong_state), flagged.
+- §17: a superadmin sees every key; an admin with one group permission sees and changes only that group; a key
+  outside the user's groups 403 with nothing written; unknown key 422; value and reset together 422;
+  invalid_settings with every error; stale; reset; provider choices with and without ENVIRONMENT=development.
+- MS7 follow-ups: has_work true for an interrupted provider check alone; approve with the old lockVersion after an
+  account was added -> 409 stale.
+- The MS8 demo, end to end: restore a field; grant bank.reveal to an admin, who can then reveal; change a setting;
+  an admin with history.restore cannot restore a settings change (403 superadmin_required).
 
-Done when: `uv run pytest` and ruff green.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green) and ruff is clean.
 
-Report: files, test summary, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), "Deviations / gaps".
 ```
 
 Commit: `Add restore, reveals, permissions, superadmins and settings API`.

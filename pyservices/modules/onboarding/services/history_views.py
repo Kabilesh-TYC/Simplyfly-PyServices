@@ -1,8 +1,9 @@
-"""History read views (PRD API §15.1-§15.3): the history list, the airport timeline (F13) and the change-set detail.
+"""History views (PRD API §15.1-§15.4, §15.6): the history list, the airport timeline (F13), the change-set detail,
+the reveal of one sensitive value and the bank access log.
 
 Sensitive values are read from ``core_field_change_secrets`` only to be shown masked (§4.8 table, B12); a value that is
-shown in full there (organisation, bank and branch names, fee descriptions) is the only exception. Nothing here
-returns a sensitive value unmasked.
+shown in full there (organisation, bank and branch names, fee descriptions) is the only exception. The §15.4 reveal is
+the only function that returns a sensitive value unmasked (``bank.reveal``, recorded as ``access``).
 """
 
 import json
@@ -11,30 +12,36 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock, crypto, masking
 from pyservices.core.exceptions import NotFound
-from pyservices.core.http import Page
+from pyservices.core.history import Actor, ChangeRecorder
+from pyservices.core.http import HttpError, Page
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFieldChangeSecret
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAirportMailing,
     OnboardingAnswerSet,
+    OnboardingAttachment,
     OnboardingRecipient,
 )
+from pyservices.modules.onboarding.schemas.common import AirportRef
 from pyservices.modules.onboarding.schemas.history import (
+    BankAccessItem,
     ChangeSetActor,
     ChangeSetDetail,
     ChangeSetItem,
     FieldChange,
     RelatedRef,
+    RevealedValue,
     TimelineRef,
 )
 from pyservices.modules.onboarding.services.restore import RESTORABLE_FIELDS, is_restorable
 
 MODULE = "onboarding"
+MSG_INVALID = "The request is invalid."
 SUMMARY_LINES = 5
 MASK = "••••"
 MISSING = "—"
@@ -354,3 +361,135 @@ def change_set_detail(session: Session, change_set_id: str) -> ChangeSetDetail:
             )
         )
     return ChangeSetDetail(**item.model_dump(), field_changes=field_changes)
+
+
+# --- §15.4 ------------------------------------------------------------------------------------------------------------
+
+REVEALED = "core_field_changes"  # the entity of a reveal's viewed row
+
+
+def reveal_field_change(session: Session, field_change_id: str, which: str, actor: Actor) -> RevealedValue:
+    """§15.4: one side of a sensitive field change in full (in memory only, never logged); a truncated value is the
+    shortened text with ``truncated`` true. 404 for an unknown id or another module's field change, 422 for a value
+    that is not sensitive. Recorded as ``access`` / ``viewed`` on ``core_field_changes`` (field ``old_value`` /
+    ``new_value``), on the timeline of the change set it belongs to."""
+    row = session.get(CoreFieldChange, field_change_id)
+    change_set = session.get(CoreChangeSet, row.change_set_id) if row is not None else None
+    if row is None or change_set is None or change_set.module != MODULE:
+        raise NotFound("field change not found")
+    if not row.is_sensitive:
+        raise HttpError(
+            422, "validation_failed", MSG_INVALID, [{"field": "id", "message": "only a sensitive value is revealed"}]
+        )
+    secret = session.get(CoreFieldChangeSecret, row.id)
+    token = None if secret is None else secret.old_value_enc if which == "old" else secret.new_value_enc
+    value = _decrypt(token)
+    truncated = isinstance(value, dict) and set(value) == {TRUNCATED_KEY}
+    if truncated:
+        value = value[TRUNCATED_KEY]
+    timeline = (change_set.timeline_type, change_set.timeline_id) if change_set.timeline_type is not None else None
+    ChangeRecorder(session, module=MODULE, actor=actor, source="access", timeline=timeline).viewed(
+        REVEALED, row.id, row.entity_label, f"{which}_value"
+    )
+    session.flush()
+    return RevealedValue(value=value, truncated=truncated)
+
+
+# --- §15.6 ------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BankAccessFilters:
+    actor_user_id: str | None = None
+    airport_id: str | None = None
+    occurred_from: date | None = None
+    occurred_to: date | None = None
+
+
+def _bank_access_kinds() -> dict[str, ColumnElement[bool]]:
+    """§15.6: the ``access`` field changes that concern bank data, by ``what``."""
+    from pyservices.modules.onboarding.services.replies import BANK_QUESTIONS
+
+    row = CoreFieldChange
+    viewed = row.action == "viewed"
+    bank_attachments = select(OnboardingAttachment.id).where(OnboardingAttachment.question_key.in_(BANK_QUESTIONS))
+    what = func.json_unquote(func.json_extract(row.new_value, "$.what"))
+    return {
+        "bank_reveal": and_(viewed, row.entity_type == "onboarding_answer_bank_accounts"),
+        "validation_reveal": and_(viewed, row.entity_type == "onboarding_bank_validations"),
+        "attachment_download": and_(
+            viewed, row.entity_type == "onboarding_attachments", row.entity_id.in_(bank_attachments)
+        ),
+        "reply_body": and_(viewed, row.entity_type == "onboarding_inbound_emails", row.field == "body"),
+        "reply_raw": and_(viewed, row.entity_type == "onboarding_inbound_emails", row.field == "raw"),
+        "history_reveal": and_(viewed, row.entity_type == REVEALED),
+        "bank_export": and_(row.action == "exported", row.entity_type == "export", what == "bank_export"),
+    }
+
+
+def list_bank_access(
+    session: Session, filters: BankAccessFilters, page: int, limit: int, timezone: str
+) -> Page[BankAccessItem]:
+    """§15.6: ``access`` change sets whose field changes concern bank accounts, bank validations, bank-question
+    attachments, reply bodies / raw messages, sensitive history reveals or bank exports; newest first (tie-breaker
+    ``id`` ascending). Never a value: only the kind, the entity id, the field and an export's row count."""
+    kinds = _bank_access_kinds()
+    kind = case(*((condition, name) for name, condition in kinds.items()))
+    conditions: list[ColumnElement[bool]] = [
+        CoreChangeSet.module == MODULE,
+        CoreChangeSet.source == "access",
+        or_(*kinds.values()),
+    ]
+    if filters.actor_user_id is not None:
+        conditions.append(CoreChangeSet.actor_user_id == filters.actor_user_id)
+    if filters.airport_id is not None:
+        conditions.append(
+            and_(CoreChangeSet.timeline_type == "airport", CoreChangeSet.timeline_id == filters.airport_id)
+        )
+    if filters.occurred_from is not None:
+        conditions.append(CoreChangeSet.occurred_at >= clock.day_bounds_utc(filters.occurred_from, timezone)[0])
+    if filters.occurred_to is not None:
+        conditions.append(CoreChangeSet.occurred_at < clock.day_bounds_utc(filters.occurred_to, timezone)[1])
+    joined = (
+        select(func.count())
+        .select_from(CoreFieldChange)
+        .join(CoreChangeSet, CoreChangeSet.id == CoreFieldChange.change_set_id)
+    )
+    total = session.scalar(joined.where(*conditions))
+    rows = session.execute(
+        select(CoreChangeSet, CoreFieldChange, kind)
+        .join(CoreFieldChange, CoreFieldChange.change_set_id == CoreChangeSet.id)
+        .where(*conditions)
+        .order_by(CoreChangeSet.occurred_at.desc(), CoreChangeSet.id, CoreFieldChange.id)
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    airport_ids = {change_set.timeline_id for change_set, _, _ in rows if change_set.timeline_type == "airport"}
+    airports = (
+        {
+            airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
+            for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
+        }
+        if airport_ids
+        else {}
+    )
+    items = []
+    for change_set, row, what in rows:
+        row_count = None
+        if what == "bank_export" and isinstance(row.new_value, dict):
+            count = row.new_value.get("rowCount")
+            row_count = count if isinstance(count, int) and not isinstance(count, bool) else None
+        airport = airports.get(change_set.timeline_id) if change_set.timeline_type == "airport" else None
+        items.append(
+            BankAccessItem(
+                id=change_set.id,
+                occurred_at=change_set.occurred_at,
+                actor=_actor(session, change_set),
+                airport=airport,
+                what=what,
+                entity_id=row.entity_id,
+                field=row.field,
+                row_count=row_count,
+            )
+        )
+    return Page[BankAccessItem].of(items, total=total, page=page, limit=limit)

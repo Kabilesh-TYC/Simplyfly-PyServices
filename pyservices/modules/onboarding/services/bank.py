@@ -38,7 +38,7 @@ from pyservices.core.exceptions import NotFound, WrongState
 from pyservices.core.history import ChangeRecorder
 from pyservices.core.http import HttpError, Page, forbidden
 from pyservices.core.ids import new_id
-from pyservices.core.locking import check_and_bump
+from pyservices.core.locking import bump, check_and_bump
 from pyservices.modules.onboarding.bank import name_match
 from pyservices.modules.onboarding.bank.base import BankVerifier, InvalidSignature, VerificationResult
 from pyservices.modules.onboarding.bank.ifsc import IfscInfo
@@ -607,7 +607,8 @@ def draft_notice(
 ) -> bool:
     """§23.7 step 6, under the ``lock_account`` locks. When the result is in ``bank_validation.notice_on``, the
     validation is still the account's latest, the account is live, its airport not deleted and its set not
-    ``rejected`` (B40): the account is added to the set's notice ``awaiting_approval``, else a notice is queued (§24.1,
+    ``rejected`` (B40): the account is added to the set's notice ``awaiting_approval`` (its ``lock_version`` bumped,
+    B41), else a notice is queued (§24.1,
     ``awaiting_approval``). An account already named by any notice of the set is skipped. Recorded as ``changed``
     ``bank_status.<purpose>.<position>`` (old = ``old_status``, new = the result) in ``recorder`` unless ``record`` is
     false (§12.6 records that row itself). Returns True when the account was drafted or added."""
@@ -641,6 +642,7 @@ def draft_notice(
     if awaiting is not None:
         context = dict(awaiting.render_context)
         awaiting.render_context = {**context, "accounts": [*context.get("accounts", []), entry]}
+        bump(awaiting)  # B41: an approver who loaded the notice before gets 409 stale and sees the added account
     else:
         email_service.queue_email(
             session,

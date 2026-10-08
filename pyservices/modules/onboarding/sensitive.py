@@ -25,4 +25,5 @@ SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
     ),
     "onboarding_bank_validations": frozenset({"name_at_bank", "provider_reference"}),
     "export": frozenset(),  # exported(), B21
+    "core_field_changes": frozenset(),  # from MS8 (API §15.4): sensitive history reveals, viewed rows only
 }

@@ -704,6 +704,27 @@ def test_approve_success_and_history(client: TestClient, admin: str, data: Data,
     ]
 
 
+def test_approve_stale_after_an_account_was_added(
+    client: TestClient, admin: str, boss: str, data: Data, db_session: Session
+) -> None:
+    """B41: an account added to a notice awaiting approval bumps its lock_version, so an approver who loaded it before
+    gets 409 stale and sees the added account."""
+    airport = data.airport()
+    data.recipient(airport)
+    answer_set = make_set(db_session, airport, submission(accounts=[bank(), bank("other_agency_fees", 1)]))
+    first, second = accounts_of(db_session, answer_set.id)
+    assert manual(client, boss, first.id, "invalid").status_code == 201  # drafts the notice
+    [drafted] = db_session.scalars(select(OnboardingEmail).where(OnboardingEmail.answer_set_id == answer_set.id)).all()
+    loaded = drafted.lock_version
+    assert manual(client, boss, second.id, "invalid").status_code == 201  # added to it
+    row = reload(db_session, drafted)
+    assert [entry["bankAccountId"] for entry in row.render_context["accounts"]] == [first.id, second.id]
+    assert row.lock_version == loaded + 1
+    assert_error(approve(client, admin, row, loaded), 409, "stale")
+    assert reload(db_session, drafted).status == "awaiting_approval"
+    assert approve(client, admin, row, loaded + 1).status_code == 202
+
+
 def test_approve_errors(client: TestClient, admin: str, data: Data, db_session: Session, grant: Callable) -> None:
     airport = data.airport()
     data.recipient(airport)

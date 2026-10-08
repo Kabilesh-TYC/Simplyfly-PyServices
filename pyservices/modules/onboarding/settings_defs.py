@@ -3,9 +3,14 @@
 Module ``onboarding``. A missing ``core_settings`` row means the default below applies.
 """
 
+import dataclasses
+
+from pyservices.core.config import Settings
 from pyservices.core.settings_registry import SettingDef
 
 MODULE = "onboarding"
+PROVIDER_KEY = "bank_validation.provider"
+NO_PROVIDER = "none"
 
 ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
     SettingDef(
@@ -271,8 +276,8 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         "superadmin",
         "Active verification provider adapter; `none` = no paid provider: IFSC lookup, then `ManualVerifier` (a "
         "person records the result, `manual` row in `pending`), until a provider is chosen. `manual` is not a choice.",
-        # `none` + the registered adapter names (`fake` only in development); the adapters are registered by the API
-        # layer (API §17), which adds their names to these choices.
+        # `none` + the registered adapter names (`fake` only in development): `settings_catalogue` computes them from
+        # the provider registry (API §17, B41).
         choices=("none",),
     ),
     SettingDef(
@@ -336,3 +341,16 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         max=3650,
     ),
 )
+
+
+def settings_catalogue(settings: Settings) -> tuple[SettingDef, ...]:
+    """``ONBOARDING_SETTINGS`` with the ``bank_validation.provider`` choices computed from the provider registry:
+    ``none`` + the registered adapter names (API §17, B41; ``fake`` only when ``ENVIRONMENT=development``). The
+    settings endpoints validate with it and ``GET /settings/options`` shows it."""
+    from pyservices.modules.onboarding.bank import provider_registry
+
+    choices = (NO_PROVIDER, *provider_registry(settings))
+    return tuple(
+        dataclasses.replace(definition, choices=choices) if definition.key == PROVIDER_KEY else definition
+        for definition in ONBOARDING_SETTINGS
+    )

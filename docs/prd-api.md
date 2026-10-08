@@ -2,11 +2,19 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.18 (2026-10-09, decision B41; MS8 details and MS7 review, no endpoint or schema change)
+
+- §15.5: a restore goes through the record's own edit service (its validation and side effects); pause columns are
+  restored together; an answer-set restore copies version N's content, bank accounts included.
+- §17: `bank_validation.provider` choices are computed from the provider registry.
+- §23.1 `has_work` (bank_validation): an interrupted provider check counts as work.
+- §23.7 step 6: adding an account to a notice awaiting approval bumps the notice's `lock_version`.
 
 ### Changes in v2.3.17 (2026-10-09, decision B40; MS7 details, no endpoint or schema change)
 
@@ -1579,6 +1587,7 @@ restorable. Answer sets: `entityType='onboarding_answer_sets'`, `asOfChangeSetId
 that confirmed version N → creates an `admin_edit` set copying version N (as §11.9 with `basedOnAnswerSetId` = current).
 Settings and permission rows are restored **by `fieldChangeIds` only** (their row may have been deleted by a reset): the key gets the old value, or is reset when the old value was the default/absent; `expectedLockVersion` is `null` for them. Answer-set restores accept `bankMismatchAcks` as §11.9. `core_superadmins` changes are not restorable (use §16 confirm/revoke). Everything else → 409 `not_restorable`.
 Validation as a normal edit (422), 409 `stale` on `expectedLockVersion`.
+**B41 build notes.** (1) A business-record restore applies the restored values through the record's own edit service with the restore change set's recorder: `services/airports.update_airport` (§7.5), `services/recipients.update_recipient` / `set_mail_role` / `set_do_not_contact` (§8.3, §8.4, §8.5; §8.8 runs as there), `services/mailing.update_mailing` / `pause_mailing` / `resume_mailing` (§9; `recalculate_airport` runs as there) — the same 422s, the same `lock_version` check (`expectedLockVersion`) and the same side effects as the edit; preview runs the same validation without saving. (2) The four pause columns are one value: restoring any of them restores all four as they were (from the same change set), as a pause (code set) or a resume (all NULL); a selection that would leave them inconsistent → 422. (3) Answer-set restore: the new `admin_edit` set copies version N's answers, contacts and live bank accounts (encrypted values, HMAC, `field_meta`), based on the current set; the current set's accounts not in version N are removed; §23.7 step 1 and acks as §11.9 with B35 (an account equal to the current set's account at that position keeps its ack; others need `bankMismatchAcks`, else 409 `mismatch_ack_required`); one change set `source='restore'` with the rows §11.9 writes. Version N = a `confirmed` set of the airport (else 409 `not_restorable`).
 - preview → **200** `{ entityType, entityId, fields: [{ field, current, restored }] }` (sensitive values masked);
   nothing saved.
 - restore → applies; change set `source='restore'`, `restore_of_change_set_id` = the change set of the (first) field
@@ -1652,7 +1661,7 @@ superadmins). An admin with none of the three → 403 on all three endpoints.
 `value` and `reset` mutually exclusive; validation errors → 422 `invalid_settings` with all errors; stale → 409; one
 change set (`settings`). After a change the worker uses new values on its next tick; `mailing.enabled = false` stops
 queuing and sending (queued emails wait). `bank_validation.provider` choices = `none` + registered adapters (`fake`
-only when `ENVIRONMENT=development`).
+only when `ENVIRONMENT=development`). B41: the choices are computed from `bank.provider_registry` (settings validation and `GET /settings/options` both use them); a stored provider that is no longer registered is shown as stored and makes the job end its checks `error` `provider_unavailable` (MS7).
 
 ---
 
@@ -1982,7 +1991,7 @@ for `reencryption`.
 |---|---|---|
 | `scheduler` | 300 s | always true |
 | `sender` | 60 s | a `queued` email exists, or a `sending` email older than 10 min |
-| `bank_validation` | 60 s | a `queued` validation exists, or an account whose latest validation status is in `bank_validation.notice_on`, completed within the last 7 days, live (`removed_at` null, B40), in a set that is not `rejected` of an airport that is not deleted (B40), and whose id is in no notice of that set (`JSON_CONTAINS` on `render_context`) |
+| `bank_validation` | 60 s | a `queued` validation exists, or a `provider` validation is `pending` without `provider_reference_enc` and was requested more than 60 minutes ago (step 2, B41), or an account whose latest validation status is in `bank_validation.notice_on`, completed within the last 7 days, live (`removed_at` null, B40), in a set that is not `rejected` of an airport that is not deleted (B40), and whose id is in no notice of that set (`JSON_CONTAINS` on `render_context`) |
 | `inbox_reader` | 60 s | a folder of `inbox.folders` has no state row yet (fresh install, B10), or a folder's `last_checked_at` is NULL or older than `inbox.check_interval_minutes`, or a matched `reply` with `processing_status='received'` exists |
 | `retention_cleanup` | daily, first tick at/after 02:00 local | no **succeeded** scheduled run today (local) and no scheduled run started in the last 60 minutes (a failed day is retried at most hourly, B17) |
 | `reencryption` | manual only | — |
@@ -2341,7 +2350,7 @@ matching the notice condition of `has_work` (§23.1) — this covers webhook res
    here (B7; see step 6).
 6. **Notice** (run for every result written by this job, and for webhook results — see `has_work`): status in
    `bank_validation.notice_on`, the validation is still the account's latest, the account is live and its airport not deleted (B40), and the answer set is not `rejected` → if a notice for this answer set is
-   `awaiting_approval`, add the account to its `render_context.accounts`; else queue a notice (§24.1, status
+   `awaiting_approval`, add the account to its `render_context.accounts` and bump its `lock_version` (B41: an approver who loaded it before gets 409 `stale` and sees the added account); else queue a notice (§24.1, status
    `awaiting_approval`). Idempotent: an account whose `bankAccountId` is already in `render_context.accounts` of any
    notice of the set is skipped. When an account is drafted or added to a notice: change set (`system`, timeline
    airport, related `("bank_validation", <validation id>)`) with `changed` `bank_status.<purpose>.<position>`

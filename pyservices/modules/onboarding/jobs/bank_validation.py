@@ -1,7 +1,8 @@
 """Bank validation job (PRD API §23.7 steps 2-6, B11, B17, B40).
 
 1. ``provider`` validations still ``pending`` without ``provider_reference_enc``, requested more than 60 minutes ago
-   → ``error`` ``interrupted`` (the call may have been paid; never retried automatically).
+   → ``error`` ``interrupted`` (the call may have been paid; never retried automatically). Such a check alone is work
+   for ``has_work`` (B41).
 2. Up to 50 ``queued`` validations, oldest first, each in its own transaction under the locks of §3.6 (airport, the
    set's notices, the answer set, the account): a removed account, a ``rejected`` set or a deleted airport ends it
    ``error`` without a call, cost or notice (``account_removed`` for a removed account, DB §8.13; ``withdrawn``
@@ -64,11 +65,26 @@ SUMMARY_KEYS = (
 )
 
 
+def _interrupted_condition(now: datetime) -> Any:
+    """Step 2's 60-minute rule: a ``provider`` check still ``pending`` without a reference, requested more than 60
+    minutes ago."""
+    return (
+        (OnboardingBankValidation.method == "provider")
+        & (OnboardingBankValidation.status == "pending")
+        & OnboardingBankValidation.provider_reference_enc.is_(None)
+        & (OnboardingBankValidation.requested_at < now - INTERRUPTED_AFTER)
+    )
+
+
 def has_work(session: Any) -> bool:
-    """§23.1: a ``queued`` validation exists, or an account matches the notice condition (B40)."""
+    """§23.1: a ``queued`` validation exists, or an interrupted provider check (B41), or an account matches the notice
+    condition (B40)."""
+    now = clock.utcnow()
     if session.scalar(select(exists().where(OnboardingBankValidation.status == "queued"))):
         return True
-    return bool(bank_service.notice_candidates(session, load_settings(session), clock.utcnow(), limit=1))
+    if session.scalar(select(exists().where(_interrupted_condition(now)))):
+        return True
+    return bool(bank_service.notice_candidates(session, load_settings(session), now, limit=1))
 
 
 Locked = tuple[OnboardingAirport, OnboardingAnswerSet, OnboardingAnswerBankAccount, OnboardingBankValidation]
@@ -93,12 +109,7 @@ class BankValidationJob:
         now = clock.utcnow()
         interrupted = session.scalars(
             select(OnboardingBankValidation.id)
-            .where(
-                OnboardingBankValidation.method == "provider",
-                OnboardingBankValidation.status == "pending",
-                OnboardingBankValidation.provider_reference_enc.is_(None),
-                OnboardingBankValidation.requested_at < now - INTERRUPTED_AFTER,
-            )
+            .where(_interrupted_condition(now))
             .order_by(OnboardingBankValidation.requested_at, OnboardingBankValidation.id)
         ).all()
         session.commit()

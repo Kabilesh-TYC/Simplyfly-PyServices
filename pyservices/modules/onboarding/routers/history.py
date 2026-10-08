@@ -1,26 +1,44 @@
-"""Group 11 — History, read part (PRD API §15.1-§15.3). Reveals, restore and the bank access log are MS8."""
+"""Group 11 — History (PRD API §15): list, timeline, change-set detail, reveal, restore preview and restore, bank
+access log."""
 
 import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 
+from pyservices.core import clock
 from pyservices.core.auth import require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
 from pyservices.core.http import ApiRoute, Page
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding import options
+from pyservices.modules.onboarding.permission_defs import ONBOARDING_PERMISSIONS
 from pyservices.modules.onboarding.routers.airports import Limit, Page_, PathId, comma_list, has_permission, trimmed
+from pyservices.modules.onboarding.routers.answers import raw_body
 from pyservices.modules.onboarding.schemas.common import LocalDate
-from pyservices.modules.onboarding.schemas.history import ChangeSetDetail, ChangeSetItem
+from pyservices.modules.onboarding.schemas.history import (
+    BankAccessItem,
+    ChangeSetDetail,
+    ChangeSetItem,
+    FieldChangeReveal,
+    RestoreDone,
+    RestorePreview,
+    RestoreRequest,
+    RevealedValue,
+)
 from pyservices.modules.onboarding.services import history_views as service
+from pyservices.modules.onboarding.services import restore as restore_service
 from pyservices.modules.onboarding.services.airports import visible_airport
 from pyservices.modules.onboarding.services.mailing import load_settings
+from pyservices.modules.onboarding.settings_defs import settings_catalogue
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
 HistoryViewer = Annotated[AuthUser, Depends(require("history.view"))]
+Revealer = Annotated[AuthUser, Depends(require("bank.reveal"))]
+Restorer = Annotated[AuthUser, Depends(require("history.restore"))]
+AccessLogViewer = Annotated[AuthUser, Depends(require("bank_access_log.view"))]
 
 
 def history_filters(
@@ -74,3 +92,78 @@ def airport_timeline(
 @router.get("/change-sets/{change_set_id}", response_model=ChangeSetDetail)
 def change_set(change_set_id: PathId, session: DbSession, user: HistoryViewer) -> ChangeSetDetail:
     return service.change_set_detail(session, str(change_set_id))
+
+
+# --- §15.4 ------------------------------------------------------------------------------------------------------------
+
+
+@router.post("/field-changes/{field_change_id}/reveal", response_model=RevealedValue)
+def reveal_field_change(
+    field_change_id: PathId, body: FieldChangeReveal, request: Request, session: DbSession, user: Revealer
+) -> RevealedValue:
+    return service.reveal_field_change(session, str(field_change_id), body.which, request.state.actor)
+
+
+# --- §15.5 ------------------------------------------------------------------------------------------------------------
+
+
+def _restore_context(
+    request: Request, session: DbSession, user: AuthUser, body: RestoreRequest, raw: bytes
+) -> restore_service.RestoreContext:
+    return restore_service.RestoreContext(
+        session=session,
+        user=user,
+        actor=request.state.actor,
+        body=body,
+        settings=load_settings(session),
+        setting_defs=settings_catalogue(request.app.state.settings),
+        permission_defs=ONBOARDING_PERMISSIONS,
+        raw_payload=raw.decode("utf-8", errors="replace"),
+        now=clock.utcnow(),
+    )
+
+
+@router.post("/restore/preview", response_model=RestorePreview)
+def restore_preview(
+    body: RestoreRequest,
+    request: Request,
+    session: DbSession,
+    user: Restorer,
+    raw: Annotated[bytes, Depends(raw_body)],
+) -> RestorePreview:
+    """Nothing saved; sensitive values masked."""
+    return restore_service.preview(_restore_context(request, session, user, body, raw))
+
+
+@router.post("/restore", response_model=RestoreDone)
+def restore(
+    body: RestoreRequest,
+    request: Request,
+    session: DbSession,
+    user: Restorer,
+    raw: Annotated[bytes, Depends(raw_body)],
+) -> RestoreDone:
+    return RestoreDone(change_set_id=restore_service.restore(_restore_context(request, session, user, body, raw)))
+
+
+# --- §15.6 ------------------------------------------------------------------------------------------------------------
+
+
+@router.get("/history/bank-access", response_model=Page[BankAccessItem])
+def bank_access_log(
+    session: DbSession,
+    user: AccessLogViewer,
+    actor_user_id: Annotated[str | None, Query(alias="actorUserId", max_length=255)] = None,
+    airport: Annotated[uuid.UUID | None, Query(alias="airportId")] = None,
+    occurred_from: Annotated[LocalDate | None, Query(alias="occurredFrom")] = None,
+    occurred_to: Annotated[LocalDate | None, Query(alias="occurredTo")] = None,
+    page: Page_ = 1,
+    limit: Limit = 50,
+) -> Page[BankAccessItem]:
+    filters = service.BankAccessFilters(
+        actor_user_id=trimmed(actor_user_id),
+        airport_id=None if airport is None else str(airport),
+        occurred_from=occurred_from,
+        occurred_to=occurred_to,
+    )
+    return service.list_bank_access(session, filters, page, limit, load_settings(session)["mailing.timezone"])
