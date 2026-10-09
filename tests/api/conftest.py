@@ -29,7 +29,7 @@ from pyservices.core.crypto import Crypto
 from pyservices.core.db import get_session
 from pyservices.core.ids import new_id
 from pyservices.core.logging import JsonFormatter
-from pyservices.core.models.core import CoreAdminPermission, CoreFile, CoreSuperadmin
+from pyservices.core.models.core import CoreAdminPermission, CoreFile, CorePermissionDefault, CoreSuperadmin
 from pyservices.core.node_admins import NodeAdminDirectory
 from pyservices.core.storage import FileService, LocalBlobStore, get_file_service
 from pyservices.main import create_app
@@ -151,6 +151,25 @@ def db_app(make_db_app: Callable[..., FastAPI]) -> FastAPI:
 @pytest.fixture
 def client(db_app: FastAPI) -> TestClient:
     return TestClient(db_app)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "without_view_default: the test sees the code default of `view` (no row)")
+
+
+@pytest.fixture(autouse=True)
+def view_default(request: pytest.FixtureRequest) -> None:
+    """Every admin of a database test gets `view` (the access gate, API §3.2, B44) through one
+    ``core_permission_defaults`` row ``onboarding.view = TRUE`` (rolled back with the test), so each test keeps
+    testing its own permission. Tests of defaults, sources, /my-permissions, the catalogue or the gate itself are
+    marked ``without_view_default``."""
+    if "db_session" not in request.fixturenames or request.node.get_closest_marker("without_view_default"):
+        return
+    db_session: Session = request.getfixturevalue("db_session")
+    db_session.add(
+        CorePermissionDefault(id=new_id(), module="onboarding", permission_key="onboarding.view", allowed=True)
+    )
+    db_session.commit()  # a savepoint, like `grant`
 
 
 @pytest.fixture

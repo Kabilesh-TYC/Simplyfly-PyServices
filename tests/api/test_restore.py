@@ -757,6 +757,7 @@ def test_setting_value_back_and_reset(client: TestClient, boss: str, db_session:
     assert_error(restore(client, boss, fieldChangeIds=[added.id], expectedLockVersion=None), 409, "not_restorable")
 
 
+@pytest.mark.without_view_default  # counts every default row
 def test_permission_default_and_override_back(client: TestClient, boss: str, admin: str, db_session: Session) -> None:
     defaults = f"{BASE}/permissions/defaults"
     change = {"key": "bank.reveal", "allowed": True, "lockVersion": None}

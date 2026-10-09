@@ -14,6 +14,7 @@ from pyservices.core.permissions import (
     AuthUser,
     OverrideChange,
     PermissionChange,
+    PermissionDef,
     PermissionService,
 )
 from pyservices.modules.onboarding.permission_defs import ONBOARDING_PERMISSIONS
@@ -64,7 +65,7 @@ def test_code_default(db_session: Session):
     effective = _service(db_session).effective(_user())
     assert effective["history.view"] == (True, "code")
     assert effective["bank.reveal"] == (False, "code")
-    assert effective["view"] == (True, "always_on")
+    assert effective["view"] == (False, "code")  # B44: the access switch, off by default
     assert list(effective) == [definition.key for definition in ONBOARDING_PERMISSIONS]
 
 
@@ -84,12 +85,43 @@ def test_admin_row_beats_default(db_session: Session):
     assert "bank.reveal" not in service.allowed_keys(_user())
 
 
-def test_view_cannot_be_false(db_session: Session):
+def test_view_can_be_false_and_true(db_session: Session):
+    """B44: ``view`` is grantable; defaults and overrides accept false and true."""
+    _set_defaults(db_session, PermissionChange("view", True, None))
+    assert _service(db_session).effective(_user())["view"] == (True, "default")
+    _set_overrides(db_session, "admin-7", OverrideChange("view", False, None))
+    assert _service(db_session).effective(_user())["view"] == (False, "admin")
+    _set_defaults(db_session, PermissionChange("view", False, 1))
+    _set_overrides(db_session, "admin-7", OverrideChange("view", True, 1))
+    assert _service(db_session).effective(_user())["view"] == (True, "admin")
+    assert [row.allowed for row in db_session.scalars(select(CorePermissionDefault))] == [False]
+
+
+def test_always_on_mechanism_kept(db_session: Session):
+    """§10.9 unchanged: an ``always_on`` key (none in the catalogue now) is allowed and cannot be set to false."""
+    assert not any(definition.always_on for definition in ONBOARDING_PERMISSIONS)
+    defs = (PermissionDef("view", "View", "View", False, always_on=True), PermissionDef("x", "X", "X", False))
+    service = PermissionService(db_session, "onboarding", defs)
+    assert service.effective(_user()) == {"view": (True, "always_on"), "x": (False, "code")}
     with pytest.raises(PermissionInvalid):
-        _set_defaults(db_session, PermissionChange("view", False, None))
+        service.set_defaults([PermissionChange("view", False, None)], _recorder(db_session))
     with pytest.raises(PermissionInvalid):
-        _set_overrides(db_session, "admin-7", OverrideChange("view", False, None))
+        service.set_overrides("admin-7", [OverrideChange("view", False, None)], _recorder(db_session))
     assert db_session.scalars(select(CorePermissionDefault)).all() == []
+
+
+def test_allowed_keys_empty_without_view(db_session: Session):
+    """API §5.3 (B44): without ``view`` no key is listed; ``effective`` and ``has`` still give each stored value."""
+    _set_overrides(db_session, "admin-7", OverrideChange("bank.reveal", True, None))
+    service = _service(db_session)
+    assert service.allowed_keys(_user()) == set()
+    assert service.effective(_user())["bank.reveal"] == (True, "admin") and service.has(_user(), "bank.reveal")
+    _set_overrides(db_session, "admin-7", OverrideChange("view", True, None))
+    assert _service(db_session).allowed_keys(_user()) == {
+        "view",
+        "bank.reveal",
+        *(definition.key for definition in ONBOARDING_PERMISSIONS if definition.admin_default),
+    }
 
 
 def test_unconfirmed_node_superadmin_has_admin_defaults(db_session: Session):

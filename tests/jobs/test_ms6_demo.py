@@ -9,7 +9,7 @@ from email import message_from_bytes
 from email.policy import default as default_policy
 from pathlib import Path
 
-from api.conftest import (  # noqa: F401 - fixtures
+from api.conftest import (  # noqa: F401 - fixtures (view_default: the admin's `view`, B44)
     admin,
     boss,
     client,
@@ -18,6 +18,7 @@ from api.conftest import (  # noqa: F401 - fixtures
     make_db_app,
     session_calls,
     stand_in_directory,
+    view_default,
 )
 from api.factory import Data
 from fakes import FakeImap

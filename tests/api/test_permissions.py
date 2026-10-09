@@ -24,6 +24,9 @@ from pyservices.modules.onboarding.permission_defs import ONBOARDING_PERMISSIONS
 from .conftest import bearer
 from .test_airports import assert_error, assert_headers
 
+# Defaults, sources and the catalogue are checked against the real values: no `view` default row here (B44).
+pytestmark = pytest.mark.without_view_default
+
 BASE = "/api/v1/onboarding"
 KEYS = [definition.key for definition in ONBOARDING_PERMISSIONS]
 NOW = datetime(2026, 10, 7, 6, 30, tzinfo=UTC)
@@ -73,12 +76,13 @@ def test_catalog_in_db_order(client: TestClient, boss: str, admin: str) -> None:
     assert_headers(response)
     items = response.json()["items"]
     assert [item["key"] for item in items] == KEYS and len(items) == 20
+    assert not any(item["alwaysOn"] for item in items)  # §16 (B44)
     assert items[0] == {
         "key": "view",
         "label": "View onboarding data",
         "description": "View onboarding data",
-        "adminDefault": True,
-        "alwaysOn": True,
+        "adminDefault": False,
+        "alwaysOn": False,
         "group": "general",
     }
     assert_error(client.get(f"{BASE}/permissions/catalog", headers=bearer(admin)), 403, "forbidden")
@@ -130,7 +134,6 @@ def test_defaults_get_and_patch(client: TestClient, boss: str, admin: str, db_se
 @pytest.mark.parametrize(
     ("change", "status", "code"),
     [
-        ({"key": "view", "allowed": False, "lockVersion": None}, 422, "validation_failed"),
         ({"key": "nope.key", "allowed": True, "lockVersion": None}, 422, "validation_failed"),
         ({"key": "onboarding.bank.reveal", "allowed": True, "lockVersion": None}, 422, "validation_failed"),
         ({"key": "bank.reveal", "allowed": True, "lockVersion": 3}, 409, "stale"),  # no row, a number
@@ -215,7 +218,7 @@ def test_admin_permissions_get(
     assert (payload["userId"], payload["role"]) == (admin, "admin")
     items = {item["key"]: item for item in payload["items"]}
     assert list(items) == KEYS
-    assert items["view"] == {"key": "view", "allowed": True, "source": "always_on", "lockVersion": None}
+    assert items["view"] == {"key": "view", "allowed": False, "source": "code", "lockVersion": None}
     assert items["bank.reveal"] == {"key": "bank.reveal", "allowed": True, "source": "admin", "lockVersion": 1}
     assert items["data.export"] == {"key": "data.export", "allowed": True, "source": "default", "lockVersion": None}
     assert items["history.restore"] == {
@@ -294,12 +297,11 @@ def test_admin_permissions_lock_version_mismatch(
 
 def test_admin_permissions_422(client: TestClient, boss: str, admin: str) -> None:
     url = f"{BASE}/admins/{admin}/permissions"
-    view_off = body({"key": "view", "allowed": False, "lockVersion": None})
-    assert_error(client.patch(url, json=view_off, headers=bearer(boss)), 422, "validation_failed")
     unknown = body({"key": "nope", "allowed": True, "lockVersion": None})
     assert_error(client.patch(url, json=unknown, headers=bearer(boss)), 422, "validation_failed")
     assert_error(client.patch(url, json={"changes": [], "reason": "x"}, headers=bearer(boss)), 422, "validation_failed")
-    assert_error(client.patch(url, json=view_off, headers=bearer(admin)), 403, "forbidden")
+    view_on = body({"key": "view", "allowed": True, "lockVersion": None})
+    assert_error(client.patch(url, json=view_on, headers=bearer(admin)), 403, "forbidden")
 
 
 # --- Superadmins ------------------------------------------------------------------------------------------------------

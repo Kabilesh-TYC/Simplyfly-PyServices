@@ -6,7 +6,7 @@ The superadmin-only capabilities (``SUPERADMIN_CAPABILITIES``) are never grantab
 from pyservices.core.permissions import PermissionDef
 
 ONBOARDING_PERMISSIONS: tuple[PermissionDef, ...] = (
-    PermissionDef("view", "View onboarding data", "View onboarding data", True, always_on=True, group="general"),
+    PermissionDef("view", "View onboarding data", "View onboarding data", False, group="general"),
     PermissionDef("history.view", "View change history", "View change history", True, group="history"),
     PermissionDef("bank_access_log.view", "View bank access log", "View bank access log", False, group="bank"),
     PermissionDef("bank.reveal", "Show full bank details", "Show full bank details", False, group="bank"),

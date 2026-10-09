@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from api.answer_data import accounts_of, bank, make_set, submission
-from api.conftest import (  # noqa: F401 - fixtures
+from api.conftest import (  # noqa: F401 - fixtures (view_default: the admin's `view`, B44)
     COMPANY,
     admin,
     boss,
@@ -19,6 +19,7 @@ from api.conftest import (  # noqa: F401 - fixtures
     make_db_app,
     session_calls,
     stand_in_directory,
+    view_default,
 )
 from api.factory import Data
 from fakes import FakeMailer

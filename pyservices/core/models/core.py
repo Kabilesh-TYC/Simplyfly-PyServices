@@ -69,10 +69,7 @@ class CoreSetting(StandardColumns, Base):
 
 class CorePermissionDefault(StandardColumns, Base):
     __tablename__ = "core_permission_defaults"
-    __table_args__ = (
-        UniqueConstraint("module", "permission_key", name="uq_core_permission_defaults_module_key"),
-        Check("NOT (permission_key = 'onboarding.view' AND allowed = FALSE)", "ck_cpd_view_always_on"),
-    )
+    __table_args__ = (UniqueConstraint("module", "permission_key", name="uq_core_permission_defaults_module_key"),)
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
     module: Mapped[str] = mapped_column(Code(50), nullable=False)
@@ -85,7 +82,6 @@ class CoreAdminPermission(StandardColumns, Base):
     __table_args__ = (
         UniqueConstraint("module", "admin_user_id", "permission_key", name="uq_core_admin_permissions_module_user_key"),
         Index("ix_core_admin_permissions_user", "admin_user_id"),
-        Check("NOT (permission_key = 'onboarding.view' AND allowed = FALSE)", "ck_cap_view_always_on"),
     )
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)

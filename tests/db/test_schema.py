@@ -38,14 +38,16 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
+HEAD = "0002"  # 0002_view_grantable (B44)
+VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
+
 # Every constraint and index name of §7, per table (PRIMARY KEY excluded).
 CORE_CONSTRAINTS = {
     "core_settings": {"uq_core_settings_module_key"},
-    "core_permission_defaults": {"uq_core_permission_defaults_module_key", "ck_cpd_view_always_on"},
+    "core_permission_defaults": {"uq_core_permission_defaults_module_key"},  # ck_cpd_view_always_on: dropped by 0002
     "core_admin_permissions": {
         "uq_core_admin_permissions_module_user_key",
-        "ix_core_admin_permissions_user",
-        "ck_cap_view_always_on",
+        "ix_core_admin_permissions_user",  # ck_cap_view_always_on: dropped by 0002 (B44)
     },
     "core_change_sets": {
         "ix_core_change_sets_timeline",
@@ -401,11 +403,11 @@ def _model_foreign_keys() -> set[tuple[str, str]]:
 
 
 def _assert_full_schema(connection, *extra_tables: str) -> None:
-    """All 27 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``0001``."""
+    """All 27 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
     assert _db_tables(connection) == TABLES | {VERSION_TABLE, *extra_tables}
     assert _db_foreign_keys(connection) == _model_foreign_keys()  # includes the four §9 keys
     assert _db_trigger_count(connection) == 6
-    assert _db_version(connection) == "0001"
+    assert _db_version(connection) == HEAD
 
 
 # --- Tables, columns, constraints ----------------------------------------------------------------
@@ -554,14 +556,80 @@ def test_second_scheduled_job_run_allowed(db_session: Session):
     assert markers == [None, None, None]
 
 
-def test_view_permission_stored_as_false_refused(db_session: Session):
+def test_view_permission_stored_as_false_accepted(db_session: Session):
+    """B44: ``view`` may be false; the two CHECKs of 0001 are gone after head."""
     view = {"module": "onboarding", "permission_key": "onboarding.view"}
-    _assert_refused(db_session, CorePermissionDefault(id=new_id(), allowed=False, **view), "ck_cpd_view_always_on")
-    admin_row = CoreAdminPermission(id=new_id(), admin_user_id="7", allowed=False, **view)
-    _assert_refused(db_session, admin_row, "ck_cap_view_always_on")
-    db_session.add(CorePermissionDefault(id=new_id(), allowed=True, **view))
-    db_session.add(CoreAdminPermission(id=new_id(), admin_user_id="7", allowed=True, **view))
+    db_session.add(CorePermissionDefault(id=new_id(), allowed=False, **view))
+    db_session.add(CoreAdminPermission(id=new_id(), admin_user_id="7", allowed=False, **view))
     db_session.flush()
+    names = {name for table in VIEW_CHECKS for name in _db_constraint_names(db_session.connection(), table)}
+    assert names.isdisjoint(VIEW_CHECKS.values())
+
+
+def _view_rows(connection) -> list[tuple[str, str, bool]]:
+    rows = []
+    for table in VIEW_CHECKS:
+        sql = f"SELECT permission_key, allowed FROM {table} ORDER BY permission_key, allowed"
+        rows.extend((table, key, bool(allowed)) for key, allowed in connection.execute(text(sql)))
+    return rows
+
+
+def _insert(table: str, key: str, allowed: bool) -> str:
+    if table == "core_admin_permissions":
+        return (
+            f"INSERT INTO {table} (id, module, admin_user_id, permission_key, allowed) "
+            f"VALUES ('{new_id()}', 'onboarding', '7', '{key}', {allowed})"
+        )
+    return (
+        f"INSERT INTO {table} (id, module, permission_key, allowed) "
+        f"VALUES ('{new_id()}', 'onboarding', '{key}', {allowed})"
+    )
+
+
+def test_view_grantable_checks_are_the_ones_of_0001(alembic_config: Config):
+    """0002's downgrade adds back the exact constraint text of 0001_initial."""
+    scripts = ScriptDirectory.from_config(alembic_config)
+    initial, grantable = scripts.get_revision("0001").module, scripts.get_revision("0002").module
+    assert scripts.get_current_head() == HEAD and grantable.down_revision == "0001"
+    created = "\n".join(initial.CORE_TABLES)
+    for table, constraint in grantable.VIEW_CHECKS:
+        assert VIEW_CHECKS[table] == constraint
+        assert f"CONSTRAINT {constraint} {grantable.VIEW_CHECK}" in created
+
+
+def test_view_grantable_upgrade_downgrade_upgrade(test_engine: Engine, alembic_config: Config):
+    """Down with ``view = FALSE`` rows present: those rows are deleted, the others stay, both CHECKs come back and
+    refuse a false ``view``; up again drops them."""
+    rows = [
+        ("core_permission_defaults", "onboarding.view", False),
+        ("core_permission_defaults", "onboarding.bank.reveal", False),
+        ("core_admin_permissions", "onboarding.view", False),
+        ("core_admin_permissions", "onboarding.bank.reveal", True),
+    ]
+    try:
+        with test_engine.begin() as connection:
+            for row in rows:
+                connection.execute(text(_insert(*row)))
+        command.downgrade(alembic_config, "0001")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0001"
+            assert _view_rows(connection) == [row for row in rows if row[1] != "onboarding.view"]
+            for table, constraint in VIEW_CHECKS.items():
+                assert constraint in _db_constraint_names(connection, table)
+                with pytest.raises(DBAPIError, match=constraint):
+                    connection.execute(text(_insert(table, "onboarding.view", False)))
+                connection.rollback()
+        command.upgrade(alembic_config, "head")
+        with test_engine.begin() as connection:
+            _assert_full_schema(connection)
+            for table, constraint in VIEW_CHECKS.items():
+                assert constraint not in _db_constraint_names(connection, table)
+                connection.execute(text(_insert(table, "onboarding.view", False)))  # accepted again
+    finally:
+        with test_engine.begin() as connection:
+            for table in VIEW_CHECKS:
+                connection.execute(text(f"DELETE FROM {table}"))
+        command.upgrade(alembic_config, "head")
 
 
 # --- Refusals (onboarding part) -------------------------------------------------------------------

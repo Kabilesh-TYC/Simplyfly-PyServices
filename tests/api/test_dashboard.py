@@ -227,6 +227,29 @@ def test_jobs_only_for_a_confirmed_superadmin(
     assert "jobs" not in get(client, admin)
 
 
+def test_superadmins_awaiting_confirmation(
+    client: TestClient,
+    admin: str,
+    boss: str,
+    node_admins: Callable[..., str],
+    confirm_superadmin: Callable[..., None],
+) -> None:
+    """§6.1 (B44): live Node superadmins without an active core_superadmins row; only for a confirmed superadmin."""
+    assert get(client, boss)["superadmins"] == {"awaitingConfirmation": 0}  # boss is confirmed: not counted
+    waiting = node_admins(role="superadmin", first_name="Uma", last_name="Iyer", email="uma.iyer@example.org")
+    node_admins(role="admin")  # not a Node superadmin
+    node_admins(role="user")  # not an admin at all
+    node_admins(role="superadmin", deleted_at=NOW)  # not live
+    assert get(client, boss)["superadmins"] == {"awaitingConfirmation": 1}
+    revoked = node_admins(role="superadmin")
+    confirm_superadmin(revoked, active=False)  # a revoked row waits again
+    assert get(client, boss)["superadmins"] == {"awaitingConfirmation": 2}
+    confirm_superadmin(waiting)
+    assert get(client, boss)["superadmins"] == {"awaitingConfirmation": 1}
+    assert "superadmins" not in get(client, admin)
+    assert "superadmins" not in get(client, revoked)  # an unconfirmed Node superadmin is an admin here
+
+
 def test_spend_blocks_need_their_permissions(
     client: TestClient, admin: str, data: Data, db_session: Session, grant: Callable[..., None]
 ) -> None:

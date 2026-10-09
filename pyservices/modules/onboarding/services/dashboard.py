@@ -1,6 +1,6 @@
 """Dashboard (PRD API §6.1), computed live. Local days and months use setting ``mailing.timezone``."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from pyservices.core import clock
 from pyservices.core.jobs import JOBS
-from pyservices.core.models.core import CoreAiCall, CoreJobRun
+from pyservices.core.models.core import CoreAiCall, CoreJobRun, CoreSuperadmin
+from pyservices.core.node_admins import NodeAdmin
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAirportMailing,
@@ -33,6 +34,7 @@ from pyservices.modules.onboarding.schemas.dashboard import (
     MailingSummary,
     RepliesSummary,
     ReviewSummary,
+    SuperadminsSummary,
     Today,
 )
 from pyservices.modules.onboarding.services import mailing as mailing_rules
@@ -181,6 +183,13 @@ def _jobs(session: Session) -> list[JobSummary]:
     return items
 
 
+def _superadmins(session: Session, live_admins: Sequence[NodeAdmin]) -> SuperadminsSummary:
+    """Live Node superadmins without an active ``core_superadmins`` row (the waiting rows of the Access page)."""
+    confirmed = set(session.scalars(select(CoreSuperadmin.admin_user_id).where(CoreSuperadmin.active.is_(True))))
+    waiting = {admin.user_id for admin in live_admins if admin.role == "superadmin"} - confirmed
+    return SuperadminsSummary(awaiting_confirmation=len(waiting))
+
+
 def _month(now: datetime, settings: Mapping[str, Any]) -> tuple[str, datetime, datetime]:
     local = clock.to_zone(now, settings["mailing.timezone"])
     start, end = clock.month_bounds_utc(local.year, local.month, settings["mailing.timezone"])
@@ -221,11 +230,13 @@ def dashboard(
     now: datetime,
     *,
     with_jobs: bool,
+    live_admins: Sequence[NodeAdmin] | None,
     with_ai_spend: bool,
     with_bank_spend: bool,
 ) -> Dashboard:
-    """§6.1. ``jobs`` only for a confirmed superadmin, ``aiSpend`` with ``ai_spend.view``, ``bankValidationSpend``
-    with ``bank.validate`` (omitted otherwise)."""
+    """§6.1. ``jobs`` only for a confirmed superadmin, ``superadmins`` only when ``live_admins`` is given (the
+    caller passes ``NodeAdminDirectory.list_live()`` for a confirmed superadmin), ``aiSpend`` with ``ai_spend.view``,
+    ``bankValidationSpend`` with ``bank.validate`` (omitted otherwise)."""
     return Dashboard(
         generated_at=now,
         mailing=_mailing(session, settings, now),
@@ -236,6 +247,7 @@ def dashboard(
         ),
         inbox=_inbox(session),
         jobs=_jobs(session) if with_jobs else None,
+        superadmins=None if live_admins is None else _superadmins(session, live_admins),
         ai_spend=_ai_spend(session, settings, now) if with_ai_spend else None,
         bank_validation_spend=_bank_spend(session, settings, now) if with_bank_spend else None,
     )

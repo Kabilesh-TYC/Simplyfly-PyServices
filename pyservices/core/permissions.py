@@ -4,6 +4,9 @@ Resolution for one key: confirmed superadmin → allowed (``superadmin``); ``alw
 (``always_on``); a ``core_admin_permissions`` row → its value (``admin``); a ``core_permission_defaults`` row → its
 value (``default``); else the definition's ``admin_default`` (``code``).
 
+``view`` is the module's access switch (API §3.2, B44): without it ``allowed_keys`` is empty; ``effective`` and ``has``
+still report each key's own value.
+
 Keys are given without the module prefix (``bank.reveal``) and stored with it (``onboarding.bank.reveal``). Results
 are cached per service instance, i.e. per request; there is no cross-request cache.
 
@@ -26,6 +29,7 @@ from pyservices.core.locking import check_and_bump, check_upsert_version
 from pyservices.core.models.core import CoreAdminPermission, CorePermissionDefault
 
 SUPERADMIN_CAPABILITIES = ("permissions.manage", "superadmins.manage", "bank.export_full", "jobs.run")
+ACCESS_KEY = "view"  # the access gate of a module that defines it (API §3.2, §5.3)
 
 PermissionSource = Literal["superadmin", "always_on", "admin", "default", "code"]
 
@@ -129,7 +133,11 @@ class PermissionService:
         return dict(result)
 
     def allowed_keys(self, user: AuthUser) -> set[str]:
-        return {key for key, (allowed, _) in self.effective(user).items() if allowed}
+        """The keys the user has; empty without ``view`` when the module defines it (API §5.3, B44)."""
+        effective = self.effective(user)
+        if ACCESS_KEY in effective and not effective[ACCESS_KEY][0]:
+            return set()
+        return {key for key, (allowed, _) in effective.items() if allowed}
 
     def has(self, user: AuthUser, key: str) -> bool:
         """``key`` with or without the module prefix; ``UnknownPermission`` for a key not in the catalogue."""

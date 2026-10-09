@@ -63,6 +63,10 @@ class JobSummary(CamelModel):
     last_status: str | None
 
 
+class SuperadminsSummary(CamelModel):
+    awaiting_confirmation: int
+
+
 class AiSpend(CamelModel):
     month: str  # "YYYY-MM"
     spent_usd: float
@@ -77,12 +81,12 @@ class BankValidationSpend(CamelModel):
 
 
 # Keys left out for a user who may not see them (§6.1), by alias and by name.
-_OPTIONAL = ("jobs", "aiSpend", "ai_spend", "bankValidationSpend", "bank_validation_spend")
+_OPTIONAL = ("jobs", "superadmins", "aiSpend", "ai_spend", "bankValidationSpend", "bank_validation_spend")
 
 
 class Dashboard(CamelModel):
-    """§6.1: ``jobs`` omitted when not a confirmed superadmin, ``aiSpend`` without ``ai_spend.view``,
-    ``bankValidationSpend`` without ``bank.validate``."""
+    """§6.1: ``jobs`` and ``superadmins`` omitted when not a confirmed superadmin, ``aiSpend`` without
+    ``ai_spend.view``, ``bankValidationSpend`` without ``bank.validate``."""
 
     generated_at: DateTimeZ
     mailing: MailingSummary
@@ -91,6 +95,7 @@ class Dashboard(CamelModel):
     replies: RepliesSummary
     inbox: InboxSummary
     jobs: list[JobSummary] | None = None
+    superadmins: SuperadminsSummary | None = None
     ai_spend: AiSpend | None = None
     bank_validation_spend: BankValidationSpend | None = None
 

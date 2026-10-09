@@ -217,21 +217,27 @@ def test_me_expired_token_is_401(client: TestClient, admin: str) -> None:
 
 # --- /my-permissions (§5.3) ---------------------------------------------------------------------------------------
 
-ADMIN_DEFAULTS = ["answers.review", "bank_notices.approve", "history.view", "reminders.send", "replies.match", "view"]
+# The code defaults an admin has besides `view` (DB §12); listed only with `view` (B44).
+ADMIN_DEFAULTS = ["answers.review", "bank_notices.approve", "history.view", "reminders.send", "replies.match"]
 
 
+@pytest.mark.without_view_default
 def test_my_permissions_admin_defaults(client: TestClient, admin: str) -> None:
+    """`view` is off by default: the list is empty (not gated itself, §5.3)."""
     response = client.get(MY_PERMISSIONS, headers=bearer(admin))
     assert response.status_code == 200
-    assert response.json() == {"permissions": ADMIN_DEFAULTS, "superadminCapabilities": []}
+    assert response.json() == {"permissions": [], "superadminCapabilities": []}
     assert_headers(response)
 
 
+@pytest.mark.without_view_default
 def test_my_permissions_with_override(client: TestClient, admin: str, grant: Callable[..., None]) -> None:
     grant(admin, "onboarding.bank.reveal")
     grant(admin, "onboarding.history.view", allowed=False)
+    assert client.get(MY_PERMISSIONS, headers=bearer(admin)).json()["permissions"] == []  # still no `view`
+    grant(admin, "onboarding.view")
     permissions = client.get(MY_PERMISSIONS, headers=bearer(admin)).json()["permissions"]
-    assert permissions == sorted({*ADMIN_DEFAULTS, "bank.reveal"} - {"history.view"})
+    assert permissions == sorted({*ADMIN_DEFAULTS, "view", "bank.reveal"} - {"history.view"})
 
 
 def test_my_permissions_confirmed_superadmin(
