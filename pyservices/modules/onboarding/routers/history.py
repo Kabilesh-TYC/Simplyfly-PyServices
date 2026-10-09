@@ -51,9 +51,11 @@ def history_filters(
     occurred_from: Annotated[LocalDate | None, Query(alias="occurredFrom")] = None,
     occurred_to: Annotated[LocalDate | None, Query(alias="occurredTo")] = None,
     module: Literal["onboarding", "core"] = "onboarding",
+    actions: str | None = None,
 ) -> service.HistoryFilters:
     """The §15.1 query; ``source`` is a comma list (``access`` only when listed). B42: ``module=core`` (settings,
-    permission and superadmin change sets) needs a confirmed superadmin (403 ``superadmin_required``)."""
+    permission and superadmin change sets) needs a confirmed superadmin (403 ``superadmin_required``). B48:
+    ``actions`` is a comma list of field-change actions."""
     return service.HistoryFilters(
         actor_user_id=trimmed(actor_user_id),
         actor_type=actor_type,
@@ -63,6 +65,7 @@ def history_filters(
         occurred_from=occurred_from,
         occurred_to=occurred_to,
         module=module,
+        actions=comma_list("actions", actions, service.FIELD_CHANGE_ACTIONS),
     )
 
 
@@ -102,8 +105,22 @@ def airport_timeline(
 
 
 @router.get("/change-sets/{change_set_id}", response_model=ChangeSetDetail)
-def change_set(change_set_id: PathId, session: DbSession, user: HistoryViewer) -> ChangeSetDetail:
-    return service.change_set_detail(session, str(change_set_id), superadmin=user.role == "superadmin")
+def change_set(
+    change_set_id: PathId,
+    request: Request,
+    session: DbSession,
+    user: HistoryViewer,
+    airport: Annotated[uuid.UUID | None, Query(alias="airportId")] = None,
+) -> ChangeSetDetail:
+    """§15.3; B48: with ``airportId`` the airport must be visible as in §7.3 (a deleted one needs ``records.delete``)
+    and the change set is airport-scoped."""
+    airport_id = None
+    if airport is not None:
+        can_see_deleted = has_permission(request, session, user, "records.delete")
+        airport_id = visible_airport(session, str(airport), can_see_deleted=can_see_deleted).id
+    return service.change_set_detail(
+        session, str(change_set_id), superadmin=user.role == "superadmin", airport_id=airport_id
+    )
 
 
 # --- §15.4 ------------------------------------------------------------------------------------------------------------

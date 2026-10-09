@@ -30,6 +30,16 @@ class RelatedRef(CamelModel):
     id: str
 
 
+class ActionCounts(CamelModel):
+    """B48: the field changes of a change set by action (airport-scoped like ``field_change_count``)."""
+
+    added: int
+    changed: int
+    removed: int
+    viewed: int
+    exported: int
+
+
 class ChangeSetItem(CamelModel):
     id: str
     occurred_at: DateTimeZ
@@ -40,6 +50,7 @@ class ChangeSetItem(CamelModel):
     related: RelatedRef | None
     restore_of: str | None
     field_change_count: int
+    action_counts: ActionCounts
     summary: list[str]  # ≤ 5 lines "<label>: <field> <old> → <new>", sensitive values masked (B26)
 
 

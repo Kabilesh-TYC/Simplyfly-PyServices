@@ -29,6 +29,7 @@ from pyservices.modules.onboarding.models import (
 )
 from pyservices.modules.onboarding.schemas.common import AirportRef
 from pyservices.modules.onboarding.schemas.history import (
+    ActionCounts,
     BankAccessItem,
     ChangeSetActor,
     ChangeSetDetail,
@@ -44,6 +45,7 @@ MODULE = "onboarding"
 CORE_MODULE = "core"  # B42: settings, permission and superadmin change sets (§16, §17), for confirmed superadmins
 MSG_INVALID = "The request is invalid."
 SUMMARY_LINES = 5
+FIELD_CHANGE_ACTIONS = ("added", "changed", "removed", "viewed", "exported")  # ck_cfc_action; B48
 MASK = "••••"
 MISSING = "—"
 TRUNCATED_KEY = "__truncated__"  # DB §10.6 rule 4
@@ -154,23 +156,61 @@ def summary_line(item: _Shown) -> str:
 # --- Change sets -----------------------------------------------------------------------------------------------------
 
 
-def _items(session: Session, change_sets: Sequence[CoreChangeSet]) -> list[ChangeSetItem]:
+def _on_timeline(airport_id: str) -> ColumnElement[bool]:
+    return and_(CoreChangeSet.timeline_type == "airport", CoreChangeSet.timeline_id == airport_id)
+
+
+def airport_entities(airport_id: str) -> ColumnElement[bool]:
+    """F13 / B48: a field change of the airport row, of one of its recipients (live or deleted) or of its mailing
+    row."""
+    field_change = CoreFieldChange
+    recipients = select(OnboardingRecipient.id).where(OnboardingRecipient.airport_id == airport_id)
+    mailing = select(OnboardingAirportMailing.id).where(OnboardingAirportMailing.airport_id == airport_id)
+    return or_(
+        and_(field_change.entity_type == "onboarding_airports", field_change.entity_id == airport_id),
+        and_(field_change.entity_type == "onboarding_recipients", field_change.entity_id.in_(recipients)),
+        and_(field_change.entity_type == "onboarding_airport_mailing", field_change.entity_id.in_(mailing)),
+    )
+
+
+def _rows_in_scope(change_sets: Sequence[CoreChangeSet], scope_airport_id: str | None) -> ColumnElement[bool]:
+    """The field changes of ``change_sets`` that are shown (B48): all of them without a scope airport, or for a change
+    set whose timeline is that airport; otherwise only those of :func:`airport_entities`."""
+    ids = [change_set.id for change_set in change_sets]
+    if scope_airport_id is None:
+        return CoreFieldChange.change_set_id.in_(ids)
+    whole = [cs.id for cs in change_sets if (cs.timeline_type, cs.timeline_id) == ("airport", scope_airport_id)]
+    reduced = [change_set_id for change_set_id in ids if change_set_id not in whole]
+    parts: list[ColumnElement[bool]] = []
+    if whole:
+        parts.append(CoreFieldChange.change_set_id.in_(whole))
+    if reduced:
+        parts.append(and_(CoreFieldChange.change_set_id.in_(reduced), airport_entities(scope_airport_id)))
+    return or_(*parts)
+
+
+def _items(
+    session: Session, change_sets: Sequence[CoreChangeSet], scope_airport_id: str | None = None
+) -> list[ChangeSetItem]:
+    """The items of ``change_sets``: count and ``actionCounts`` in one grouped query, the first five summary rows in
+    one windowed query (never a query per change set). With ``scope_airport_id`` (B48) both use only the rows in that
+    airport's scope (:func:`_rows_in_scope`)."""
     if not change_sets:
         return []
-    ids = [change_set.id for change_set in change_sets]
-    counts = dict(
-        session.execute(
-            select(CoreFieldChange.change_set_id, func.count())
-            .where(CoreFieldChange.change_set_id.in_(ids))
-            .group_by(CoreFieldChange.change_set_id)
-        ).all()
-    )
+    in_scope = _rows_in_scope(change_sets, scope_airport_id)
+    by_action: dict[str, dict[str, int]] = {}
+    for change_set_id, action, count in session.execute(
+        select(CoreFieldChange.change_set_id, CoreFieldChange.action, func.count())
+        .where(in_scope)
+        .group_by(CoreFieldChange.change_set_id, CoreFieldChange.action)
+    ).all():
+        by_action.setdefault(change_set_id, {})[action] = count
     numbered = (
         select(
             CoreFieldChange.id,
             func.row_number().over(partition_by=CoreFieldChange.change_set_id, order_by=CoreFieldChange.id).label("n"),
         )
-        .where(CoreFieldChange.change_set_id.in_(ids))
+        .where(in_scope)
         .subquery()
     )
     first_rows = session.scalars(
@@ -193,7 +233,7 @@ def _items(session: Session, change_sets: Sequence[CoreChangeSet]) -> list[Chang
         else {}
     )
     return [
-        ChangeSetItem(**_item_fields(session, change_set, icaos, counts.get(change_set.id, 0), summaries))
+        ChangeSetItem(**_item_fields(session, change_set, icaos, by_action.get(change_set.id, {}), summaries))
         for change_set in change_sets
     ]
 
@@ -219,7 +259,7 @@ def _item_fields(
     session: Session,
     change_set: CoreChangeSet,
     icaos: Mapping[str, str],
-    count: int,
+    counts: Mapping[str, int],
     summaries: Mapping[str, list[str]],
 ) -> dict[str, Any]:
     timeline = None
@@ -238,7 +278,8 @@ def _item_fields(
         "timeline": timeline,
         "related": related,
         "restore_of": change_set.restore_of_change_set_id,
-        "field_change_count": count,
+        "field_change_count": sum(counts.values()),
+        "action_counts": ActionCounts(**{action: counts.get(action, 0) for action in FIELD_CHANGE_ACTIONS}),
         "summary": summaries.get(change_set.id, []),
     }
 
@@ -256,24 +297,15 @@ class HistoryFilters:
     occurred_from: date | None = None
     occurred_to: date | None = None
     module: str = MODULE  # B42: "onboarding" or "core" (confirmed superadmins, checked by the router)
+    actions: tuple[str, ...] | None = None  # B48: at least one field change of these actions (in the airport scope)
 
 
 def airport_condition(airport_id: str) -> ColumnElement[bool]:
     """F13: the change set's timeline is the airport, or it holds field changes of the airport, its recipients or its
     mailing row."""
-    field_change = CoreFieldChange
-    recipients = select(OnboardingRecipient.id).where(OnboardingRecipient.airport_id == airport_id)
-    mailing = select(OnboardingAirportMailing.id).where(OnboardingAirportMailing.airport_id == airport_id)
     return or_(
-        and_(CoreChangeSet.timeline_type == "airport", CoreChangeSet.timeline_id == airport_id),
-        exists().where(
-            field_change.change_set_id == CoreChangeSet.id,
-            or_(
-                and_(field_change.entity_type == "onboarding_airports", field_change.entity_id == airport_id),
-                and_(field_change.entity_type == "onboarding_recipients", field_change.entity_id.in_(recipients)),
-                and_(field_change.entity_type == "onboarding_airport_mailing", field_change.entity_id.in_(mailing)),
-            ),
-        ),
+        _on_timeline(airport_id),
+        exists().where(CoreFieldChange.change_set_id == CoreChangeSet.id, airport_entities(airport_id)),
     )
 
 
@@ -281,7 +313,8 @@ def list_history(
     session: Session, filters: HistoryFilters, page: int, limit: int, timezone: str
 ) -> Page[ChangeSetItem]:
     """§15.1: the change sets of ``filters.module`` (``onboarding``, or ``core`` for confirmed superadmins, B42), newest
-    first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``."""
+    first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``. With ``airport_id`` (and on the timeline,
+    §15.2) the items and the ``actions`` filter are airport-scoped (B48)."""
     conditions: list[ColumnElement[bool]] = [CoreChangeSet.module == filters.module]
     if filters.actor_user_id is not None:
         conditions.append(CoreChangeSet.actor_user_id == filters.actor_user_id)
@@ -293,6 +326,11 @@ def list_history(
         conditions.append(CoreChangeSet.source != "access")  # included only when explicitly listed
     if filters.airport_id is not None:
         conditions.append(airport_condition(filters.airport_id))
+    if filters.actions is not None:
+        rows = [CoreFieldChange.change_set_id == CoreChangeSet.id, CoreFieldChange.action.in_(filters.actions)]
+        if filters.airport_id is not None:
+            rows.append(or_(_on_timeline(filters.airport_id), airport_entities(filters.airport_id)))
+        conditions.append(exists().where(*rows))
     if filters.entity_type is not None:
         conditions.append(
             exists().where(
@@ -311,7 +349,8 @@ def list_history(
         .offset((page - 1) * limit)
         .limit(limit)
     ).all()
-    return Page[ChangeSetItem].of(_items(session, change_sets), total=total, page=page, limit=limit)
+    items = _items(session, change_sets, filters.airport_id)
+    return Page[ChangeSetItem].of(items, total=total, page=page, limit=limit)
 
 
 # --- §15.3 ---------------------------------------------------------------------------------------------------------
@@ -338,15 +377,23 @@ def _current_state(session: Session, entity_type: str, entity_id: str) -> dict[s
     return {column.key: getattr(row, column.key) for column in model.__mapper__.column_attrs}
 
 
-def change_set_detail(session: Session, change_set_id: str, *, superadmin: bool) -> ChangeSetDetail:
+def change_set_detail(
+    session: Session, change_set_id: str, *, superadmin: bool, airport_id: str | None = None
+) -> ChangeSetDetail:
     """§15.3: ``ChangeSetItem`` + its field changes in recording order, masked, with ``restorable`` (B26). 404 for an
-    unknown id or another module's change set; a module ``core`` change set only for a confirmed superadmin (B42)."""
+    unknown id or another module's change set; a module ``core`` change set only for a confirmed superadmin (B42).
+    With ``airport_id`` (B48; the router checks that the airport is visible): 404 when the change set is not on that
+    airport's timeline (F13); the item and the field changes are airport-scoped as in the list."""
     change_set = session.get(CoreChangeSet, change_set_id)
     if change_set is None or change_set.module not in visible_modules(superadmin):
         raise NotFound("change set not found")
-    [item] = _items(session, [change_set])
+    if airport_id is not None:
+        on_timeline = select(CoreChangeSet.id).where(CoreChangeSet.id == change_set.id, airport_condition(airport_id))
+        if session.scalar(on_timeline) is None:
+            raise NotFound("change set not found")
+    [item] = _items(session, [change_set], airport_id)
     rows = session.scalars(
-        select(CoreFieldChange).where(CoreFieldChange.change_set_id == change_set.id).order_by(CoreFieldChange.id)
+        select(CoreFieldChange).where(_rows_in_scope([change_set], airport_id)).order_by(CoreFieldChange.id)
     ).all()
     states: dict[tuple[str, str], dict[str, Any] | None] = {}
     field_changes = []

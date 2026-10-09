@@ -29,6 +29,7 @@ ITEM_KEYS = {
     "related",
     "restoreOf",
     "fieldChangeCount",
+    "actionCounts",
     "summary",
 }
 FIELD_CHANGE_KEYS = {
