@@ -2,11 +2,58 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.28 (2026-10-09, decisions B51, B52; no endpoint or schema change)
+
+- AI defaults `openai` / `gpt-4o-mini` (DB §11 v2.3.5, MS19a).
+- §26: AI usage page (MS19).
+- §28 item 9 and §29 O18, O19: findings of the e2e mail test.
+
+### Changes in v2.3.27 (2026-10-09, decision B50; Frontend only, no endpoint or schema change)
+
+- §26: add, delete and restore airports; start and cancel cycles in the module (MS18).
+
+### Changes in v2.3.26 (2026-10-09, decision B49; Frontend only, no endpoint or schema change)
+
+- §26: an Emails page and exports in the module (MS17).
+
+### Changes in v2.3.25 (2026-10-09, decision B48; read side only, no schema change)
+
+- §4.8 `ChangeSetItem.actionCounts`; §15.1 filter `actions`; airport scope for §15.1 (`airportId`), §15.2 and
+  §15.3 (`?airportId=`). Stored history is unchanged.
+
+### Changes in v2.3.24 (2026-10-09, decision B47; Frontend only, no endpoint or schema change)
+
+- §26: read-only history in the module, on the airport page and as a History page (MS15).
+
+### Changes in v2.3.23 (2026-10-09, decision B46; Frontend only, no endpoint or schema change)
+
+- §26: editing the airport, its recipients and its mailing on the airport detail page (MS14).
+
+### Changes in v2.3.22 (2026-10-09, decision B45; Frontend only, no endpoint or schema change)
+
+- §26: Import, Settings, Replies and Bank notices pages in the onboarding module (MS13).
+
+### Changes in v2.3.21 (2026-10-09, decision B44; MS12 access gate, DB PRD v2.3.4 drops two CHECKs)
+
+- §3.2 **Access gate**: every logged-in onboarding route needs `view`, enforced once on the router.
+- §5.3 `/my-permissions` needs no `view`; `permissions` is empty without it.
+- §6.1 `superadmins.awaitingConfirmation` for confirmed superadmins.
+- §16: `view` may be set to `false` (defaults and overrides); `alwaysOn` is `false` for every key.
+- DB §12: `view` admin default ❌, not always on; migration `0002_view_grantable` drops `ck_cpd_view_always_on`
+  and `ck_cap_view_always_on`.
+
+### Changes in v2.3.20 (2026-10-09, decision B43; Frontend module and access, no schema change)
+
+- §26 rewritten: the onboarding module in its own tab, the Access page, `view` shown as the access switch.
+- N6 (superadmin confirmation) stays. `view` becomes the access gate (off by default, required by every
+  onboarding endpoint except the public form) and the dashboard gets a waiting-superadmin count: specified
+  with MS12 (PyServices); until then `view` stays always on.
 
 ### Changes in v2.3.19 (2026-10-09, decision B42; MS9 details and MS8 review, no schema change)
 
@@ -395,6 +442,15 @@ def require_superadmin() -> Callable[..., AuthUser]                  # confirmed
    `Actor` = `Actor(type="admin", user_id, name=display_name, email, role, ip=request.client.host)`.
 
 `require(p)` → `PermissionService.has(user, p)` else 403. `require_superadmin()` → `user.role == "superadmin"` else 403.
+
+**Access gate (B44):** `view` is the onboarding access switch (DB §12: off by default for admins, grantable, a
+confirmed superadmin always has it). `modules/onboarding/router.py` includes every group router that needs a login
+through one gated router with `dependencies=[Depends(require("view"))]`, so **every** logged-in onboarding route
+needs `view` in addition to its own permission (403 `forbidden` without it, after the 401/403 of `current_user`).
+Not gated: `GET /my-permissions` (§5.3; the Frontend asks it to decide whether to show the module), the routes
+without a login (`public_form.router` §21, `bank.webhook_router` §12.10), the platform routes outside the module
+(`/health`, `/me`) and the development-only `dev_router`. `/meta` keeps its own `require("view")`. The gate adds
+no query of its own beyond the request's cached `PermissionService`.
 The permission check runs **before** any body processing or database change, except that the content type
 (415) and the JSON syntax (400) are checked first: FastAPI reads the body before it runs dependencies, and neither
 check reveals anything (B25). Body field validation (422) comes after the permission check.
@@ -765,6 +821,7 @@ ChangeSetItem {
   id: Id, occurredAt: DateTime, actor: { type: string, userId: string?, name: string?, role: string? },   # airport: see below
   source: string, reason: string?, timeline: { type: string, id: Id, label: string }?, related: { type: string, id: Id }?,
   restoreOf: Id?, fieldChangeCount: int, summary: string[]       # ≤ 5 lines "<label>: <field> <old> → <new>", sensitive values "••••"
+  actionCounts: { added: int, changed: int, removed: int, viewed: int, exported: int }   # B48; airport-scoped like the count
 }
 FieldChange {
   id: Id, entityType: string, entityId: Id, entityLabel: string?, field: string?, action: string,
@@ -834,8 +891,11 @@ Me { userId: string, firstName: string?, lastName: string?, email: string?, role
 
 ### 5.3 `GET /my-permissions`
 
-Any logged-in admin. **200** `{ permissions: string[], superadminCapabilities: string[] }` — `permissions` = keys
-without the `onboarding.` prefix the user has, sorted; `superadminCapabilities` = DB §10.9 `capabilities(user)`.
+Any logged-in admin; **not** behind the access gate (§3.2). **200** `{ permissions: string[], superadminCapabilities:
+string[] }` — `permissions` = keys without the `onboarding.` prefix the user has, sorted, and **empty when the user
+lacks `view`** (B44: the other keys mean nothing without access; `PermissionService.allowed_keys` returns the empty
+set then, `effective` is unchanged so §16 still shows each stored value); `superadminCapabilities` = DB §10.9
+`capabilities(user)`.
 
 ### 5.4 `GET /meta`
 
@@ -897,10 +957,14 @@ Dashboard {
   replies: { unmatched: int },                    # match_status IN ('unmatched','ambiguous')
   inbox: { lastCheckAt: DateTime?, lastSuccessAt: DateTime?, consecutiveFailures: int },   # worst folder
   jobs: [{ job: string, lastRunAt: DateTime?, lastStatus: string? }],                      # omitted when not a confirmed superadmin
+  superadmins: { awaitingConfirmation: int },                                               # omitted when not a confirmed superadmin (B44)
   aiSpend: { month: "YYYY-MM", spentUsd: number, spentInr: number, budgetUsd: number },     # omitted without ai_spend.view
   bankValidationSpend: { month: "YYYY-MM", spentInr: number, budgetInr: number }            # omitted without bank.validate
 }
 ```
+
+`awaitingConfirmation` = live Node admins (`NodeAdminDirectory.list_live()`) with role `superadmin` and no
+`core_superadmins` row with `active = TRUE` (the *waiting* rows of the Access page, §26).
 
 Definitions: `addressesSent` = count of `onboarding_email_recipients` of emails with status `sending`/`sent`/`unknown`
 whose `sending_started_at` is in today (local); `windowOpen` per §23.3 window rule; `queued`/`unknown` = email counts;
@@ -1548,12 +1612,15 @@ lastError }] }` (`lastError` is a safe class/category text, §23.4).
 Query `actorUserId` · `actorType` · `source` (comma list; `access` included only when explicitly listed) · `airportId`
 (timeline rule F13) · `entityType` · `occurredFrom`, `occurredTo` · paging · sort fixed newest first.
 Module = `onboarding`. **200** `Page<ChangeSetItem>`.
+**B48:** `actions` (comma list of `added, changed, removed, viewed, exported`; unknown → 422) keeps change sets with at least one field change of those actions. **Airport scope:** with `airportId` (and always on §15.2), a change set whose timeline is **not** that airport (e.g. an import, F13) is reduced to the field changes of the airport row, its recipients (live or deleted) and its mailing row: `fieldChangeCount`, `actionCounts`, `summary` (its first five in-scope rows) and the `actions` filter use only those rows. A change set whose timeline is the airport keeps all its rows.
 **B42:** query `module` = `onboarding` (default) | `core` (else 422). `core` = the change sets of module `core` (settings §17, permissions and superadmins §16, their restores) and needs a confirmed superadmin (403 `superadmin_required`); the other filters apply as written (`airportId` matches none of them). §15.3 and §15.4 on a `core` change set or field change: confirmed superadmin, else 404. `GET /exports/history` takes the same `module`.
 
 ### 15.2 `GET /airports/{id}/timeline` → same as §15.1 with `airportId = id` (F13). Works for deleted airports when
 the user has `records.delete`.
 
 ### 15.3 `GET /change-sets/{id}` → **200** `ChangeSetItem + { fieldChanges: FieldChange[] }`.
+
+**B48:** optional `airportId`: the airport scope of §15.1 for the item and `fieldChanges` (the airport must be visible to the user as in §7.3, else 404; a change set outside the airport's timeline (F13) → 404). Without it, unchanged.
 
 `restorable` (B26) = this field change could be restored by `fieldChangeIds` now (§15.5), i.e. all of:
 - the value was not truncated (DB §10.6 rule 4);
@@ -1636,7 +1703,7 @@ bodies and responses are **without** the `onboarding.` prefix (stored with it).
 - `GET /permissions/catalog` → `{ items: [{ key, label, description, adminDefault, alwaysOn, group }] }` (DB §12 order).
 - `GET /permissions/defaults` → `{ items: [{ key, allowed, source: "database"|"code", lockVersion: int? }] }`.
 - `PATCH /permissions/defaults` body `{ changes: [{ key, allowed: bool|null, lockVersion: int|null }], reason: string }`
-  (`null` deletes the default row → code default); all-or-nothing; `view` false → 422; unknown key → 422; stale → 409. Change set `permissions`. **200** as GET.
+  (`null` deletes the default row → code default); all-or-nothing; `view` may be false (B44); unknown key → 422; stale → 409. Change set `permissions`. **200** as GET.
 - `GET /admins` query `q` (name/email contains) → `{ items: [{ userId, name, email, nodeRole, role,
   superadminConfirmed, overrideCount, lastActivityAt }] }` from `NodeAdminDirectory.list_live()`; `lastActivityAt` =
   newest change set by that user.
@@ -2638,20 +2705,87 @@ name mismatch / pending + webhook, budget skip, notice drafted once per set); re
 
 ---
 
-## 26. Sample admin view (React, `Frontend/` of the Node repo — AI team only, after MS9)
+## 26. Onboarding module (React, `Frontend/` of the Node repo — with the Node team's agreement; B43)
 
-Not production screens (O15). In the existing React app, behind the existing admin login:
+Supersedes the MS10 sample pages. In the existing React app, behind the existing login:
 
-- `src/pyservices/client.ts`: axios instance with `baseURL = import.meta.env.VITE_PYSERVICES_URL`, attaching the same
-  in-memory access token as the Node client and **sharing its refresh-on-401 queue** (on 401 `expired token`, wait for
-  the Node client's single refresh, retry once).
-- Pages (one route each, minimal styling with the app's existing components): Dashboard (§6), Airports list + detail
-  (§7–§9, read-only plus pause/resume and send reminder), Review queue + answer set detail with comparison, confirm
-  (with mismatch acknowledgements) and reject (§11).
-- No other pages. Times shown with `Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'})`. Bank values only
-  masked (no reveal button in the sample).
+- `src/pyservices/client.ts` (unchanged from MS10): axios instance with `baseURL = import.meta.env.VITE_PYSERVICES_URL`,
+  the same in-memory access token as the Node client, **sharing its refresh queue** through `refreshAccessToken()` of
+  `src/service/axios.ts` (on 401 `expired token`: one refresh, retry once).
+- **Module** `src/modules/onboarding/`: `OnboardingApp.tsx` (its own header and menu, nested routes under
+  `/onboarding/*`), `pages/`, `components/`, `types.ts`, `format.ts`. `Page.tsx` renders `/onboarding/*` without the
+  permit sidebar, header and footer. The MS10 files under `src/pages/pyservices/` move here.
+- **Entry**: the existing SimplyFly sidebar item "Onboarding" opens `/onboarding` in a new tab
+  (`window.open(…, "_blank", "noopener")`); shown only when `GET /onboarding/my-permissions` includes `view` (hidden on
+  any error). The new tab gets its token through the refresh cookie on load. Opening the module directly after login is
+  a later option.
+- **Guard**: `OnboardingApp` loads `/me` and `/onboarding/my-permissions`; without `view` (or on 403) it shows a "no
+  access" page with a link back to SimplyFly.
+- **Pages**: Dashboard (§6); Airports list + detail (§7–§9: pause / resume, send reminder); Review queue + answer set
+  detail (§11: comparison, confirm with mismatch acknowledgements, reject); **Access** (§16, menu item and route only
+  for `role = "superadmin"`):
+  - Superadmins: from `GET /admins` (`nodeRole`, `superadminConfirmed`) and `GET /superadmins` — *waiting* (Node
+    superadmin, not confirmed: Confirm with a reason), *confirmed* (Revoke with a reason; 409 `last_superadmin` shown),
+    *flagged* (confirmed but no longer a Node superadmin).
+  - Admins (Node `admin`): an "Onboarding access" switch (= `view`) and the other permissions of the catalogue
+    (`GET /permissions/catalog` labels, `GET/PATCH /admins/{userId}/permissions` with `lockVersion`, a reason;
+    `allowed: null` = back to the default; the source shown).
+- **Operations pages (B45, MS13)** — menu items from `GET /my-permissions` (kept by `OnboardingApp`); every page shows
+  403 / 409 / 413 / 422 bodies as messages:
+  - **Import** (§19; `import.upload`): upload `.xlsx` (multipart field `file`, ≤ 5 MiB); the import (counts, warnings,
+    `error` of a `failed` import); rows by sheet and action with their diffs and `rawValues._warnings`; per-field
+    decisions of `conflict` rows and the `operator_type` choice (§19.3), decide-all, rebuild preview; apply (reason,
+    `startMailing` off by default, `lockVersion`; 409 `data_changed` → rebuild) and cancel (reason); the list of
+    imports; the uploaded file as a download.
+  - **Settings** (§17; a confirmed superadmin, or `mailing.toggle` / `mailing_settings.edit` / `ai_settings.edit`): the
+    visible keys grouped by `group`, one control per `type` of `GET /settings/options`, changed keys sent in one
+    `PATCH` with a reason (`value` or `reset`, each key's `lockVersion`); 422 `invalid_settings` details per key.
+  - **Replies** (§14; `view`): list (default `unmatched,ambiguous`), detail, the text body (`answers.review`), assign to
+    an airport (and optionally one of its emails) / ignore / reprocess (`replies.match`, reason, `lockVersion`); the
+    `confirmed_answer_set_stays` warning shown; `GET /inbox` status.
+  - **Bank notices** (§12.7–§12.9; `view`): list (default `awaiting_approval`), the §10.3 text preview, approve
+    (`lockVersion`, 202) / discard (reason ≤ 500, `lockVersion`) with `bank_notices.approve`.
+  - Reply bodies and email previews only as text (`format=text`), never rendered HTML. Emails, history and restore,
+    exports, usage, files and jobs have no screen yet.
+- **Airport editing (B46, MS14)** — on the airport detail page, buttons by permission:
+  - **Edit airport** (§7.5; `airports.edit`): name, operator name, operator type, ATC / SATCO, state, city, IATA (only
+    while empty), contactable + reason, active; only changed fields sent, with `lockVersion` and an optional reason.
+  - **Recipients** (§8.2–§8.7): add (`airports.edit`; `mailRole` only with `airport_mailing.edit`; the
+    `email_used_by_other_airport` warning shown), edit name / designation / phone (`airports.edit`; the email cannot
+    change), mail role, do not contact, clear bounce (`airport_mailing.edit`), delete (`records.delete`).
+  - **Mailing** (§9.2; `airport_mailing.edit`): automatic mailing on / off and the interval override.
+- **History (B47, MS15)** — read-only, `history.view` (menu item, card and links hidden without it):
+  - airport detail page: a History card with `GET /airports/{id}/timeline` (paged, newest first);
+  - History page: `GET /history` with filters (source, actor type, date range, airport; `module=core` only for
+    `role = "superadmin"`);
+  - a change set opens `GET /change-sets/{id}`: each field change with old → new as returned (masked values stay
+    masked). No restore, no reveal.
+- **Emails and exports (B49, MS17)**:
+  - **Emails** page (§10.1, `view`): filters status, kind, triggeredBy, hasBounces, sent date range, airport
+    (`?airportId=` in the URL presets it; a link from the airport page); detail (§10.2) with addresses, bounces,
+    `lastError`, and the text preview (§10.3 `format=text`); **Requeue** (§10.5, `unknown` / `failed`) and **Mark
+    sent** (§10.4, `unknown`) with `airport_mailing.edit`, a reason and `lockVersion`.
+  - **Exports** (§20.1, `data.export`): an Export button (CSV / XLSX) on the Airports, Emails and History lists sending
+    their current filters (History also needs `history.view`); an Exports page for `answers` and `recipients`
+    (`deleted=include` only with `records.delete`).
+  - **Bank export** (§20.2, `role = "superadmin"`): all live airports or chosen ones, a reason; the file is saved and
+    `X-Export-Password` shown once in a modal (copy button) — never stored, logged or put in a URL.
+- **Airports and cycles (B50, MS18)**:
+  - **Add airport** (§7.4, `airports.edit`, button on the Airports list): the airport fields only (no `recipients`,
+    no `mailing`), then the new airport's page; 409 `icao_exists` / `iata_exists` shown, 409 `airport_deleted` with a
+    link to that deleted airport.
+  - **Delete** (§7.6) and **Restore** (§7.7) on the airport page (`records.delete`, reason, `lockVersion`); a deleted
+    airport's page shows a "Deleted" banner and no other write button. The Airports list has a "Deleted" view
+    (`deleted=only`, `records.delete`).
+  - **Cycles card**: "Start cycle now" (§9.6, `airport_mailing.edit`, reason, 202), "Cancel" on an `awaiting_answer`
+    cycle (§9.7, reason, the cycle's `lockVersion`), and a cycle row expands to its emails (`GET /cycles/{id}`) linking
+    to the email page.
+- **AI usage (B52, MS19)**: menu item and route `/onboarding/ai-usage` only with `ai_spend.view`. A month picker
+  (default the current month, `month=YYYY-MM`); the month's summary from `GET /ai/usage` (provider and model, calls,
+  succeeded, errors, skipped for budget, tokens, estimated cost in USD and ₹, budget and budget left, by day, by model);
+  the month's calls from `GET /ai/calls` (filter by status; newest first; a link to the related record). Never content.
+- Times with `Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'})`. Bank values only masked (no reveal button).
 - This change goes to the Node team's repository only with their agreement (their code; we do not merge it ourselves).
-
 ---
 
 ## 27. Milestones
@@ -2670,6 +2804,15 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 | MS8 | History restore and reveals, permissions, superadmins, settings | §15.4–§15.6, §16, §17 | Restore a field; grant `bank.reveal`; change a setting |
 | MS9 | AI fallback, usage, exports, public form, retention, re-encryption | §18, §20, §21, §23.6, §23.8, §23.9 | Full bank export opens only with the shown password |
 | MS10 | Sample admin view | §26 | Review an answer set in the browser |
+| MS11 | Onboarding module (Frontend) | §26 | Open the module from the sidebar in a new tab; Access page |
+| MS12 | Access gate | §3.2, §5.3, §6.1 | An admin without `view` gets 403; granting it opens the module |
+| MS13 | Operations pages (Frontend) | §26 (B45) | Seed from the master Excel in the browser; change a setting; match a reply; approve a notice |
+| MS14 | Airport editing (Frontend) | §26 (B46) | Change an operator type; make a not-contactable airport contactable with a new APD and switch its mailing on |
+| MS15 | History (Frontend) | §26 (B47) | See an airport's changes with old → new values; filter all history |
+| MS17 | Emails and exports (Frontend) | §26 (B49) | Find a failed email and requeue it; export the airports list; a superadmin downloads the bank export and opens it with the shown password |
+| MS18 | Airports and cycles (Frontend) | §26 (B50) | Add an airport, delete it and restore it; start a cycle (409 `mailing_disabled` while mailing is off) |
+| MS19a | AI defaults (PyServices) | DB §11 (B51) | Without `ai.*` rows, `GET /ai/usage` reports `openai` / `gpt-4o-mini` |
+| MS19 | AI usage (Frontend) | §26 (B52) | Open AI usage, pick a month, see the calls of a reply parsed with AI |
 
 ## 28. Go-live checklist
 
@@ -2700,6 +2843,7 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 6. First superadmin confirmed with the CLI; admin permissions reviewed.
 7. Airports imported; recipients checked; `bank_notice` wording approved; `mailing.enabled` switched on by a superadmin.
 8. The client confirmed (or knowingly accepted) the scheduling rules (O5).
+9. Real company details in `ONBOARDING_*` (the e2e test used samples); `IFSC_DATA_FILE` set (O9) — without it every IFSC check ends `error` / `ifsc_lookup_unavailable`; `inbox.check_interval_minutes` chosen on purpose (default 60); `OPENAI_API_KEY` set (B51); O18 and O19 settled.
 
 ## 29. Open questions (do not block building)
 
@@ -2722,3 +2866,5 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 | O15 | Production admin screens | Only the sample view (§26) |
 | O16 | Admin upload of attachments | Not built (needs a new `onboarding_attachments.source` value — later migration) |
 | O17 | Production MySQL location: same VM or a separate server / RDS; TLS to MySQL and connection-pool size | Local only: `make_engine` exactly as DB §10.1 (no `ssl` connect args; pool 10 + 10 per process, B19). TLS and the production pool size decided at deployment |
+| O18 | Answers that are a name only (GHA, caterer, security organisation without email or phone) | Dropped as today (B20); undecided between organisation-only contacts and a low-confidence warning (decisions.md O18) |
+| O19 | E2E-test to-dos: company details checked at queueing, email preview 500, History core filter | Nothing yet (decisions.md O19) |

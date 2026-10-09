@@ -799,8 +799,8 @@ All in `core_settings`, module `onboarding`. Superadmin-only by default (see per
 | `inbox.check_interval_minutes` | `60` | 5–1440 |
 | `inbox.folders` | `[Gmail]/All Mail`, `[Gmail]/Spam` | IMAP folder names |
 | `ai.fallback_enabled` | `true` | bool |
-| `ai.provider` | `anthropic` | `anthropic` · `openai` |
-| `ai.model` | `claude-haiku-4-5` | models of the provider |
+| `ai.provider` | `openai` (B51) | `anthropic` · `openai` |
+| `ai.model` | `gpt-4o-mini` (B51) | models of the provider |
 | `ai.trigger_threshold_pct` | `70` | 0–100 |
 | `ai.monthly_budget_usd` | `10` | 0–1000 |
 | `ai.prices` | list prices | per model, USD per 1M input / output tokens |

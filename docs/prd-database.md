@@ -2,11 +2,22 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.5** (decision B51; no DDL change, no migration): §11 defaults `ai.provider` = `"openai"`, `ai.model` = `"gpt-4o-mini"`.
+
+**Changes in v2.3.4** (decision B44; one migration, no table change):
+
+- §12: `view` is no longer always on and its admin default is ❌ (the onboarding access switch, API §3.2).
+- §7.2 / §7.3: `ck_cpd_view_always_on` and `ck_cap_view_always_on` are dropped by the new migration
+  `0002_view_grantable` (revision `0002`, down_revision `0001`): `ALTER TABLE … DROP CHECK …` for each; downgrade
+  deletes the `onboarding.view` rows with `allowed = FALSE` from both tables, then adds both constraints back.
+  `0001_initial` is not edited (it has run on developer databases with data). The models drop the two `Check`s.
+- §10.9 is unchanged: `always_on` stays supported, no key uses it.
 
 **Changes in v2.3.3** (review of the whole DB layer, decision B23; code only, no DDL change):
 
@@ -256,6 +267,7 @@ migrations/env.py                            # uses MIGRATION_DATABASE_URL (or -
 migrations/script.py.mako
 migrations/versions/.gitkeep                 # empty placeholder so the folder exists in git (phase 1); removed in phase 2
 migrations/versions/0001_initial.py          # §7–§9 verbatim, statement by statement
+migrations/versions/0002_view_grantable.py   # B44: drops the two view CHECKs (v2.3.4)
 pyservices/core/db.py                        # engine, sessions, job connection          (§10.1)
 pyservices/core/ids.py                       # new_id()                                    (§10.2)
 pyservices/core/clock.py                     # UTC/IST helpers                             (§10.3)
@@ -441,8 +453,8 @@ CREATE TABLE core_permission_defaults (
   updated_by   VARCHAR(255) NULL,
   lock_version INT          NOT NULL DEFAULT 1,
   PRIMARY KEY (id),
-  UNIQUE KEY uq_core_permission_defaults_module_key (module, permission_key),
-  CONSTRAINT ck_cpd_view_always_on CHECK (NOT (permission_key = 'onboarding.view' AND allowed = FALSE))
+  UNIQUE KEY uq_core_permission_defaults_module_key (module, permission_key)
+  -- ck_cpd_view_always_on: created by 0001_initial, dropped by 0002_view_grantable (B44)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
@@ -464,8 +476,8 @@ CREATE TABLE core_admin_permissions (
   lock_version INT          NOT NULL DEFAULT 1,
   PRIMARY KEY (id),
   UNIQUE KEY uq_core_admin_permissions_module_user_key (module, admin_user_id, permission_key),
-  KEY ix_core_admin_permissions_user (admin_user_id),
-  CONSTRAINT ck_cap_view_always_on CHECK (NOT (permission_key = 'onboarding.view' AND allowed = FALSE))
+  KEY ix_core_admin_permissions_user (admin_user_id)
+  -- ck_cap_view_always_on: created by 0001_initial, dropped by 0002_view_grantable (B44)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
@@ -2030,8 +2042,8 @@ superadmins only; an admin with none of the three sees no settings.
 | `inbox.check_interval_minutes` | int | `60` | 5–1440 | mailing | Minutes between two mailbox checks. |
 | `inbox.folders` | string_list | `["[Gmail]/All Mail","[Gmail]/Spam"]` | | mailing | IMAP folders read for replies and bounces. |
 | `ai.fallback_enabled` | bool | `true` | | ai | Use AI when the rules parser reads too few answers. |
-| `ai.provider` | enum | `"anthropic"` | `anthropic`, `openai` | ai | The one active AI provider. |
-| `ai.model` | string | `"claude-haiku-4-5"` | ≤ 100 characters (`max_length=100`) | ai | Model name sent to the provider; also the key into `ai.prices`. |
+| `ai.provider` | enum | `"openai"` | `anthropic`, `openai` | ai | The one active AI provider. |
+| `ai.model` | string | `"gpt-4o-mini"` | ≤ 100 characters (`max_length=100`) | ai | Model name sent to the provider; also the key into `ai.prices`. |
 | `ai.trigger_threshold_pct` | int | `70` | 0–100 | ai | AI is used when the rules read fewer than this percentage of the questions. |
 | `ai.monthly_budget_usd` | number | `10` | 0–1000 | ai | AI spend cap per local month; once reached, AI calls are skipped (`skipped_budget`). |
 | `ai.prices` | prices | `{"claude-haiku-4-5":{"input":1.0,"output":5.0,"cachedInput":0.1},"gpt-4o-mini":{"input":0.15,"output":0.6,"cachedInput":0.075}}` | | ai | List prices per model (USD per 1M tokens) used for cost estimates. |
@@ -2064,7 +2076,7 @@ go-live; they are settings, so changing them needs no code change. Further rules
 
 | Key | Label | Admin default | Always on | Group |
 |---|---|---|---|---|
-| `view` | View onboarding data | ✅ | ✅ | general |
+| `view` | View onboarding data | ❌ | | general |
 | `history.view` | View change history | ✅ | | history |
 | `bank_access_log.view` | View bank access log | ❌ | | bank |
 | `bank.reveal` | Show full bank details | ❌ | | bank |

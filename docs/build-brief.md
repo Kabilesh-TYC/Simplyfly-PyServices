@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Version | 1.14.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.19 |
+| Version | 1.23.0 · 2026-10-09 · MS19a AI defaults (B51), MS19 AI usage (B52) · for `prd-database.md` v2.3.5 and `prd-api.md` v2.3.28 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
-| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
+| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 → MS11 (other repo, needs Node team agreement) → MS12 → MS13 → MS14 → MS15 (other repo) → MS16 → MS15b → MS17 → MS18 (other repo) → MS19a → MS19 (other repo) |
 
 ---
 
@@ -970,15 +970,592 @@ Not run in PyServices. The Frontend belongs to the Node team: get their agreemen
 repository through them. Start the session in `D:/SimplyFly/Frontend` (or their checkout) and paste:
 
 ```text
-Build the sample admin view described in D:/SimplyFly/PyServices/docs/prd-api.md §26 — nothing more. Read §26 and
-the endpoint sections it names (§6, §7–§9, §11) and §3.2 (401 "expired token" behaviour). This is a sample, not the
-production screens.
+Build the sample admin view described in D:/SimplyFly/PyServices/docs/prd-api.md §26 — nothing more. Read §26, the
+endpoint sections it names (§6, §7–§9, §11), §3.2 (the 401 body) and §3.7 (CORS). This is a sample, not the
+production screens. Read the files below before changing anything.
 
-Rules: change only what §26 lists (src/pyservices/client.ts and the listed pages + their routes); reuse the app's
-existing components, login and in-memory access token, and share the existing refresh-on-401 queue (one refresh, retry
-once). No bank reveal. Times shown in Asia/Kolkata. Do not change existing behaviour, dependencies or the Node backend.
-Do not commit or push. Report the files changed and how to run it against a local PyServices.
+Files you may change, and only these:
+1. src/service/axios.ts — add one export, `refreshAccessToken(): Promise<string>`, that uses the existing
+   isRefreshing / waiters queue and refreshClient: if a refresh is in flight it waits for it, otherwise it starts one.
+   Move the interceptor's refresh branch onto it so there is still exactly one refresh path. The Node client's
+   behaviour must not change (same skip list, same `_retry`, same onAuthFailure on a dead refresh token).
+2. src/pyservices/client.ts (new) — its own axios instance, `baseURL = import.meta.env.VITE_PYSERVICES_URL` (e.g.
+   http://localhost:8000/api/v1), no `withCredentials`. Request interceptor: `Authorization: Bearer
+   ${getAccessToken()}`. Response interceptor: only a 401 whose body is exactly `{"error":"expired token"}` calls
+   refreshAccessToken() and retries that request once; every other error (403 included) is returned to the caller.
+   Send no headers besides Authorization and Content-Type (PyServices' CORS allows only those and X-Request-Id).
+3. src/pages/pyservices/* (new) — the pages of §26, using the app's existing components (antd is installed):
+   Dashboard, Airports list, Airport detail (pause / resume, send reminder), Review queue, Answer set detail
+   (comparison, confirm with the mismatch acknowledgements, reject). Request and response shapes come from the
+   PRD sections, not guesses; send `lockVersion` where the PRD asks for it and show 409 / 422 error bodies as
+   messages.
+4. src/index.tsx — add the routes to `adminRoutes` (superadmins inherit them) under `/onboarding/...`;
+   `/dashboard` is already taken by the Node admin dashboard.
+5. .env.example (if the app has one) — `VITE_PYSERVICES_URL`. Never open or edit the real .env files.
+
+Rules: no bank reveal, bank values only as PyServices returns them (masked). Times through
+`Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'})`. No new dependencies, no changes to Backend/ or other
+pages. `npm run lint` and `npm run build` must pass with no new errors (note any that existed before). Do not commit
+or push.
+
+Report: the files changed, what `refreshAccessToken` changed in axios.ts, and how to run it locally (PyServices with
+`FRONTEND_URL=http://localhost:5174`, Vite on 5174, `VITE_PYSERVICES_URL`), plus "Deviations / gaps".
 ```
+
+### MS11 — Onboarding module (Frontend, Node repo — only with the Node team's agreement; B43)
+
+Not run in PyServices. Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Turn the uncommitted MS10 sample (src/pages/pyservices/, src/pyservices/client.ts, the refreshAccessToken export in
+src/service/axios.ts, the routes in src/index.tsx, the Onboarding item in src/components/sidenavbar/SideNavBar.tsx)
+into the onboarding module of D:/SimplyFly/PyServices/docs/prd-api.md §26 — nothing more. Read §26, §16 (Access
+page endpoints), §5 (/me, /my-permissions) and the decision B43 in docs/decisions.md. Read the files above and src/Page.tsx before
+changing anything.
+
+1. Move src/pages/pyservices/* into src/modules/onboarding/ (pages/, components/, types.ts, format.ts); remove
+   src/pages/pyservices/. Keep src/pyservices/client.ts and src/service/axios.ts as they are.
+2. src/modules/onboarding/OnboardingApp.tsx: own header (SimplyFly logo, "Onboarding", the user's name, a "Back to
+   SimplyFly" link to /dashboard) and menu (Dashboard, Airports, Review queue, Access); nested routes under
+   /onboarding/*. On load it gets GET /me and GET /onboarding/my-permissions: without `view` (or on 403) a "no access"
+   page. The Access menu item and route only when /me `role` is "superadmin" (a confirmed superadmin).
+3. src/Page.tsx: for paths starting with /onboarding render the routes only (no Sidebar, no Footer). src/index.tsx:
+   the five /onboarding routes become one `/onboarding/*` → OnboardingApp in adminRoutes (superadmins inherit it).
+4. SideNavBar.tsx: the Onboarding item opens /onboarding in a new tab (window.open with "_blank", "noopener") instead
+   of navigating; it is shown only when GET /onboarding/my-permissions (through src/pyservices/client.ts, once per
+   login) includes `view`, hidden while loading and on any error.
+5. Access page (src/modules/onboarding/pages/Access.tsx), §16:
+   - Superadmins: GET /onboarding/admins + GET /onboarding/superadmins. Waiting = nodeRole "superadmin" and not
+     superadminConfirmed → Confirm (reason required; lockVersion of the /superadmins row when one exists). Confirmed →
+     Revoke (reason, lockVersion; show 409 last_superadmin). Flagged rows marked.
+   - Admins (nodeRole "admin"): "Onboarding access" switch = permission `view`, and the other catalogue permissions
+     with their labels (GET /onboarding/permissions/catalog), each showing allowed and source; changes through PATCH
+     /onboarding/admins/{userId}/permissions ({changes: [{key, allowed, lockVersion}], reason}; allowed null = back to
+     the default). Until PyServices MS12, PyServices answers a `view` change with 422 ("always on"): show the message.
+   - Show every 409 / 422 body as a message; reload after a change.
+6. Times through Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'}). No bank reveal. No new dependencies, no
+   changes to Backend/ or permit pages beyond the files named here. `npm run lint` and `npm run build`: no new errors.
+   Do not commit or push.
+
+Report: files moved / changed / added, how the new tab gets its login, what the Access page calls, and "Deviations /
+gaps".
+```
+
+### MS12 — Access gate (PyServices; B43, B44)
+
+Run in `D:/SimplyFly/PyServices`. Paste:
+
+```text
+Build MS12 of docs/build-brief.md: the onboarding access gate of decisions B43 and B44 — nothing more. Specification:
+docs/prd-api.md v2.3.21 §3.2 "Access gate", §5.3, §6.1 (superadmins.awaitingConfirmation), §16 (`view` may be false)
+and docs/prd-database.md v2.3.4 (changes block, §7.2, §7.3, §12). Read those sections and these files before changing
+anything: pyservices/modules/onboarding/router.py, routers/platform.py, routers/dashboard.py, services/dashboard.py,
+schemas/dashboard.py, permission_defs.py, pyservices/core/permissions.py, pyservices/core/models/core.py,
+migrations/env.py, migrations/versions/0001_initial.py, tests/api/conftest.py.
+
+1. Migration migrations/versions/0002_view_grantable.py (revision "0002", down_revision "0001"), following 0001's
+   conventions: upgrade drops ck_cpd_view_always_on (core_permission_defaults) and ck_cap_view_always_on
+   (core_admin_permissions); downgrade deletes the onboarding.view rows with allowed = FALSE from both tables, then adds
+   both constraints back exactly as 0001 created them. Do not edit 0001_initial. Remove the two Check(...) from the
+   models.
+2. permission_defs.py: `view` admin_default False, always_on False (DB §12 table; tests/db/test_permissions.py compares
+   the code with that table). Keep the always_on mechanism in core/permissions.py (no key uses it now).
+3. core/permissions.py: allowed_keys(user) returns an empty set when `view` is not allowed for the user; effective()
+   and has() unchanged.
+4. router.py: one gated APIRouter(dependencies=[Depends(require("view"))]) includes every group router that needs a
+   login; platform.router (my-permissions; /meta keeps its own require("view")), bank.webhook_router and
+   public_form.router stay outside it. Check that the dependency is resolved once per request with the route's own
+   permission (FastAPI caches current_user per request) and that an expired token still gets the exact 401 body.
+5. Dashboard §6.1: superadmins = { awaitingConfirmation } only for a confirmed superadmin (same omission pattern as
+   jobs): live Node admins with role superadmin (NodeAdminDirectory.list_live()) without an active core_superadmins row.
+6. Tests:
+   - The API tests' admins get `view` through one shared fixture (a core_permission_defaults row onboarding.view = TRUE
+     in the test session), so existing tests keep testing their own permission; tests that check defaults, sources,
+     /my-permissions or the catalogue are updated to the new values instead of using that fixture.
+   - New: an admin without view gets 403 on a sample route of every gated router (one route per router file) and an
+     empty /my-permissions; the same admin with a view override reaches them; a confirmed superadmin is not affected;
+     /my-permissions, the public form and the bank webhook still work without view; view can be set false and true
+     through PATCH /permissions/defaults and PATCH /admins/{userId}/permissions (no more 422); the dashboard count
+     (0, 1 waiting, a confirmed one not counted, a non-superadmin not counted; key absent for an admin);
+     upgrade → downgrade → upgrade with a view = FALSE row present.
+   - tests/db/test_schema.py: the two constraints are gone after head.
+7. Run `uv run alembic upgrade head` against the local DB (MIGRATION_DATABASE_URL) only after the tests pass, and
+   report its output. Never print .env values.
+
+Rules: no other behaviour changes; no change to response shapes beyond §6.1; ruff (line length 120) clean; run
+`uv run pytest -q -p no:cacheprovider` with and without TEST_DATABASE_URL (never two DB runs at once). Do not commit.
+
+Report: files, migration up/down result, test summary (passed / skipped, both runs), the list of routers behind the
+gate and those outside it, "Deviations / gaps".
+```
+
+Commit: `Make view the onboarding access gate (MS12, B44)`.
+
+### MS13 — Operations pages (Frontend, Node repo; B45)
+
+Not run in PyServices. Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add the four operations pages of D:/SimplyFly/PyServices/docs/prd-api.md §26 "Operations pages (B45)" to the
+onboarding module in src/modules/onboarding/ — nothing more. Read first: §26, §3.1, §3.3–§3.6 (errors, conflict codes,
+lists, lockVersion), §5.3, §10.1 and §10.3, §12.7–§12.9, §14, §17, §19 (all of it) and decision B45 in
+docs/decisions.md. The request and response models are in D:/SimplyFly/PyServices/pyservices/modules/onboarding/
+schemas/ (imports.py, settings.py, replies.py, bank.py, emails.py); read them — field names are camelCase on the wire.
+Read OnboardingApp.tsx, types.ts, format.ts, pages/AirportDetail.tsx and pages/Access.tsx before changing anything and
+follow their patterns (antd, errorText, formatDateTime, the reason Modal). All calls go through
+src/pyservices/client.ts with paths under /onboarding.
+
+0. OnboardingApp.tsx: keep the `permissions` array of GET /onboarding/my-permissions (a confirmed superadmin gets every
+   key) and pass it to the pages (prop or a small context). Menu items and routes, in this order after Review queue:
+   Import (/onboarding/import, /onboarding/import/:id) with `import.upload`; Replies (/onboarding/replies,
+   /onboarding/replies/:id) and Bank notices (/onboarding/bank-notices) for everyone with access; Settings
+   (/onboarding/settings) for role "superadmin" or any of `mailing.toggle`, `mailing_settings.edit`,
+   `ai_settings.edit`; then Access as today. Action buttons a user lacks the permission for are hidden; a 403 from
+   the API is still shown as a message.
+
+1. Import (pages/Import.tsx, pages/ImportDetail.tsx), §19:
+   - /import: an upload box (.xlsx only, ≤ 5 MiB checked before sending; antd Upload with beforeUpload returning false,
+     then POST /imports as FormData field `file` — let the browser set the multipart Content-Type) and the list
+     GET /imports (Page<Import>, paging): uploaded at, file name, status, counts, uploaded by, applied at; a row opens
+     /import/:id. If the newest import is `uploaded`, `preview_ready` or `applying`, show a link to it above the upload
+     box (a new upload would be 409 import_in_progress). After a 201 go to /import/:id (a `failed` import also returns
+     201: its page shows `error`).
+   - /import/:id: GET /imports/{id}. Header: status tag, file name and size, uploaded/applied/cancelled by and at,
+     counts (total, added, updated, unchanged, skipped, conflicts) and changesSheetRows / changesSheetImported;
+     `warnings` code same_file_already_imported as a warning Alert (with its appliedAt); `error` as an error Alert.
+     "Download file" = GET /imports/{id}/file with responseType "blob", saved with the filename from
+     Content-Disposition (exposed by CORS; fall back to file.originalFilename). A blob error body must be read
+     (await blob.text(), JSON.parse) before errorText; on a 401 call refreshAccessToken() from src/service/axios.ts
+     and retry once (the client's expired-token check cannot read a Blob).
+   - Rows: GET /imports/{id}/rows with Tabs for sheet airports / changes and a multi-select action filter (add, update,
+     unchanged, skip, conflict → `action` comma list), paging 50. Columns: excelRow, icaoCode, action tag, skipReason,
+     rawValues["Airport Name"] (rawValues keys are the sheet headers), rawValues._warnings (list), diffs. Diffs: field,
+     excelValue, currentValue (arrays joined with ", "). Only while status is preview_ready:
+     - a `conflict` row's compared fields (not apd_emails / terminal_manager_emails, those are not decidable) get a
+       Radio use_excel / keep_current → PATCH /imports/{id}/rows/{rowId} { decisions: { [field]: value } };
+     - a diff with field `operator_type` gets a Select of the operator types (labels from GET /onboarding/meta
+       `operatorTypes`) → PATCH … { operatorType };
+     - replace the row with the returned ImportRow. No lockVersion on these (§3.6).
+   - Buttons (only preview_ready, except Cancel): "Use Excel for all conflicts" / "Keep current for all" →
+     POST /imports/{id}/decide-all { decision } (shown when counts.conflicts > 0); "Rebuild preview" →
+     POST /imports/{id}/preview; "Apply" → Modal: reason (required, ≤ 2000), a Switch "Start mailing for the new
+     airports" OFF by default with the note that nothing is sent while the setting mailing.enabled is off, then
+     POST /imports/{id}/apply { reason, startMailing, lockVersion }; 409 data_changed → message plus the Rebuild
+     button; after 200 show the result and a link to the Airports list. "Cancel import" (uploaded, preview_ready,
+     applying) → Modal reason → POST /imports/{id}/cancel { reason }; show 409 wrong_state. Reload the import and rows
+     after every action.
+
+2. Settings (pages/Settings.tsx), §17: GET /settings and GET /settings/options (visible keys only), grouped by
+   `group` with the description under each key; isDefault, updatedAt and updatedBy shown. One control per `type`:
+   bool Switch; int / number InputNumber with min / max; enum Select of choices; string Input; time Input "HH:MM";
+   timezone Select (showSearch) of Intl.supportedValuesOf("timeZone") plus the current value; weekdays multi-select
+   mon…sun; enum_list multi-select of choices; string_list and dates as a Select mode="tags"; prices (and any type
+   not listed) a JSON TextArea that must parse. Nullable keys can be cleared to null. Edited keys are collected; one
+   "Save" opens a Modal for the reason, then PATCH /settings { changes: [{ key, value, lockVersion }], reason }, where
+   lockVersion is that key's lockVersion from GET /settings (null when isDefault). A "Reset to default" per non-default
+   key sends { key, reset: true, lockVersion } in the same way. Replace the list with the 200 response. 422
+   invalid_settings: show each details[] message next to its key; 409 stale: message and reload. Do not hide the
+   mailing.enabled switch behind any extra confirm beyond the reason.
+
+3. Replies (pages/Replies.tsx, pages/ReplyDetail.tsx), §14:
+   - /replies: GET /replies with a matchStatus multi-select (default unmatched, ambiguous; values from GET /meta
+     matchStatuses), `sort` -receivedAt, paging. Columns: receivedAt, fromName / fromAddress, subject, kind,
+     matchStatus, airport ICAO, processingStatus, attachmentCount. Above it GET /inbox: each folder's lastSuccessAt
+     and consecutiveFailures (warning tag when > 0) and lastError.
+   - /replies/:id: GET /replies/{id}: the ReplyDetail fields (to/cc as returned, processingError, parseMethod, aiCall,
+     attachments names, skippedAttachments, answerSets as links to /onboarding/answer-sets/:id). "Show text" (with
+     `answers.review`) → GET /replies/{id}/body?format=text with responseType "text", shown in a <pre> (410
+     content_deleted shown). Never request or render format=html.
+   - With `replies.match`: "Assign" → Modal: airport Select searching GET /airports?q=<text>&limit=20 (debounced, q
+     1–100 chars), then an optional email Select from GET /emails?airportId=<id>&kind=request,reminder&limit=20
+     (subject + sentAt; empty = null), reason → POST /replies/{id}/assign { airportId, emailId, reason, lockVersion }
+     (202 ReplyDetail; show `warnings` confirmed_answer_set_stays as an Alert). "Ignore" → reason → POST
+     /replies/{id}/ignore { reason, lockVersion }. "Reprocess" (only when matchStatus is matched) → reason and a
+     checkbox "treat as a reply" (kind "reply" when ticked, else omit) → POST /replies/{id}/reprocess. Show 409
+     answer_set_exists / wrong_state. Reload after each action.
+
+4. Bank notices (pages/BankNotices.tsx), §12.7–§12.9: GET /bank-notices with a status multi-select (default
+   awaiting_approval; allowed awaiting_approval, queued, sending, sent, failed, unknown, discarded), paging. Columns:
+   createdAt, airport ICAO + name, purposes (labels from GET /meta bankPurposes), status, recipients counts, a link to
+   the answer set. "Preview" → GET /emails/{id}/preview?format=text (responseType "text") in a Modal <pre>. With
+   `bank_notices.approve` and status awaiting_approval: "Approve" → GET /emails/{id} for its lockVersion, a confirm
+   Modal, POST /bank-notices/{id}/approve { lockVersion } (202) — show 409 not_mailable / wrong_state / stale;
+   "Discard" → reason (required, ≤ 500) → POST /bank-notices/{id}/discard { reason, lockVersion }. Reload after.
+
+5. Dashboard.tsx: make review.bankNoticesAwaitingApproval link to /onboarding/bank-notices and replies.unmatched to
+   /onboarding/replies. types.ts: add the types of the schemas used (Import, ImportRow, ImportDiff, SettingItem,
+   SettingOption, ReplyListItem, ReplyDetail, InboxFolder, BankNoticeItem, EmailDetail fields used).
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged).
+No bank reveal; no HTML rendering of email or reply content (no dangerouslySetInnerHTML, no iframe). Never log
+response bodies to the console. Reasons are trimmed and required where the API requires them. Times through
+formatDateTime. `npm run lint` and `npm run build`: no new errors (note the ones that existed before). Do not commit
+or push.
+
+Report: files added / changed, the calls each page makes (method, path, body), how menu visibility is decided, and
+"Deviations / gaps".
+```
+
+Test in the browser against the local PyServices (8080) with the master Excel kept outside the repo
+(`PyServices/local/`): upload → preview counts as §19.5 "Expected result" → apply with start mailing off.
+
+Commit (Node repo, with the Node team's agreement): `Add import, settings, replies and bank notice pages to the
+onboarding module (MS13, B45)`.
+
+### MS14 — Airport editing (Frontend, Node repo; B46)
+
+Not run in PyServices. Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add airport editing to the airport detail page of the onboarding module, as D:/SimplyFly/PyServices/docs/prd-api.md
+§26 "Airport editing (B46)" — nothing more. Read first: §26, §3.1 (input rules, reason lengths), §3.3–§3.6, §4.3
+(Airport, AirportMailing, Recipient), §7.3, §7.5, §8 (all of it, including the §8.8 rules), §9.1–§9.2 and decision
+B46 in docs/decisions.md. The request models are in D:/SimplyFly/PyServices/pyservices/modules/onboarding/schemas/
+airports.py (AirportUpdate), recipients.py (RecipientCreate, RecipientUpdate, MailRoleChange, DoNotContactChange,
+ReasonAndVersion) and mailing.py (MailingUpdate); read them — camelCase on the wire, request models reject unknown
+fields (422). Read pages/AirportDetail.tsx, access.ts, meta.ts, components/ActionModal.tsx, types.ts and format.ts
+before changing anything and follow their patterns (useCan, useMeta, errorText, the reason modal). All calls through
+src/pyservices/client.ts under /onboarding. Option labels (operatorTypes, designations, mailRoles) from GET /meta.
+
+1. Edit airport (button on the Airport card, with `airports.edit`; not for a deleted airport): a Modal form with
+   name (≤ 200), operatorName (≤ 255), operatorType (Select), atcSatcoApplicable (Switch, placed next to the
+   operator type with the note "not changed automatically when the operator type changes"), state (≤ 100), city
+   (≤ 150), iataCode (3 letters, editable only while the stored value is null — §7.5 answers 422 otherwise),
+   emailContactable (Switch) with notContactableReason (≤ 255, required when off), isActive (Switch), and an
+   optional reason. PATCH /airports/{id} with lockVersion and ONLY the fields that changed (never icaoCode; never
+   send null for a non-nullable field). 200 replaces the airport; show 409 stale / iata_exists and 422 details.
+
+2. Recipients card (§8): keep the table; add per-row actions by permission, each through a modal and the
+   recipient's own lockVersion; reload the airport and the recipients after each one (the §8.8 rules can pause or
+   unpause the airport's mailing):
+   - "Add recipient" (`airports.edit`): name, designation (Select; designationOther required when "other", ≤ 100),
+     email, phone (§3.1 phone rule), and mailRole (Select) shown only with `airport_mailing.edit` — omit the key
+     otherwise (the default is to for apd, else cc). POST /airports/{id}/recipients. Show a 201 `warnings` code
+     email_used_by_other_airport with its icaoCodes; show 409 recipient_exists.
+   - "Edit" (`airports.edit`): name, designation, designationOther, phone, optional reason → PATCH /recipients/{id}
+     (the email is shown read-only; it cannot change).
+   - "Mail role" (`airport_mailing.edit`): to / cc / none, optional reason → POST /recipients/{id}/mail-role.
+   - "Do not contact" on / off (`airport_mailing.edit`): reason required when turning on (≤ 255) →
+     POST /recipients/{id}/do-not-contact { doNotContact, reason?, lockVersion }.
+   - "Clear bounce" (`airport_mailing.edit`, only when bounce.bouncedAt is set): reason → POST
+     /recipients/{id}/clear-bounce.
+   - "Delete" (`records.delete`): reason → POST /recipients/{id}/delete.
+   Show 409 wrong_state / stale and 422 details as messages.
+
+3. Mailing card (§9.2, `airport_mailing.edit`): "Edit mailing" → autoMailingEnabled (Switch) and
+   intervalDaysOverride (InputNumber 1–730, empty = null = use the setting; effectiveIntervalDays shown), optional
+   reason → PATCH /airports/{id}/mailing with lockVersion = airport.mailing.lockVersion and only the changed keys.
+   Keep the existing pause / resume / send reminder buttons, now hidden without their permissions
+   (`airport_mailing.edit` for pause / resume, `reminders.send` for send reminder).
+
+4. types.ts: add the request shapes used. No other page changes.
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged). Trim
+inputs; empty optional text → null. Times through formatDateTime. Never log bodies to the console. `npm run lint`
+and `npm run build`: no new errors. Do not commit or push.
+
+Report: files changed, the calls each action makes (method, path, body), which permission shows each button, and
+"Deviations / gaps".
+```
+
+Test in the browser on a seeded airport: change one of the four `other` operator types (and ATC / SATCO); on a
+not-contactable airport add an APD with an invented `example.org` address, switch contactable on and automatic mailing
+on — nothing is sent while `mailing.enabled` is off. Undo with the same screens.
+
+Commit (Node repo, with the Node team's agreement): `Add airport, recipient and mailing editing to the onboarding
+module (MS14, B46)`.
+
+### MS15 — History (Frontend, Node repo; B47)
+
+Not run in PyServices. Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add read-only history to the onboarding module, as D:/SimplyFly/PyServices/docs/prd-api.md §26 "History (B47)" —
+nothing more. Read first: §26, §3.3, §3.5 (lists), §4.8 (ChangeSetItem, FieldChange, the masking table and the
+airport actor), §15.1–§15.3 and decision B47 in docs/decisions.md. The response models are in
+D:/SimplyFly/PyServices/pyservices/modules/onboarding/schemas/history.py and the query parameters in
+routers/history.py (history_filters); read them — camelCase on the wire. Read OnboardingApp.tsx, access.ts, meta.ts,
+format.ts, types.ts and pages/AirportDetail.tsx before changing anything and follow their patterns. All calls through
+src/pyservices/client.ts under /onboarding. Everything here needs `history.view`: without it, no menu item, no route,
+no card.
+
+1. components/ChangeSetTable.tsx (shared): a table of Page<ChangeSetItem> with paging (50): occurredAt, who (actor:
+   name and role for an admin, "System" for type system, actor.name for type airport — it is computed, e.g. "Airport
+   reply"), source (label from GET /meta historySources), airport (timeline.label linking to
+   /onboarding/airports/{timeline.id} when timeline.type is "airport"), reason, and the `summary` lines. A row expands
+   (Table expandable) and then loads GET /change-sets/{id} once: its fieldChanges as a small table — entityLabel,
+   field, action, oldValue → newValue (formatPlain; null as "—"; values already masked by the API stay as they are,
+   isSensitive shown as a "masked" tag). Never show restore or reveal controls; ignore `restorable`.
+
+2. Airport detail page: a "History" card at the bottom, GET /airports/{id}/timeline (page, limit 50) in
+   ChangeSetTable. Reload it after every successful edit on the page (the MS14 actions), so a change appears at once.
+
+3. pages/History.tsx, route /onboarding/history, menu item "History" after Bank notices: GET /history with filters —
+   source (multi-select from meta historySources; empty = no filter; "access" only when chosen), actorType (admin /
+   system / airport, empty = all), occurredFrom / occurredTo (antd DatePicker, sent as YYYY-MM-DD), airport (the
+   debounced GET /airports?q= search of ReplyDetail, sent as airportId). For role "superadmin" only: a toggle
+   "Onboarding data / Settings and access" sending module=onboarding | core (core: the airport filter is hidden — it
+   matches nothing there). Show 403 / 422 bodies as messages.
+
+4. types.ts: ChangeSetItem, ChangeSetDetail, FieldChange.
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged). No
+POST calls at all in this milestone. Times through formatDateTime. Never log bodies to the console. `npm run lint`
+and `npm run build`: no new errors. Do not commit or push.
+
+Report: files added / changed, the calls (method, path, query), how the permission hides each part, and "Deviations /
+gaps".
+```
+
+Test in the browser: the VEKB and VEAL timelines show the MS14 browser-test changes with old → new values; the
+History page filters by source and date; a non-superadmin does not see the core toggle.
+
+Commit (Node repo, with the Node team's agreement): `Add history to the onboarding module (MS15, B47)`.
+
+### MS16 — Airport-scoped history reads (PyServices; B48)
+
+Run in `D:/SimplyFly/PyServices`:
+
+```text
+Implement decision B48 in docs/decisions.md: docs/prd-api.md §4.8 (ChangeSetItem.actionCounts), §15.1 (the B48
+paragraph: `actions` filter and the airport scope), §15.2 and §15.3 (`airportId`) — nothing more. Read those sections,
+F13 and pyservices/modules/onboarding/services/history_views.py, routers/history.py, schemas/history.py and
+tests/api/test_history*.py before changing anything. Read side only: no model, migration, recorder or storage change.
+
+1. schemas/history.py: ActionCounts(added, changed, removed, viewed, exported: int); ChangeSetItem.action_counts.
+2. history_views.py: `_items(session, change_sets, scope_airport_id=None)` computes count, actionCounts and the first
+   five summary rows per change set in one grouped query each (no per-change-set queries). With a scope airport, a
+   change set whose timeline is not ("airport", that id) uses only the rows of the airport row, its recipients (all,
+   deleted included) and its mailing row — reuse the entity conditions of airport_condition (factor them out).
+3. list_history: `actions` filter (HistoryFilters.actions: tuple | None) as an EXISTS on field changes with those
+   actions, airport-scoped the same way when airport_id is set; the timeline (§15.2) and GET /history?airportId= pass
+   the scope to _items.
+4. GET /change-sets/{id}?airportId=: visible_airport as §7.3 (deleted → 404 without records.delete); 404 when the
+   change set does not match airport_condition; fieldChanges filtered to the scope as in 2 (and _current_state only for
+   the entities shown). Without airportId nothing changes.
+5. routers/history.py: `actions` query (comma_list over the five actions, unknown → 422) in history_filters; `airportId`
+   query on change_set.
+6. Tests (tests/api/test_history_scope.py, built on the existing builders): an import-like change set touching two
+   airports shows on each timeline with its own count / actionCounts / summary only; `actions=changed,removed` hides a
+   creation-only change set and keeps an edit; GET /change-sets/{id}?airportId= returns only that airport's rows, 404
+   for an airport it does not touch and for a deleted airport without records.delete; actionCounts on the plain list;
+   no `airportId` → unchanged output (existing tests pass). Query count: the timeline page does not grow with the
+   number of change sets.
+
+`uv run ruff check`, `uv run ruff format --check`, `uv run mypy pyservices` (if configured),
+`uv run pytest -q -p no:cacheprovider` with the DB and `TEST_DATABASE_URL= uv run pytest -q -p no:cacheprovider`
+without it (one DB run at a time). Do not commit.
+
+Report: files, the queries added, test summary (both runs), "Deviations / gaps".
+```
+
+Commit: `Add airport-scoped history reads and action counts (MS16, B48)`.
+
+### MS15b — Condensed history display (Frontend, Node repo; B48, after MS16)
+
+Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Condense the history display of the onboarding module per decision B48 in D:/SimplyFly/PyServices/docs/decisions.md
+and prd-api.md §4.8 (actionCounts), §15.1–§15.3 (the B48 paragraphs) — nothing more. Read
+components/ChangeSetTable.tsx, pages/History.tsx, pages/AirportDetail.tsx and types.ts first. GET calls only.
+
+1. types.ts: ChangeSetItem.actionCounts.
+2. A switch "Show creations and access" above both tables, off by default. Off: send actions=changed,removed (the
+   airport timeline and the History page); on: send no `actions`. Remember it per tab (useState only).
+3. ChangeSetTable rows: when actionCounts.changed + removed = 0 and added > 0, the Changes column shows one line
+   "Created — N fields" (N = added) instead of the summary lines; otherwise the summary lines as now. Sources keep their
+   labels.
+4. Expanded detail: on the airport page call GET /change-sets/{id}?airportId=<airport id> (the History page with an
+   airport filter does the same; without one, no airportId). Group the field changes by record (entityType +
+   entityId): a record whose rows are all `added` is one line "<entityLabel>: created (N fields)" that expands to its
+   fields; `changed` / `removed` rows are listed one by one as now. When fieldChangeCount > 300 (no airport scope),
+   do not load on expand — show "Large change set (N field changes); open it from an airport's page" instead.
+
+Rules as MS15: only files in src/modules/onboarding/, no new dependencies, no POST, lint and build with no new errors.
+Do not commit.
+
+Report: files changed, the calls, "Deviations / gaps".
+```
+
+Test in the browser: VEKB's timeline shows the MS14 edits by default; with the switch on, the import shows as "Created —
+N fields" with only VEKB's rows (about 13 + 5 per recipient + the change-log rows), not 4,189.
+
+Commit (Node repo): `Condense the onboarding history display (MS15b, B48)`.
+
+### MS17 — Emails and exports (Frontend, Node repo; B49)
+
+Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add the Emails page and exports to the onboarding module, as D:/SimplyFly/PyServices/docs/prd-api.md §26 "Emails and
+exports (B49)" — nothing more. Read first: §26, §3.3–§3.6, §4.4 (EmailListItem, EmailDetail), §5.4 (meta emailKinds,
+emailStatuses), §10 (all), §20 (all, including the B42 paragraph) and decision B49 in docs/decisions.md. Request and
+response models: D:/SimplyFly/PyServices/pyservices/modules/onboarding/schemas/common.py (EmailListItem),
+schemas/emails.py, schemas/exports.py; query parameters: routers/emails.py (Filters) and routers/exports.py — read
+them, camelCase on the wire. Read OnboardingApp.tsx, access.ts, meta.ts, raw.ts, format.ts, types.ts,
+components/ActionModal.tsx and pages/AirportsList.tsx, History.tsx, Replies.tsx, ReplyDetail.tsx, AirportDetail.tsx before
+changing anything and follow their patterns. All calls through src/pyservices/client.ts under /onboarding.
+
+1. Emails page, route /onboarding/emails, menu item "Emails" after Airports (`view`): GET /emails with filters status
+   and kind (multi-selects from meta emailStatuses / emailKinds), triggeredBy (system / admin), hasBounces (switch),
+   sentFrom / sentTo (DatePicker, YYYY-MM-DD), airport (the debounced airport search of History.tsx); `?airportId=` in
+   the URL presets the airport filter. Sort -createdAt (default) or -sentAt. Columns: created, airport (link), kind,
+   sequenceInCycle, status (statusColor), subject, to / cc / bounced, sentAt, attemptCount, triggered by. Paging 50.
+2. Email detail, route /onboarding/emails/:id: GET /emails/{id} — the fields of EmailDetail (addresses with role,
+   bouncedAt and bounceReason; queued / sending started / sent / failed times; lastError; approved / discarded; link
+   expiry) and the text preview (GET /emails/{id}/preview?format=text via getRaw, shown in a <pre>, never HTML).
+   With `airport_mailing.edit`: "Requeue" (status unknown or failed) and "Mark sent" (status unknown), each through
+   ActionModal with a required reason and the email's lockVersion → POST /emails/{id}/requeue (202) /
+   POST /emails/{id}/mark-sent (200); then reload. The requeue modal says the airport may receive the email twice.
+   Show 409 wrong_state / not_mailable / stale and 422 as messages. Add types.ts fields of EmailDetail as needed.
+3. Airport detail page: a link "Emails" on the Mailing card to /onboarding/emails?airportId=<id>.
+4. Exports (`data.export`; buttons hidden without it): an "Export" dropdown (CSV / XLSX) on the Airports list, the
+   Emails page and the History page (History also needs `history.view`) calling GET /exports/airports | emails |
+   history with exactly the filters that list sends now plus `format` (no page / limit). Download with getRaw(…,
+   "blob"), the name from dispositionFilename, saveBlob. Show 422 (over 50 000 rows) and 403 as messages.
+5. Exports page, route /onboarding/exports, menu item "Exports" (shown with `data.export` or role "superadmin"):
+   - Answers (`data.export`): CSV / XLSX → GET /exports/answers (bank accounts are masked in it).
+   - Recipients (`data.export`): CSV / XLSX, a "Include deleted" switch shown only with `records.delete` →
+     GET /exports/recipients?deleted=include|exclude.
+   - Bank export (role "superadmin" only): "All airports with answers" or chosen airports (multi-select with the
+     debounced airport search, ≤ 500), a required reason (≤ 255) → POST /exports/bank { airportIds: null | ids,
+     reason } with responseType blob. Save the file, then show X-Export-Password in a Modal with a copy button and
+     the text "Shown once — it is not stored anywhere. Send it separately from the file." Keep the password only in
+     that modal's state and clear it on close; never put it in a URL, the console, storage or a message toast. The
+     POST error body is a Blob: parse it as JSON like raw.ts does (export a helper from raw.ts if needed) and retry
+     once on 401 "expired token" through refreshAccessToken.
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged). Times
+through formatDateTime. Never log bodies, addresses or the password to the console. `npm run lint` and
+`npm run build`: no new errors. Do not commit or push.
+
+Report: files added / changed, the calls (method, path, query/body), which permission shows each part, and
+"Deviations / gaps".
+```
+
+Test in the browser: the Emails page lists the emails visible to you (`mailing.enabled` stays off — nothing is sent);
+an airports CSV with a filter has only the filtered rows; a superadmin bank export downloads and the shown password
+opens it. Each export writes an `access` change set (History with "Show creations and access" and source Access).
+
+Commit (Node repo): `Add emails page and exports to the onboarding module (MS17, B49)`.
+
+### MS18 — Airports and cycles (Frontend, Node repo; B50)
+
+Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add airport creation, delete / restore and cycle actions to the onboarding module, as
+D:/SimplyFly/PyServices/docs/prd-api.md §26 "Airports and cycles (B50)" — nothing more. Read first: §26, §3.1,
+§3.3–§3.6, §4.3 (Airport, AirportMailing, Cycle, CycleDetail), §7.1, §7.3, §7.4, §7.6, §7.7 (and the B26 paragraph
+of §7.3), §9.5–§9.7 and decision B50 in docs/decisions.md. Request models:
+D:/SimplyFly/PyServices/pyservices/modules/onboarding/schemas/airports.py (AirportCreate and the delete / restore
+body) and schemas/mailing.py (cycle start / cancel) — read them, camelCase on the wire, unknown fields → 422. Read
+pages/AirportsList.tsx, pages/AirportDetail.tsx, components/AirportEditModal.tsx, components/ActionModal.tsx,
+access.ts, meta.ts, format.ts and types.ts before changing anything and follow their patterns. All calls through
+src/pyservices/client.ts under /onboarding.
+
+1. Add airport (button "Add airport" on the Airports list, `airports.edit`): a Modal form — icaoCode (4 letters,
+   uppercased), iataCode (optional, 3 letters), name (≤ 200), operatorName (≤ 255), operatorType (Select from meta),
+   state (≤ 100), city (≤ 150), atcSatcoApplicable (Switch; leave it out unless the user touched it, so the operator
+   type's default applies), emailContactable (Switch) with notContactableReason (≤ 255, required when off),
+   isActive (default on). POST /airports WITHOUT `recipients` and WITHOUT `mailing` (reuse AirportEditModal's fields
+   if that stays simple). 201 → navigate to /onboarding/airports/{id}, with a note "Add the recipients and set the
+   mailing on this page". 409 icao_exists / iata_exists as messages; 409 airport_deleted → a message with a link to
+   /onboarding/airports/{details[0].airportId} ("restore it there").
+2. Airports list: with `records.delete`, a Segmented "Live / Deleted" sending deleted=only for Deleted (the export
+   button sends it too); deleted rows link to their page.
+3. Airport page, delete / restore (`records.delete`): "Delete airport" (live airport) through ActionModal with a
+   required reason and the airport's lockVersion → POST /airports/{id}/delete. The modal lists the effects of §7.6
+   (answer sets waiting for review are rejected, the open cycle is cancelled, notices awaiting approval are
+   discarded, queued emails are withdrawn; recipients and history stay). 409 email_sending / stale / wrong_state as
+   messages. For a deleted airport (deletedAt set): a red "Deleted on … by …" banner, a "Restore airport" button
+   (reason, lockVersion → POST /airports/{id}/restore), and NO other write button on the page (edit, recipients,
+   mailing, pause / resume, reminder, start / cancel cycle) — read parts stay.
+4. Cycles card on the airport page (`airport_mailing.edit` for the buttons):
+   - "Start cycle now" (live airport, no cycle awaiting_answer): ActionModal with a required reason and the text
+     "Queues the request email at once, outside the sending window." → POST /airports/{id}/cycles (202). Show each
+     409 code of §9.6 as its own plain message (not_mailable, cycle_open, paused, no_to_recipient, mailing_disabled
+     — "Mailing is switched off in Settings", daily_limit).
+   - "Cancel" on a cycle with status awaiting_answer: reason, the cycle's lockVersion → POST /cycles/{id}/cancel;
+     409 wrong_state / email_sending / stale as messages.
+   - A cycle row expands (load once) to GET /cycles/{id}: its emails (oldest first) — kind, sequence, status,
+     sentAt, a link to /onboarding/emails/{id}.
+   Reload the airport, cycles and history after every action.
+5. types.ts: CycleDetail and the request shapes used.
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged). Trim
+inputs; empty optional text → null or left out as the request model wants. Times through formatDateTime. Never log
+bodies to the console. `npm run lint` and `npm run build`: no new errors. Do not commit or push.
+
+Report: files changed, the calls each action makes (method, path, body), which permission shows each button, and
+"Deviations / gaps".
+```
+
+Test in the browser (with your OK — these write history): add a test airport `ZZMS` (invented, not contactable, no
+recipients), delete it, add `ZZMS` again (409 `airport_deleted` with the link), restore it, delete it again; on a seeded
+airport "Start cycle now" answers 409 `mailing_disabled` (mailing stays off — nothing is sent).
+
+Commit (Node repo): `Add airport creation, delete / restore and cycle actions to the onboarding module (MS18, B50)`.
+
+### MS19a — AI defaults: OpenAI (PyServices; B51)
+
+Start the session in `D:/SimplyFly/PyServices` and paste:
+
+```text
+Change the AI defaults to OpenAI, as decision B51 in docs/decisions.md and docs/prd-database.md §11 (v2.3.5) —
+nothing more. In pyservices/modules/onboarding/settings_defs.py: `ai.provider` default "openai" (was "anthropic"),
+`ai.model` default "gpt-4o-mini" (was "claude-haiku-4-5"). Leave the choices, `ai.prices` (both models stay priced),
+the Anthropic adapter and every other setting unchanged. No migration (defaults are not stored as rows).
+
+Then fix the tests that depend on the old defaults (e.g. tests/api/test_usage.py asserts provider / model from the
+defaults; tests/jobs/test_ai_fallback.py takes its price from the claude-haiku-4-5 default). Where a test is about
+Anthropic on purpose, set the `ai.*` settings explicitly in that test instead of relying on the default. Tests never
+touch the network and never read the developer's .env.
+
+`uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`: all green. Do not commit or push.
+
+Report: files changed, which tests changed and why, and "Deviations / gaps".
+```
+
+Commit: `Default the AI provider to OpenAI gpt-4o-mini (MS19a, B51)`.
+
+### MS19 — AI usage page (Frontend, Node repo; B52)
+
+Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Add the AI usage page to the onboarding module, as D:/SimplyFly/PyServices/docs/prd-api.md §26 "AI usage (B52)" —
+nothing more. Read first: §26, §3.1, §4.3 (Page), §18 and decision B52 in docs/decisions.md. Response models:
+D:/SimplyFly/PyServices/pyservices/modules/onboarding/schemas/usage.py and routers/usage.py — read them (camelCase on
+the wire, the exact field names, the `related` types and the filters of GET /ai/calls). Read OnboardingApp.tsx,
+access.ts, meta.ts, format.ts, types.ts and pages/Emails.tsx (a filtered, paged list) before changing anything and
+follow their patterns. All calls through src/pyservices/client.ts under /onboarding.
+
+1. Route /onboarding/ai-usage and a menu item "AI usage", both only when the user has `ai_spend.view` (as the other
+   permission-gated routes in OnboardingApp.tsx).
+2. A month picker (antd DatePicker picker="month"), default the current month, sent as month=YYYY-MM; no future
+   months.
+3. Summary from GET /ai/usage?month=: provider and model; calls, succeeded, errors, skipped for budget; input, cached
+   input and output tokens; estimated cost in USD and ₹; budget and budget left (a Progress of spent / budget, red when
+   nothing is left). By day and by model as small tables (no chart library).
+4. Calls from GET /ai/calls (month and an optional status filter; newest first; server-side paging as Emails.tsx):
+   occurredAt, provider, model, status (Tag), tokens in / cached / out, estimated cost USD, masked values count,
+   duration, and a link to the related record when `related` is present (use the routes that already exist for that
+   type; no link for a type without a page).
+5. types.ts: the response shapes used.
+
+Rules: no new dependencies; change only files in src/modules/onboarding/ (client.ts and axios.ts unchanged). Times
+through formatDateTime; money with 2 decimals for ₹ and 4 for USD. No content is shown (the API returns none). Never
+log bodies to the console. `npm run lint` and `npm run build`: no new errors. Do not commit or push.
+
+Report: files changed, the calls the page makes, which permission shows the menu item, and "Deviations / gaps".
+```
+
+Test in the browser: open AI usage for the current month (provider `openai` once MS19a runs and the worker is
+restarted); after a reply parsed with AI, its call appears with a link to the reply or answer set.
+
+Commit (Node repo): `Add the AI usage page to the onboarding module (MS19, B52)`.
 
 ---
 
