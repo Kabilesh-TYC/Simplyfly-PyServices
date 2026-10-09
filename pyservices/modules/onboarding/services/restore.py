@@ -153,7 +153,8 @@ def is_restorable(field_change: CoreFieldChange, current_state: Mapping[str, Any
       airport's current ``iata_code`` is NULL (``current_state`` = the record's current columns by name, None when
       the record no longer exists);
     - ``core_settings``, ``core_admin_permissions``, ``core_permission_defaults``: action ``changed``, ``added`` or
-      ``removed``;
+      ``removed``; a ``core_admin_permissions`` row only while its override row exists (B42: its admin is known only
+      from that row; ``current_state`` None = gone);
     - everything else (answer sets, ``core_superadmins``, ``viewed``, ``exported``) → False.
 
     The user's own rights do not change it (the restore endpoints check them).
@@ -162,6 +163,8 @@ def is_restorable(field_change: CoreFieldChange, current_state: Mapping[str, Any
         return False
     entity_type, field_name, action = field_change.entity_type, field_change.field, field_change.action
     if entity_type in SETTINGS_AND_PERMISSIONS:
+        if entity_type == "core_admin_permissions" and current_state is None:
+            return False
         return action in ("changed", "added", "removed")
     allowed = RESTORABLE_FIELDS.get(entity_type)
     if allowed is None or action != "changed" or field_name not in allowed:

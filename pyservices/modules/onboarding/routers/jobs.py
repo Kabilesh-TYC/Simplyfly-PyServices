@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from pyservices.core import clock
 from pyservices.core.auth import require_superadmin
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
@@ -18,6 +19,7 @@ from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding.routers.airports import Limit, Page_, PathId, Users, comma_list
 from pyservices.modules.onboarding.schemas.jobs import JobItem, JobList, JobQueued, JobRun, JobRunRequest
 from pyservices.modules.onboarding.services.airports import UserRefs
+from pyservices.modules.onboarding.services.mailing import load_settings
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
@@ -59,6 +61,7 @@ def list_jobs(session: DbSession, user: Superadmin, users: Users) -> JobList:
 
     starts = worker.last_scheduled_starts(session)
     registered = worker.REGISTERED_JOBS
+    now, timezone = clock.utcnow(), load_settings(session)["mailing.timezone"]
     items = []
     for job in JOBS:
         last = _newest(session, CoreJobRun.job == job, CoreJobRun.status != "queued")
@@ -69,7 +72,9 @@ def list_jobs(session: DbSession, user: Superadmin, users: Users) -> JobList:
             JobItem(
                 job=job,
                 last_run=None if last is None else job_run_view(last, users),
-                next_scheduled_at=worker.next_scheduled_at(job, starts.get(job), job in registered),
+                next_scheduled_at=worker.next_scheduled_at(
+                    job, starts.get(job), job in registered, now=now, timezone=timezone
+                ),
                 queued_manual_run=None if queued is None else job_run_view(queued, users),
             )
         )

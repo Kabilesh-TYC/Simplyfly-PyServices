@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.13.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.18 |
+| Version | 1.14.0 · 2026-10-09 · for `prd-database.md` v2.3.3 and `prd-api.md` v2.3.19 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
 | Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 (other repo, needs Node team agreement) |
 
@@ -875,29 +875,91 @@ Commit: `Add restore, reveals, permissions, superadmins and settings API`.
 ### MS9 — AI, usage, exports, public form, retention, re-encryption
 
 ```text
-Build milestone MS9 of docs/prd-api.md (§27 table). This completes the backend.
+Build milestone MS9 of docs/prd-api.md (§27 table): §18 (usage), §20 (exports), §21 (public form), §23.6 (AI
+fallback, core/ai/) and its hook in parsing, §23.8 (retention cleanup), §23.9 (re-encryption); plus three MS8
+follow-ups (B42). This completes the backend.
 
-Rules for this session: CLAUDE.md applies (never read .env, never print secrets, no network in tests — AI is
-FakeAiProvider, no real API key is used —, uv only, ruff 120, do not commit). Follow the PRD literally; use the DB
-layer as built and never change the schema (API §0 rule 6). Do not ask me about anything the PRDs specify; stop and
-report section numbers for genuine gaps.
+Rules for this session: CLAUDE.md applies (never read .env, never print secrets, bank values, reply text, the export
+password or an API key; no network in tests except the local MySQL test database — AI is FakeAiProvider, the
+Anthropic / OpenAI adapters are tested with a mocked client, no real key is used; uv only, ruff 120, do not commit).
+Follow the PRD literally: paths, fields, types, status codes, error codes and side effects exactly as written; do not
+add or leave out anything. The DB layer and MS1-MS8 are committed: use their models, core services and services as
+they are. Never change the schema, a model or a core service's behaviour (API §0 rule 6); if something seems to need
+it, stop and report. Do not ask me about anything the PRDs specify; stop and report section numbers for genuine gaps.
 
-Read first: prd-api.md §0, §0.1, §3, §18 (usage), §20 (exports incl. the password-protected full bank export, password
-shown once), §21 (public form: page served by PyServices, one file per upload, newer submission replaces pending one,
-airport actor without name/email), §23.5 (AI fallback hook), §23.6 (provider from ai.provider, model, timeout,
-masking always on, budget and cost, nothing stored), §23.8 (retention), §23.9 (re-encryption), §25, §27, §28.
-DB PRD §7.9, §10.4, §10.5, §10.11, §11 (ai.*, retention).
+Read first:
+- prd-api.md "Changes in v2.3.19" (B42), §0, §0.1, §2 (file layout), §3 (incl. §3.6 lock order, streaming
+  responses), §4.5 (aiSkippedBudget), §11.1, §11.6 (reject_answer_set), §14.7, §15.1-§15.6 (with the B41 / B42
+  notes), §18, §20, §21, §22 (nextScheduledAt), §23.1 (retention_cleanup and reencryption rows, B30), §23.5 (AI
+  fallback with the B42 note, carry-over, create_answer_set), §23.6, §23.8, §23.9, §25, §27, §28.
+- prd-database.md §7.5-§7.9, §8.8, §8.10, §8.13, §8.14, §10.4, §10.5, §10.6, §10.11, §10.12, §11 (ai.*, retention,
+  privacy.*).
+- decisions.md B3, B11, B13, B17, B23, B30, B32, B33, B41, B42.
+- The code you build on: worker.py (registry, cadence, REGISTERED_JOBS, next_scheduled_at), core/jobs.py,
+  core/crypto.py (reencrypt, Hmac), core/storage.py (FileService: save, delete_content, reencrypt), core/masking.py,
+  core/history.py (exported), core/settings_registry.py, jobs/inbox_reader.py (process) and jobs/parsing.py
+  (process_reply, parse_reply_text, carry_over), services/answers.py (create_answer_set, reject_answer_set, the §11.1
+  value rules), services/replies.py (reprocess_reply), services/history_views.py (list_history, change-set detail, reveal,
+  _bank_access_kinds), services/restore.py (is_restorable), services/bank.py (month_spend), services/emails.py
+  (token_hash, form_url), routers/history.py, tests/api/factory.py and the conftests.
 
-Build exactly §18, §20, §21, §23.6 (core/ai/), §23.8, §23.9, the AI hook in parsing, with their tests. B30:
-register retention_cleanup and reencryption in the worker registry.
+Build exactly:
+- core/ai/ (§23.6, §2 files): AiProvider, the Anthropic / OpenAI / Fake adapters, masking, prompt, cost, budget, the
+  core_ai_calls row; the B42 rules (no price / no key, leftover placeholders, provider errors).
+- The AI hook in parsing as §23.5 with the B42 note: two transactions around the call, ai_call_id committed with the
+  call row, AiCallInterrupted, the question as the unit of filling, then carry-over; parse_method rules_ai only when
+  the call succeeded. §14.7 reprocess clears ai_call_id. Update the "until MS9" docstrings.
+- §18 (routers/usage.py, schemas), §20 (routers/exports.py, services/exports.py, schemas), §21
+  (routers/public_form.py, services/public_form.py, schemas, templates/public/form.html.j2, static/public/form.js
+  and form.css; add the static files to pyproject package-data). The public router is mounted without login; the
+  bank export is confirmed superadmin; its exported row exactly as the B42 §20.2 note.
+- jobs/retention.py (§23.8) and jobs/reencryption.py (§23.9), registered in the worker (B30): retention_cleanup due
+  at the first tick at/after 02:00 local (mailing.timezone) with its §23.1 has_work, nextScheduledAt = the next 02:00
+  local; reencryption manual only. Re-encryption reads and writes each batch under FOR UPDATE in one transaction, so
+  a value changed meanwhile is never overwritten with its old value.
+- MS8 follow-ups (B42): §15.1 `module` (core for confirmed superadmins; §15.3 / §15.4 404 otherwise; the history
+  export takes it too); is_restorable false for a core_admin_permissions row whose override row is gone.
 
-Demo end-to-end: the full bank export opens only with the shown password; a reply below the rules threshold is parsed
-via FakeAiProvider with masking (no real value reaches the fake); a budget-exceeded parse is flagged aiSkippedBudget.
+Tests (fixtures use example.com addresses and fake bank numbers only):
+- §25 "For every endpoint", for each endpoint of §18, §20 and §21: success and shape; 403 (none for the public form);
+  404; one 422; every 409 / 410 / 413 listed; the history rows it writes; no-store and X-Request-ID.
+- §23.6: each masking rule in order, the same value the same placeholder, no real value reaches FakeAiProvider (assert
+  on what it received); unmasking; invalid AI parts dropped; leftover placeholder dropped; cost from ai.prices and
+  price_snapshot; budget reached → skipped_budget, no call; no price / no key → error, no call; provider exception →
+  error with the class name; provider is the configured value (never fake); nothing of the prompt or response stored
+  or logged; the adapters with a mocked SDK client (temperature 0, max_tokens / response_format, timeout, model).
+- §23.5 hook: ratio below / at the threshold; fallback off → no row; AI fills only empty questions (a question with a
+  rules value keeps it, nothing mixed in a half-filled category); found 0 with AI values → a set, rules_ai; AI error
+  → rules values, parse_method rules; ai_call_id set for every row incl. skipped_budget (aiSkippedBudget true); the
+  call row survives a later failure; a received reply with a paid call → failed AiCallInterrupted with no second
+  call; reprocess clears ai_call_id and parses again; carry-over after AI.
+- §18: month default and boundaries in mailing.timezone, byDay / byModel, INR, budget left never below 0, filters,
+  never content; bank-validation usage from the MS7 spend.
+- §20.1: every dataset and its filters, CSV with BOM and XLSX, formula-injection prefix for each listed character,
+  answers bank values masked, the 50 000 limit 422, the filename, the access row; history with module core (superadmin
+  only). §20.2: the file opens only with X-Export-Password (msoffcrypto), the password in no row and no log line,
+  airportIds null / given / bad 422, removed accounts left out, the exported row (what, rowCount, airportIds) found
+  by §15.6, an admin without superadmin 403.
+- §21: token shape 404 before hashing, unknown 404, expired 410, deleted airport 404, email not sent/unknown 404; the
+  page (CSP and other headers, labels verbatim, intro text, no bank value, "Account ending"); data; files (type by
+  content, 5 MiB 413, 20 per email, delete_after +1 day); submit (an earlier hosted_form needs_review set rejected via
+  reject_answer_set, the new set as §21.4 with keepCurrent accounts, files linked and kept, a fileId of another email
+  or already used 422, one change set with an airport actor without name / email / user id, the reference).
+- §23.8: each step with a batch boundary (501 rows), needs_review evidence kept and removed on a later run after
+  confirm / reject, counts in the summary, no history rows; has_work and the 02:00 due rule (a failed day retried at
+  most hourly). §23.9: rows under an old key re-encrypted for every listed table and files, HMAC recomputed under a new
+  HMAC key, decryptable after the old key is dropped, batch of 200, no lock_version or history change.
+- MS8 follow-ups: GET /history?module=core lists a settings change for a superadmin, 403 for an admin; the change set
+  detail 404 for an admin; a removed override restorable false.
+- The MS9 demo, end to end: the full bank export opens only with the shown password; a reply below the threshold is
+  parsed via FakeAiProvider with masking (no real value reaches the fake); a budget-exceeded parse is flagged
+  aiSkippedBudget; a public form submission becomes a needs_review set.
 
-Done when: `uv run pytest` and ruff green; then go through prd-api.md §28 items 1, 3–5 and report which ones are met
-in code and which are deployment tasks.
+Done when: `uv run pytest` passes with and without TEST_DATABASE_URL (db tests skipped without it; all existing tests
+green) and ruff is clean; then go through prd-api.md §28 items 1, 3-5 and say which are met in code and which are
+deployment tasks.
 
-Report: files, test summary, §28 status, "Deviations / gaps".
+Report: files, test summary (passed / skipped, with and without TEST_DATABASE_URL), §28 status, "Deviations / gaps".
 ```
 
 Commit: `Add AI fallback, usage, exports, public form, retention and re-encryption`.

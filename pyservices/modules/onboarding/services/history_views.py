@@ -19,7 +19,7 @@ from pyservices.core import clock, crypto, masking
 from pyservices.core.exceptions import NotFound
 from pyservices.core.history import Actor, ChangeRecorder
 from pyservices.core.http import HttpError, Page
-from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFieldChangeSecret
+from pyservices.core.models.core import CoreAdminPermission, CoreChangeSet, CoreFieldChange, CoreFieldChangeSecret
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAirportMailing,
@@ -41,6 +41,7 @@ from pyservices.modules.onboarding.schemas.history import (
 from pyservices.modules.onboarding.services.restore import RESTORABLE_FIELDS, is_restorable
 
 MODULE = "onboarding"
+CORE_MODULE = "core"  # B42: settings, permission and superadmin change sets (§16, §17), for confirmed superadmins
 MSG_INVALID = "The request is invalid."
 SUMMARY_LINES = 5
 MASK = "••••"
@@ -254,6 +255,7 @@ class HistoryFilters:
     entity_type: str | None = None
     occurred_from: date | None = None
     occurred_to: date | None = None
+    module: str = MODULE  # B42: "onboarding" or "core" (confirmed superadmins, checked by the router)
 
 
 def airport_condition(airport_id: str) -> ColumnElement[bool]:
@@ -278,8 +280,9 @@ def airport_condition(airport_id: str) -> ColumnElement[bool]:
 def list_history(
     session: Session, filters: HistoryFilters, page: int, limit: int, timezone: str
 ) -> Page[ChangeSetItem]:
-    """§15.1: module ``onboarding``, newest first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``."""
-    conditions: list[ColumnElement[bool]] = [CoreChangeSet.module == MODULE]
+    """§15.1: the change sets of ``filters.module`` (``onboarding``, or ``core`` for confirmed superadmins, B42), newest
+    first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``."""
+    conditions: list[ColumnElement[bool]] = [CoreChangeSet.module == filters.module]
     if filters.actor_user_id is not None:
         conditions.append(CoreChangeSet.actor_user_id == filters.actor_user_id)
     if filters.actor_type is not None:
@@ -317,7 +320,13 @@ _STATE_MODELS: Mapping[str, Any] = {
     "onboarding_airports": OnboardingAirport,
     "onboarding_recipients": OnboardingRecipient,
     "onboarding_airport_mailing": OnboardingAirportMailing,
+    "core_admin_permissions": CoreAdminPermission,  # B42: restorable only while the override row exists
 }
+
+
+def visible_modules(superadmin: bool) -> tuple[str, ...]:
+    """B42: §15.3 / §15.4 show module ``core`` change sets to confirmed superadmins only (404 otherwise)."""
+    return (MODULE, CORE_MODULE) if superadmin else (MODULE,)
 
 
 def _current_state(session: Session, entity_type: str, entity_id: str) -> dict[str, Any] | None:
@@ -329,11 +338,11 @@ def _current_state(session: Session, entity_type: str, entity_id: str) -> dict[s
     return {column.key: getattr(row, column.key) for column in model.__mapper__.column_attrs}
 
 
-def change_set_detail(session: Session, change_set_id: str) -> ChangeSetDetail:
+def change_set_detail(session: Session, change_set_id: str, *, superadmin: bool) -> ChangeSetDetail:
     """§15.3: ``ChangeSetItem`` + its field changes in recording order, masked, with ``restorable`` (B26). 404 for an
-    unknown id or another module's change set."""
+    unknown id or another module's change set; a module ``core`` change set only for a confirmed superadmin (B42)."""
     change_set = session.get(CoreChangeSet, change_set_id)
-    if change_set is None or change_set.module != MODULE:
+    if change_set is None or change_set.module not in visible_modules(superadmin):
         raise NotFound("change set not found")
     [item] = _items(session, [change_set])
     rows = session.scalars(
@@ -368,14 +377,17 @@ def change_set_detail(session: Session, change_set_id: str) -> ChangeSetDetail:
 REVEALED = "core_field_changes"  # the entity of a reveal's viewed row
 
 
-def reveal_field_change(session: Session, field_change_id: str, which: str, actor: Actor) -> RevealedValue:
+def reveal_field_change(
+    session: Session, field_change_id: str, which: str, actor: Actor, *, superadmin: bool
+) -> RevealedValue:
     """§15.4: one side of a sensitive field change in full (in memory only, never logged); a truncated value is the
-    shortened text with ``truncated`` true. 404 for an unknown id or another module's field change, 422 for a value
-    that is not sensitive. Recorded as ``access`` / ``viewed`` on ``core_field_changes`` (field ``old_value`` /
-    ``new_value``), on the timeline of the change set it belongs to."""
+    shortened text with ``truncated`` true. 404 for an unknown id or another module's field change (a module ``core``
+    one only for a confirmed superadmin, B42), 422 for a value that is not sensitive. Recorded as ``access`` /
+    ``viewed`` on ``core_field_changes`` (field ``old_value`` / ``new_value``), on the timeline of the change set it
+    belongs to."""
     row = session.get(CoreFieldChange, field_change_id)
     change_set = session.get(CoreChangeSet, row.change_set_id) if row is not None else None
-    if row is None or change_set is None or change_set.module != MODULE:
+    if row is None or change_set is None or change_set.module not in visible_modules(superadmin):
         raise NotFound("field change not found")
     if not row.is_sensitive:
         raise HttpError(

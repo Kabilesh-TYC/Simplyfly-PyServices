@@ -6,7 +6,9 @@ its cadence has passed and ``has_work()`` is true (DB F7: no work → no run row
 scheduled run's start, kept in memory and seeded from ``core_job_runs`` at start.
 
 B30: only built jobs are in the registry (MS4: ``scheduler``, ``sender``; MS5: ``inbox_reader``, B32; MS7:
-``bank_validation``); a job that is not gets no scheduled run, and its queued manual runs stay ``queued``.
+``bank_validation``; MS9: ``retention_cleanup``, ``reencryption``); a job that is not gets no scheduled run, and its
+queued manual runs stay ``queued``. ``retention_cleanup`` is due at the first tick at or after 02:00 local
+(``mailing.timezone``) and runs when its ``has_work`` holds; ``reencryption`` runs on manual runs only.
 SIGINT / SIGTERM finish the current job and exit 0.
 """
 
@@ -16,7 +18,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 
@@ -36,9 +38,11 @@ logger = logging.getLogger("pyservices.worker")
 MODULE = "onboarding"
 TICK_SECONDS = 15
 ORDER = ("sender", "bank_validation", "inbox_reader", "scheduler", "retention_cleanup", "reencryption")
-# §23.1: seconds since the last scheduled run started. retention_cleanup (daily at 02:00 local) and reencryption
-# (manual only) are added with their jobs (MS9).
+# §23.1: seconds since the last scheduled run started. retention_cleanup is daily (DAILY_AT, local time) and
+# reencryption manual only.
 CADENCE_SECONDS: Mapping[str, int] = {"scheduler": 300, "sender": 60, "bank_validation": 60, "inbox_reader": 60}
+DAILY_AT: Mapping[str, time] = {"retention_cleanup": time(2, 0)}  # the first tick at/after 02:00 local
+RETENTION_RETRY = timedelta(minutes=60)  # a failed day is retried at most hourly (B17)
 STUCK_SENDING = timedelta(minutes=10)
 REQUIRED_KEYS = ("DATABASE_URL", "NODE_DB_NAME", "ENCRYPTION_KEYS", "HMAC_KEYS")
 
@@ -77,14 +81,64 @@ def inbox_reader_has_work(session: Session, *, mailbox: str | None) -> bool:
     return inbox_reader.has_work(session, mailbox=mailbox)
 
 
+def _timezone(session: Session) -> str:
+    from pyservices.modules.onboarding.services.mailing import load_settings
+
+    return load_settings(session)["mailing.timezone"]
+
+
+def retention_has_work(session: Session) -> bool:
+    """No **succeeded** scheduled run today (local, ``mailing.timezone``) and no scheduled run started in the last
+    60 minutes (a failed day is retried at most hourly, B17)."""
+    now = clock.utcnow()
+    timezone = _timezone(session)
+    day_start, _ = clock.day_bounds_utc(clock.local_date(now, timezone), timezone)
+    scheduled = (
+        CoreJobRun.module == MODULE,
+        CoreJobRun.job == "retention_cleanup",
+        CoreJobRun.run_trigger == "schedule",
+    )
+    succeeded_today = exists().where(*scheduled, CoreJobRun.status == "succeeded", CoreJobRun.started_at >= day_start)
+    recent = exists().where(*scheduled, CoreJobRun.started_at >= now - RETENTION_RETRY)
+    return not session.scalar(select(succeeded_today | recent))
+
+
+def manual_only(session: Session) -> bool:
+    """``reencryption`` has no scheduled run (§23.1)."""
+    return False
+
+
+def daily_due(job: str, now: datetime, timezone: str) -> bool:
+    """A daily job is due from its local time on (``DAILY_AT``); its ``has_work`` keeps it to once a day."""
+    return clock.to_zone(now, timezone).time() >= DAILY_AT[job]
+
+
+def next_daily(job: str, now: datetime, timezone: str) -> datetime:
+    """The next ``DAILY_AT`` local time after ``now``, in UTC."""
+    local = clock.to_zone(now, timezone)
+    day: date = local.date()
+    if local.time() >= DAILY_AT[job]:
+        day += timedelta(days=1)
+    return datetime.combine(day, DAILY_AT[job], tzinfo=local.tzinfo).astimezone(now.tzinfo)
+
+
 # The jobs built so far (B30); build_registry registers exactly these. GET /jobs reads it (nextScheduledAt).
-REGISTERED_JOBS = frozenset({"scheduler", "sender", "inbox_reader", "bank_validation"})
+REGISTERED_JOBS = frozenset(
+    {"scheduler", "sender", "inbox_reader", "bank_validation", "retention_cleanup", "reencryption"}
+)
 
 
 def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str, RegisteredJob]:
-    """The built jobs (B30, ``REGISTERED_JOBS``). MS5 adds ``inbox_reader`` (B32), MS7 ``bank_validation``, MS9
-    ``retention_cleanup`` and ``reencryption``."""
-    from pyservices.modules.onboarding.jobs import bank_validation, inbox_reader, scheduler, sender
+    """The built jobs (B30, ``REGISTERED_JOBS``): MS4 ``scheduler`` and ``sender``, MS5 ``inbox_reader`` (B32), MS7
+    ``bank_validation``, MS9 ``retention_cleanup`` and ``reencryption``."""
+    from pyservices.modules.onboarding.jobs import (
+        bank_validation,
+        inbox_reader,
+        reencryption,
+        retention,
+        scheduler,
+        sender,
+    )
 
     return {
         "scheduler": RegisteredJob(scheduler_has_work, partial(scheduler.run, company=company)),
@@ -96,13 +150,22 @@ def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str
         "bank_validation": RegisteredJob(
             bank_validation.has_work, partial(bank_validation.run, settings=settings, company=company)
         ),
+        "retention_cleanup": RegisteredJob(retention_has_work, partial(retention.run, settings=settings)),
+        "reencryption": RegisteredJob(manual_only, partial(reencryption.run, settings=settings)),
     }
 
 
-def next_scheduled_at(job: str, last_scheduled_start: datetime | None, registered: bool) -> datetime | None:
-    """``GET /jobs`` (§22): the last scheduled run's start + cadence; null for a job not in the registry (B30) and
-    before its first scheduled run."""
-    if not registered or job not in CADENCE_SECONDS or last_scheduled_start is None:
+def next_scheduled_at(
+    job: str, last_scheduled_start: datetime | None, registered: bool, *, now: datetime, timezone: str
+) -> datetime | None:
+    """``GET /jobs`` (§22): the last scheduled run's start + cadence (null before its first scheduled run); the next
+    02:00 local for ``retention_cleanup``; null for ``reencryption`` (manual only) and for a job not in the registry
+    (B30)."""
+    if not registered:
+        return None
+    if job in DAILY_AT:
+        return next_daily(job, now, timezone)
+    if job not in CADENCE_SECONDS or last_scheduled_start is None:
         return None
     return last_scheduled_start + timedelta(seconds=CADENCE_SECONDS[job])
 
@@ -161,6 +224,10 @@ class Worker:
                 )
             )
 
+    def _daily_due(self, name: str, now: datetime) -> bool:
+        with self._session() as session:
+            return daily_due(name, now, _timezone(session))
+
     def _has_work(self, job: RegisteredJob) -> bool:
         with self._session() as session:
             return job.has_work(session)
@@ -180,13 +247,17 @@ class Worker:
                 continue
             for run_id in self._queued_manual_runs(name):
                 self._run(name, job, "manual", run_id)
-            cadence = CADENCE_SECONDS.get(name)
-            if cadence is None:
-                continue
             now = clock.utcnow()
-            last = self.last_started.get(name)
-            if last is not None and now - last < timedelta(seconds=cadence):
-                continue
+            if name in DAILY_AT:
+                if not self._daily_due(name, now):
+                    continue
+            else:
+                cadence = CADENCE_SECONDS.get(name)
+                if cadence is None:  # manual only
+                    continue
+                last = self.last_started.get(name)
+                if last is not None and now - last < timedelta(seconds=cadence):
+                    continue
             if not self._has_work(job):
                 continue  # no work → no run row (DB F7)
             run = self._run(name, job, "schedule")

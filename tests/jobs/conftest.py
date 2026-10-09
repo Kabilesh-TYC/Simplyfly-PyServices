@@ -122,8 +122,12 @@ def run_inbox(
 
     monkeypatch.setattr(imaplib, "IMAP4_SSL", ssl)
 
-    def run(*, manual: bool = False, connect: Any = None) -> CoreJobRun:
-        fn = partial(inbox_reader.run, settings=app_settings, **({"connect": connect} if connect else {}))
+    def run(*, manual: bool = False, connect: Any = None, ai: Any = None) -> CoreJobRun:
+        """``ai``: the ``AiProvider`` the job gets in place of the configured adapter (``FakeAiProvider``)."""
+        extra: dict[str, Any] = {"connect": connect} if connect else {}
+        if ai is not None:
+            extra["ai_provider"] = lambda name, settings: ai
+        fn = partial(inbox_reader.run, settings=app_settings, **extra)
         if not manual:
             return _run(db_session, "inbox_reader", fn)
         queued, _ = queue_manual_run(db_session, "onboarding", "inbox_reader", "test-user")

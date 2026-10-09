@@ -96,7 +96,9 @@ def test_reveal_truncated_value(client: TestClient, boss: str, data: Data, db_se
     assert reveal(client, boss, row, "new").json()["truncated"] is False
 
 
-def test_reveal_errors(client: TestClient, admin: str, boss: str, data: Data, db_session: Session) -> None:
+def test_reveal_errors(
+    client: TestClient, admin: str, boss: str, data: Data, db_session: Session, grant: Callable[..., None]
+) -> None:
     airport = data.airport()
     changes = recorder(db_session, SYSTEM, airport.id, source="system")
     changes.changed("onboarding_airports", airport.id, "label", "city", "Old City", "Test City")
@@ -113,7 +115,10 @@ def test_reveal_errors(client: TestClient, admin: str, boss: str, data: Data, db
     assert body["details"] == [{"field": "id", "message": "only a sensitive value is revealed"}]
     assert_error(reveal(client, admin, city), 403, "forbidden")  # bank.reveal is off by default
     assert_error(reveal(client, boss, MISSING_ID), 404, "not_found")
-    assert_error(reveal(client, boss, other_module), 404, "not_found")
+    # B42: a module "core" field change exists for confirmed superadmins only (and none of it is sensitive).
+    assert_error(reveal(client, boss, other_module), 422, "validation_failed")
+    grant(admin, "onboarding.bank.reveal")
+    assert_error(reveal(client, admin, other_module), 404, "not_found")
     assert_error(reveal(client, boss, city, "both"), 422, "validation_failed")
     assert_error(client.post(f"{BASE}/field-changes/{city}/reveal", json={"which": "old"}), 403, "forbidden")
     expired = client.post(

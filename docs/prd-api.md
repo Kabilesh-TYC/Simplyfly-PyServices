@@ -2,11 +2,22 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.19 (2026-10-09, decision B42; MS9 details and MS8 review, no schema change)
+
+- §15.1 / §15.3 / §15.4: query `module` (`onboarding` default, `core`); module `core` change sets (settings,
+  permissions, superadmins) are shown to confirmed superadmins only.
+- §15.3 `restorable`: a `core_admin_permissions` row is restorable only while its override row exists.
+- §15.5: a restored pause is an admin pause (it goes through `pause_mailing`).
+- §20.2: `airportIds` and `reason` rules; the `exported` row's exact details.
+- §14.7: reprocess clears `ai_call_id`.
+- §23.5 / §23.6: the AI call between two transactions; the unit of AI filling is the question; no price or no key →
+  `error` row, no call.
 
 ### Changes in v2.3.18 (2026-10-09, decision B41; MS8 details and MS7 review, no endpoint or schema change)
 
@@ -1513,7 +1524,7 @@ Sets `match_status='ignored'`, `processing_status='ignored'`. **200** `ReplyDeta
 
 Body `{ kind?: "reply"|null, reason: string, lockVersion: int }`. 409 `answer_set_exists` while its newest set is
 `needs_review`; 410 `content_deleted`; 409 `wrong_state` when not matched. Sets `kind` if given,
-`processing_status='received'`. **202** `ReplyDetail`. Change set.
+`processing_status='received'`, `ai_call_id = NULL` (B42: the new parse records its own call; the old `core_ai_calls` row keeps its `related` reply). **202** `ReplyDetail`. Change set.
 
 ### 14.8 `GET /inbox` → **200** `{ items: [{ mailbox, folder, lastCheckedAt, lastSuccessAt, consecutiveFailures,
 lastError }] }` (`lastError` is a safe class/category text, §23.4).
@@ -1537,6 +1548,7 @@ lastError }] }` (`lastError` is a safe class/category text, §23.4).
 Query `actorUserId` · `actorType` · `source` (comma list; `access` included only when explicitly listed) · `airportId`
 (timeline rule F13) · `entityType` · `occurredFrom`, `occurredTo` · paging · sort fixed newest first.
 Module = `onboarding`. **200** `Page<ChangeSetItem>`.
+**B42:** query `module` = `onboarding` (default) | `core` (else 422). `core` = the change sets of module `core` (settings §17, permissions and superadmins §16, their restores) and needs a confirmed superadmin (403 `superadmin_required`); the other filters apply as written (`airportId` matches none of them). §15.3 and §15.4 on a `core` change set or field change: confirmed superadmin, else 404. `GET /exports/history` takes the same `module`.
 
 ### 15.2 `GET /airports/{id}/timeline` → same as §15.1 with `airportId = id` (F13). Works for deleted airports when
 the user has `records.delete`.
@@ -1548,7 +1560,7 @@ the user has `records.delete`.
 - `onboarding_airports`, `onboarding_recipients`, `onboarding_airport_mailing`: action `changed` and a field §15.5
   allows (`added` / `removed` rows of these records belong to their create / delete endpoints, B12); `iata_code` only
   when its `old_value` is not NULL and the airport's current `iata_code` is NULL;
-- `core_settings`, `core_admin_permissions`, `core_permission_defaults`: action `changed`, `added` or `removed`;
+- `core_settings`, `core_admin_permissions`, `core_permission_defaults`: action `changed`, `added` or `removed`; a `core_admin_permissions` row only while its override row (`entity_id`) still exists (B42: the admin is known only from that row);
 - everything else (answer sets — restored as a whole by `asOfChangeSetId` —, `core_superadmins`, `viewed`,
   `exported`) → false.
 The user's own rights do not change it (the restore endpoints check them).
@@ -1587,7 +1599,7 @@ restorable. Answer sets: `entityType='onboarding_answer_sets'`, `asOfChangeSetId
 that confirmed version N → creates an `admin_edit` set copying version N (as §11.9 with `basedOnAnswerSetId` = current).
 Settings and permission rows are restored **by `fieldChangeIds` only** (their row may have been deleted by a reset): the key gets the old value, or is reset when the old value was the default/absent; `expectedLockVersion` is `null` for them. Answer-set restores accept `bankMismatchAcks` as §11.9. `core_superadmins` changes are not restorable (use §16 confirm/revoke). Everything else → 409 `not_restorable`.
 Validation as a normal edit (422), 409 `stale` on `expectedLockVersion`.
-**B41 build notes.** (1) A business-record restore applies the restored values through the record's own edit service with the restore change set's recorder: `services/airports.update_airport` (§7.5), `services/recipients.update_recipient` / `set_mail_role` / `set_do_not_contact` (§8.3, §8.4, §8.5; §8.8 runs as there), `services/mailing.update_mailing` / `pause_mailing` / `resume_mailing` (§9; `recalculate_airport` runs as there) — the same 422s, the same `lock_version` check (`expectedLockVersion`) and the same side effects as the edit; preview runs the same validation without saving. (2) The four pause columns are one value: restoring any of them restores all four as they were (from the same change set), as a pause (code set) or a resume (all NULL); a selection that would leave them inconsistent → 422. (3) Answer-set restore: the new `admin_edit` set copies version N's answers, contacts and live bank accounts (encrypted values, HMAC, `field_meta`), based on the current set; the current set's accounts not in version N are removed; §23.7 step 1 and acks as §11.9 with B35 (an account equal to the current set's account at that position keeps its ack; others need `bankMismatchAcks`, else 409 `mismatch_ack_required`); one change set `source='restore'` with the rows §11.9 writes. Version N = a `confirmed` set of the airport (else 409 `not_restorable`).
+**B41 build notes.** (1) A business-record restore applies the restored values through the record's own edit service with the restore change set's recorder: `services/airports.update_airport` (§7.5), `services/recipients.update_recipient` / `set_mail_role` / `set_do_not_contact` (§8.3, §8.4, §8.5; §8.8 runs as there), `services/mailing.update_mailing` / `pause_mailing` / `resume_mailing` (§9; `recalculate_airport` runs as there) — the same 422s, the same `lock_version` check (`expectedLockVersion`) and the same side effects as the edit; preview runs the same validation without saving. (2) The four pause columns are one value: restoring any of them restores all four as they were (from the same change set), as a pause (code set) or a resume (all NULL); a selection that would leave them inconsistent → 422. (3) Answer-set restore: the new `admin_edit` set copies version N's answers, contacts and live bank accounts (encrypted values, HMAC, `field_meta`), based on the current set; the current set's accounts not in version N are removed; §23.7 step 1 and acks as §11.9 with B35 (an account equal to the current set's account at that position keeps its ack; others need `bankMismatchAcks`, else 409 `mismatch_ack_required`); one change set `source='restore'` with the rows §11.9 writes. Version N = a `confirmed` set of the airport (else 409 `not_restorable`). **B42:** a restored pause goes through `pause_mailing`, so it is an admin pause by the restoring person (a restore is a person's act).
 - preview → **200** `{ entityType, entityId, fields: [{ field, current, restored }] }` (sensitive values masked);
   nothing saved.
 - restore → applies; change set `source='restore'`, `restore_of_change_set_id` = the change set of the (first) field
@@ -1898,6 +1910,7 @@ billing email, fee description, validation status — **unmasked**. Encrypts it 
 (`secrets.token_urlsafe(12)`) via `msoffcrypto-tool`. **200** file `onboarding-bank-<local date>.xlsx`, header
 `X-Export-Password: <password>`. The password is never stored or logged. Effects: change set `access` with `exported`
 (`what: bank_export`, row count, airport ids).
+**B42:** `airportIds` null or 1–500 ids, each a live airport with a current set (else 422, the bad ids in `details`); `reason` 1–255 characters, stored as the change set's `reason`. Bank accounts = the live accounts (`removed_at` NULL) of the current sets; validation status = the account's latest validation, else empty. The change set: `source='access'`, timeline NULL, one row `exported(entity_type="export", entity_id=new_id(), details={"what": "bank_export", "rowCount": n, "airportIds": [ids]})` (§15.6 reads `what` and `rowCount`). §20.1 details never carry `what`.
 
 ---
 
@@ -2227,6 +2240,7 @@ rules left empty (`source='ai'`, `confidence='low'`); `parse_method='rules_ai'` 
 call the job commits its work so far; the `core_ai_calls` row is written and committed in its own unit of work right
 after the call returns (B11), so a later failure in this reply never loses the cost record and the reply is not
 parsed — and paid — again automatically (it ends `failed`; a person may reprocess it, §14.7).
+**B42 — the AI call between two transactions.** (a) The first transaction runs the rules parser and, when the AI is due, ends without writing the set (the reply stays `received`). (b) Budget check, then the call; the `core_ai_calls` row and `inbound.ai_call_id` are committed together right after it (also for `skipped_budget`). (c) A second transaction locks again (§3.6), re-checks the reply as the first did and `ai_call_id` = this call, then fills, carries over and creates the set. A reply found `received` with an `ai_call_id` whose call is `success` or `error` (a crash or a move between (b) and (c)) is never called again: it ends `failed`, `processing_error='AiCallInterrupted'` (a person may reprocess it). **The unit of AI filling is the question** (as `found`, step 8, and B33): a question with any rules value takes nothing from the AI; an empty question takes the AI's values for all its keys, categories and bank accounts. Carry-over (B13) then applies to questions still empty. `rules_fields_found` counts the rules only.
 
 **Unanswered parts are carried over (B13)** — email replies only, after rules and AI: when the airport has a current
 set, every **question** (§4.6 row) the reply left empty is copied from it, with `field_meta` source `carried`,
@@ -2302,6 +2316,7 @@ NULL. The worker registry (B30) gets `inbox_reader` with its §23.1 `has_work`.
 - Record `core_ai_calls` (purpose `reply_parse`, related `inbound_email`): tokens, `estimated_cost_usd = ((input −
   cached) × price.input + cached × price.cachedInput + output × price.output) / 1e6` from `ai.prices[model]`,
   `price_snapshot`, `masked_values_count`, `duration_ms`, status, `error` = class name. Never the prompt or response.
+- **B42:** `ai.model` not in `ai.prices`, or the provider's API key not set → no call; a row `status='error'`, `error='NoPriceForModel'` / `'MissingApiKey'`, cost NULL; the reply goes on with the rules values. After unmasking, a value that still contains a `[[…]]` placeholder is dropped (an invalid part). Provider exceptions → `status='error'`, `error` = class name; the reply goes on with the rules values (`parse_method='rules'`).
 
 ### 23.7 Bank validation
 

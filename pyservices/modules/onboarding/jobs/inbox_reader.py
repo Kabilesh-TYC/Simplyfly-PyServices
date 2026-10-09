@@ -15,7 +15,8 @@ Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of ``
    advancing;
 6. folder done / folder error on ``onboarding_inbox_state``.
 
-Processing phase (every run): up to 50 matched replies in ``received``, oldest first → §23.5, one transaction each.
+Processing phase (every run): up to 50 matched replies in ``received``, oldest first → §23.5, one transaction each
+(two around an AI call, B42).
 
 Logs carry the folder, the UID and exception class names only — never an address, a header, a body or the password.
 """
@@ -36,7 +37,7 @@ from sqlalchemy import exists, select
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.orm import Session
 
-from pyservices.core import clock, crypto
+from pyservices.core import ai, clock, crypto
 from pyservices.core.config import Settings
 from pyservices.core.crypto import LIMIT_BODY
 from pyservices.core.exceptions import ConfigMissing
@@ -224,8 +225,9 @@ def attachment_parts(message: Message) -> list[AttachmentPart]:
 class InboxReader:
     """One run of the inbox reader job."""
 
-    def __init__(self, ctx: JobContext, settings: Settings, connect: Connect) -> None:
+    def __init__(self, ctx: JobContext, settings: Settings, connect: Connect, ai_provider: ai.ProviderFactory) -> None:
         self.ctx = ctx
+        self.ai_provider = ai_provider
         self.session = ctx.session
         self.app_settings = settings
         self.connect = connect
@@ -508,8 +510,7 @@ class InboxReader:
         session.commit()
         for inbound_id in ids:
             try:
-                outcome = parsing.process_reply(session, inbound_id, self.settings, clock.utcnow())
-                session.commit()
+                outcome = self._process_one(inbound_id)
             except Exception as exc:  # §23.5: failed, processing_error = the class name
                 session.rollback()
                 error = type(exc).__name__
@@ -525,10 +526,34 @@ class InboxReader:
                 continue
             if outcome == "skipped":
                 continue
+            if outcome == "failed":  # an interrupted AI call (B42)
+                self.summary["repliesFailed"] += 1
+                continue
             self.summary["repliesProcessed"] += 1
             self.summary["answerSetsCreated" if outcome == "answer_set_created" else "noAnswersFound"] += 1
 
+    def _process_one(self, inbound_id: str) -> str:
+        """§23.5 with B42: transaction (a); when the AI is due, (b) the call committed with the reply's
+        ``ai_call_id``, then (c). Each unit is committed before the next starts."""
+        session = self.session
+        outcome = parsing.process_reply(session, inbound_id, self.settings, clock.utcnow())
+        session.commit()
+        if not isinstance(outcome, parsing.AiDue):
+            return outcome
+        step = parsing.request_ai(session, outcome, self.settings, self.app_settings, self.ai_provider, clock.utcnow())
+        session.commit()  # the cost record survives anything that fails later in this reply (B11)
+        outcome = parsing.process_reply(session, inbound_id, self.settings, clock.utcnow(), step)
+        session.commit()
+        return outcome
 
-def run(ctx: JobContext, *, settings: Settings, connect: Connect = open_imap) -> None:
-    """The inbox reader job (§23.4); ``settings`` = the app settings (IMAP and storage keys)."""
-    InboxReader(ctx, settings, connect).run()
+
+def run(
+    ctx: JobContext,
+    *,
+    settings: Settings,
+    connect: Connect = open_imap,
+    ai_provider: ai.ProviderFactory = ai.provider_for,
+) -> None:
+    """The inbox reader job (§23.4); ``settings`` = the app settings (IMAP, storage and AI keys); ``ai_provider``
+    builds the configured AI adapter (tests inject ``FakeAiProvider``)."""
+    InboxReader(ctx, settings, connect, ai_provider).run()

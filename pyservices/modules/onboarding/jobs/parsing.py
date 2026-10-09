@@ -14,8 +14,15 @@ The rules parser is pure functions (``parse_reply_text`` = steps 1-8):
 7. ``field_meta``: ``rules`` / ``high``, ``low`` for blocks of more than 5 lines and unrecognised yes / no;
 8. ``found`` = the questions (of 14) with any value; ``ratio = found × 100 / 14``.
 
-Parser warnings are codes only (never a value). Until MS9 the AI fallback is off whatever the settings say (B32): the
-rules result is final, ``parse_method = 'rules'``, no ``core_ai_calls`` row.
+Parser warnings are codes only (never a value).
+
+AI fallback (MS9, §23.5 with B42): when ``ai.fallback_enabled`` and ``ratio < ai.trigger_threshold_pct``, the reply is
+parsed in two transactions around one AI call (``core.ai.call_ai``): (a) the rules run and the transaction ends
+without a set (``AiDue``); (b) the call and its ``core_ai_calls`` row are committed together with the reply's
+``ai_call_id`` (also for ``skipped_budget``); (c) the reply is locked and checked again, the AI fills the questions
+the rules left empty (the unit is the question, B33 / B42), carry-over fills the rest, and the set is created. A
+reply found ``received`` with a ``success`` / ``error`` call already ends ``failed`` (``AiCallInterrupted``) and is
+never called again.
 """
 
 import logging
@@ -25,13 +32,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from pyservices.core import crypto
+from pyservices.core import ai, crypto
+from pyservices.core.config import Settings
 from pyservices.core.exceptions import InvalidBankValue
 from pyservices.core.history import Actor, ChangeRecorder
+from pyservices.core.http import HttpError
 from pyservices.core.ids import new_id
+from pyservices.core.models.core import CoreAiCall
 from pyservices.core.templates import html_to_text
 from pyservices.modules.onboarding import questions
 from pyservices.modules.onboarding.models import (
@@ -40,6 +51,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingEmail,
     OnboardingInboundEmail,
 )
+from pyservices.modules.onboarding.schemas.answers import AnswerInput, BankInput, ContactInput
 from pyservices.modules.onboarding.services import answers as answer_service
 from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
 from pyservices.modules.onboarding.services.answers import (
@@ -504,16 +516,134 @@ def carry_over(submission: Submission, current: CurrentContent | None) -> Submis
     return submission
 
 
+# --- AI values (§23.5, §23.6, B42) ---------------------------------------------------------------------------------
+
+AI_META = {"source": "ai", "confidence": "low"}
+AI_PURPOSE = "reply_parse"
+AI_INTERRUPTED = "AiCallInterrupted"
+_LABELS = {question.key: question.label for question in questions.CURRENT.QUESTIONNAIRE.questions}
+# The prompt's questions and output keys (core.ai.base.system_prompt), from questions.CURRENT.
+AI_SCHEMA: dict[str, Any] = {
+    "questions": [{"number": number, "key": key, "label": _LABELS[key]} for number, key in QUESTION_NUMBERS.items()],
+    "answerKeys": {answer.key: answer.type for storage in STORAGE.values() for answer in storage.answer_keys},
+    "contactCategories": list(answer_service.CONTACT_CATEGORIES),
+    "bankPurposes": dict(answer_service.MAX_ACCOUNTS),
+}
+
+
+def ai_due(parsed: ParsedReply, settings: Mapping[str, Any]) -> bool:
+    """§23.5: ``ai.fallback_enabled`` and ``ratio < ai.trigger_threshold_pct``."""
+    return bool(settings["ai.fallback_enabled"]) and parsed.ratio < settings["ai.trigger_threshold_pct"]
+
+
+def _valid_part(model: Any, value: Any) -> Any | None:
+    """The part validated with its §11.1 input model, or None: an invalid part is dropped, and so is a part that still
+    holds a ``[[…]]`` placeholder after unmasking (B42)."""
+    if not isinstance(value, dict) or ai.has_placeholder(value):
+        return None
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return None
+
+
+def ai_submission(data: Mapping[str, Any]) -> Submission:
+    """The AI's unmasked data as a submission, every part checked with the §11.1 input models and rules (invalid parts
+    dropped). Each kept part is ``ai`` / ``low``."""
+    result = Submission()
+    answers = data.get("answers")
+    for key, value in answers.items() if isinstance(answers, dict) else ():
+        item = _valid_part(AnswerInput, {"questionKey": key, "value": value})
+        if item is not None and item.value is not None:
+            result.answers[item.question_key] = item.value
+            result.field_meta[item.question_key] = dict(AI_META)
+    contacts = data.get("contacts")
+    for category, items in contacts.items() if isinstance(contacts, dict) else ():
+        if category not in answer_service.CONTACT_CATEGORIES or not isinstance(items, list):
+            continue
+        for item in items:
+            contact = _valid_part(ContactInput, item)
+            if contact is None or answer_service.contact_rule_error(category, contact.email, contact.phone):
+                continue
+            kept = result.contacts.setdefault(category, [])
+            if len(kept) < answer_service.MAX_CONTACTS:
+                kept.append(
+                    ContactValue(contact.organization_name, contact.contact_person, contact.email, contact.phone)
+                )
+                result.field_meta[f"contacts.{category}"] = dict(AI_META)
+    accounts = data.get("bankAccounts")
+    taken: set[tuple[str, int]] = set()
+    for item in accounts if isinstance(accounts, list) else ():
+        account = _valid_part(BankInput, item)
+        if account is None or account.keep_current:
+            continue
+        try:
+            [entry] = answer_service.checked_bank([account])
+        except HttpError:
+            continue
+        if (entry.purpose, entry.position) in taken:
+            continue
+        taken.add((entry.purpose, entry.position))
+        result.bank_accounts.append(BankValue(entry.purpose, entry.position, **entry.sent))
+        result.field_meta[f"bank.{entry.purpose}.{entry.position}"] = dict(AI_META)
+    return result
+
+
+def fill_from_ai(submission: Submission, values: Submission) -> bool:
+    """B42: the unit is the question. A question with any rules value takes nothing from the AI; an empty question
+    takes the AI's values for all its answer keys, contact categories and bank accounts. Returns whether anything was
+    taken."""
+    taken = False
+    for storage in STORAGE.values():
+        if has_value(submission, storage) or not has_value(values, storage):
+            continue
+        taken = True
+        for answer in storage.answer_keys:
+            if values.answers.get(answer.key) is not None:
+                submission.answers[answer.key] = values.answers[answer.key]
+                submission.field_meta[answer.key] = dict(AI_META)
+        for category in storage.contact_categories:
+            if values.contacts.get(category):
+                submission.contacts[category] = list(values.contacts[category])
+                submission.field_meta[f"contacts.{category}"] = dict(AI_META)
+        for account in values.bank_accounts:
+            if account.purpose == storage.bank_purpose:
+                submission.bank_accounts.append(account)
+                submission.field_meta[f"bank.{account.purpose}.{account.position}"] = dict(AI_META)
+    submission.bank_accounts.sort(key=lambda value: (answer_service.BANK_PURPOSES.index(value.purpose), value.position))
+    return taken
+
+
 # --- The outcome of one reply (§23.5) ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AiDue:
+    """Transaction (a) ended without a set: the AI is due for this reply. ``text`` = the reply's text without its
+    quoted part (memory only)."""
+
+    inbound_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class AiStep:
+    """The committed AI call of a reply (b): its id and, when it succeeded, the AI's data (unmasked)."""
+
+    call_id: str
+    data: dict[str, Any] | None
 
 
 def _decrypt(token: bytes | None) -> str | None:
     return None if token is None else crypto.get_crypto().decrypt_text(token)
 
 
-def process_reply(session: Session, inbound_id: str, settings: Mapping[str, Any], now: datetime) -> str:
-    """One matched reply in ``received``, in its own transaction (the caller commits or rolls back). Returns
-    ``answer_set_created``, ``parsed`` (nothing found), or ``skipped`` (no longer waiting)."""
+def process_reply(
+    session: Session, inbound_id: str, settings: Mapping[str, Any], now: datetime, ai_step: AiStep | None = None
+) -> str | AiDue:
+    """One matched reply in ``received``, in one transaction (the caller commits or rolls back): transaction (a)
+    without ``ai_step``, (c) with it. Returns ``answer_set_created``, ``parsed`` (nothing found), ``failed`` (an
+    interrupted AI call, B42), ``skipped`` (no longer waiting), or ``AiDue`` ((a) only: the AI step comes next)."""
     airport_id, email_id = session.execute(
         select(OnboardingInboundEmail.matched_airport_id, OnboardingInboundEmail.matched_email_id).where(
             OnboardingInboundEmail.id == inbound_id
@@ -534,21 +664,40 @@ def process_reply(session: Session, inbound_id: str, settings: Mapping[str, Any]
         return "skipped"
     if inbound.matched_airport_id != airport.id:
         return "skipped"  # moved by a person in between; the next run takes it
+    if ai_step is not None:
+        if inbound.ai_call_id != ai_step.call_id:
+            return "skipped"  # (c): changed in between; the next run finds the call and ends it failed
+    elif inbound.ai_call_id is not None:
+        call = session.get(CoreAiCall, inbound.ai_call_id)
+        if call is None or call.status != "skipped_budget":  # B42: a paid call is never repeated automatically
+            inbound.processing_status = "failed"
+            inbound.processing_error = AI_INTERRUPTED
+            session.flush()
+            return "failed"
+        ai_step = AiStep(call.id, None)  # the budget skip is recorded already: go on with the rules values
 
     text = reply_text(_decrypt(inbound.text_body_enc), _decrypt(inbound.html_body_enc))
     parsed = parse_reply_text(text)
-    if parsed.warnings:
+    if parsed.warnings and ai_step is None:
         logger.info("reply_parse_warnings", extra={"inbound_email_id": inbound.id, "warnings": parsed.warnings})
-    if parsed.found == 0:  # no AI values until MS9 (B32)
+    if ai_step is None and ai_due(parsed, settings):
+        return AiDue(inbound.id, "\n".join(cut_quoted(text)))  # (a) ends here; nothing written
+
+    submission = parsed.submission
+    succeeded = ai_step is not None and ai_step.data is not None
+    ai_values = fill_from_ai(submission, ai_submission(ai_step.data)) if succeeded else False
+    parse_method = "rules_ai" if succeeded else "rules"
+    inbound.parse_method = parse_method
+    inbound.rules_fields_found = parsed.found  # the rules only (B42)
+    inbound.ai_call_id = ai_step.call_id if ai_step is not None else None
+    if parsed.found == 0 and not ai_values:
         inbound.processing_status = "parsed"
         inbound.processing_error = NO_ANSWERS
-        inbound.parse_method = "rules"
-        inbound.rules_fields_found = 0
         session.flush()
         return "parsed"
 
     current = answer_service.current_content(session, airport.current_answer_set_id)
-    submission = carry_over(parsed.submission, current)
+    submission = carry_over(submission, current)
     answer_set_id = new_id()  # before the recorder (related)
     recorder = ChangeRecorder(
         session,
@@ -567,7 +716,7 @@ def process_reply(session: Session, inbound_id: str, settings: Mapping[str, Any]
         airport=airport,
         submission=submission,
         channel="email_reply",
-        parse_method="rules",
+        parse_method=parse_method,
         cycle=cycle,
         email_id=email.id if email is not None else None,
         inbound_email=inbound,
@@ -580,8 +729,33 @@ def process_reply(session: Session, inbound_id: str, settings: Mapping[str, Any]
         now=now,
     )
     inbound.processing_status = "answer_set_created"
-    inbound.parse_method = "rules"
-    inbound.rules_fields_found = parsed.found
-    inbound.ai_call_id = None
     session.flush()
     return "answer_set_created"
+
+
+def request_ai(
+    session: Session,
+    due: AiDue,
+    settings: Mapping[str, Any],
+    app_settings: Settings,
+    provider_factory: ai.ProviderFactory,
+    now: datetime,
+) -> AiStep:
+    """(b): the budget check and the call (``core.ai.call_ai``); its row and the reply's ``ai_call_id`` are written
+    together for the caller to commit at once (also for ``skipped_budget`` and errors)."""
+    outcome = ai.call_ai(
+        session,
+        module=MODULE,
+        purpose=AI_PURPOSE,
+        related=("inbound_email", due.inbound_id),
+        text=due.text,
+        schema=AI_SCHEMA,
+        settings=settings,
+        app_settings=app_settings,
+        provider_factory=provider_factory,
+        now=now,
+    )
+    inbound = session.get(OnboardingInboundEmail, due.inbound_id, with_for_update=True, populate_existing=True)
+    inbound.ai_call_id = outcome.call.id
+    session.flush()
+    return AiStep(outcome.call.id, outcome.data)

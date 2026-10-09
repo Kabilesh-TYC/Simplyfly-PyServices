@@ -560,7 +560,8 @@ def reprocess_reply(
     session: Session, reply_id: str, kind: str | None, reason: str, lock_version: int, actor: Actor
 ) -> OnboardingInboundEmail:
     """§14.7: 409 ``answer_set_exists`` while the newest set is ``needs_review``; 410 ``content_deleted``; 409
-    ``wrong_state`` when not matched. Sets ``kind`` (if given) and ``processing_status='received'``."""
+    ``wrong_state`` when not matched. Sets ``kind`` (if given), ``processing_status='received'`` and ``ai_call_id =
+    NULL`` (B42: the new parse records its own call; the old ``core_ai_calls`` row keeps its ``related`` reply)."""
     row, _ = _lock_reply(session, reply_id)
     newest = newest_answer_set(session, row.id, for_update=True)
     check_and_bump(row, lock_version)
@@ -572,6 +573,7 @@ def reprocess_reply(
     recorder = _recorder(session, actor, reason, row.matched_airport_id, row.id)
     values: dict[str, Any] = {"kind": kind} if kind is not None else {}
     values["processing_status"] = "received"
+    values["ai_call_id"] = None
     _change(recorder, row, _label(_icao(session, row.matched_airport_id), "reply"), values)
     row.updated_by = actor.user_id
     session.flush()

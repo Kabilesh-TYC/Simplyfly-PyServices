@@ -8,6 +8,7 @@ from pyservices.modules.onboarding.routers import (
     bank,
     dashboard,
     emails,
+    exports,
     files,
     history,
     imports,
@@ -15,9 +16,11 @@ from pyservices.modules.onboarding.routers import (
     mailing,
     permissions,
     platform,
+    public_form,
     recipients,
     replies,
     settings,
+    usage,
 )
 
 # Mounted at /api/v1/onboarding; includes the group routers (PRD API §2).
@@ -38,3 +41,6 @@ router.include_router(replies.router)
 router.include_router(jobs.router)
 router.include_router(permissions.router)
 router.include_router(settings.router)
+router.include_router(usage.router)
+router.include_router(exports.router)
+router.include_router(public_form.router)  # §21: no login; the token in the path is the key

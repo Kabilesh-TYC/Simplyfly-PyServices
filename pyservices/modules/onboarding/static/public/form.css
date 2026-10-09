@@ -1,0 +1,153 @@
+/* The hosted form (PRD API §21.1). Served from 'self' (Content-Security-Policy: no inline styles). */
+:root {
+  --navy: #0b2a5b;
+  --blue: #1553b6;
+  --text: #1f2937;
+  --muted: #5b6472;
+  --border: #dde3ec;
+  --panel: #f5f8fc;
+  --page: #eef2f7;
+  --error: #b42318;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+.page {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.header h1,
+.page > h1 {
+  color: var(--navy);
+  margin: 0 0 4px;
+  font-size: 1.6rem;
+}
+
+.muted,
+.intro {
+  color: var(--muted);
+}
+
+.section {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+
+.section h2 {
+  color: var(--navy);
+  font-size: 1.2rem;
+  margin: 0 0 8px;
+}
+
+.question {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+}
+
+.question legend {
+  font-weight: 600;
+  padding: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.field input,
+.field textarea {
+  font: inherit;
+  color: var(--text);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  width: 100%;
+}
+
+.row,
+.account-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0 12px;
+}
+
+.list {
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+
+.list h3 {
+  font-size: 0.95rem;
+  margin: 4px 0;
+}
+
+.yes-no {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.existing {
+  margin: 4px 0;
+  font-weight: 600;
+}
+
+.hidden {
+  display: none;
+}
+
+.add,
+.submit {
+  font: inherit;
+  border-radius: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.add {
+  background: #fff;
+  border: 1px solid var(--blue);
+  color: var(--blue);
+}
+
+.submit {
+  background: var(--blue);
+  border: 0;
+  color: #fff;
+}
+
+.submit:disabled {
+  opacity: 0.6;
+}
+
+.status {
+  margin: 12px 0 0;
+}
+
+.status.error {
+  color: var(--error);
+}

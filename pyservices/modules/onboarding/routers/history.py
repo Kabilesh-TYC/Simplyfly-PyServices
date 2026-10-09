@@ -10,7 +10,7 @@ from pyservices.core import clock
 from pyservices.core.auth import require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
-from pyservices.core.http import ApiRoute, Page
+from pyservices.core.http import ApiRoute, HttpError, Page
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding import options
 from pyservices.modules.onboarding.permission_defs import ONBOARDING_PERMISSIONS
@@ -36,6 +36,7 @@ from pyservices.modules.onboarding.settings_defs import settings_catalogue
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
 HistoryViewer = Annotated[AuthUser, Depends(require("history.view"))]
+MSG_SUPERADMIN = "Only a confirmed superadmin can see these change sets."
 Revealer = Annotated[AuthUser, Depends(require("bank.reveal"))]
 Restorer = Annotated[AuthUser, Depends(require("history.restore"))]
 AccessLogViewer = Annotated[AuthUser, Depends(require("bank_access_log.view"))]
@@ -49,8 +50,10 @@ def history_filters(
     entity_type: Annotated[str | None, Query(alias="entityType", max_length=50)] = None,
     occurred_from: Annotated[LocalDate | None, Query(alias="occurredFrom")] = None,
     occurred_to: Annotated[LocalDate | None, Query(alias="occurredTo")] = None,
+    module: Literal["onboarding", "core"] = "onboarding",
 ) -> service.HistoryFilters:
-    """The §15.1 query; ``source`` is a comma list (``access`` only when listed)."""
+    """The §15.1 query; ``source`` is a comma list (``access`` only when listed). B42: ``module=core`` (settings,
+    permission and superadmin change sets) needs a confirmed superadmin (403 ``superadmin_required``)."""
     return service.HistoryFilters(
         actor_user_id=trimmed(actor_user_id),
         actor_type=actor_type,
@@ -59,16 +62,24 @@ def history_filters(
         entity_type=trimmed(entity_type),
         occurred_from=occurred_from,
         occurred_to=occurred_to,
+        module=module,
     )
 
 
 Filters = Annotated[service.HistoryFilters, Depends(history_filters)]
 
 
+def check_module(filters: service.HistoryFilters, user: AuthUser) -> None:
+    """B42: module ``core`` only for a confirmed superadmin."""
+    if filters.module == service.CORE_MODULE and user.role != "superadmin":
+        raise HttpError(403, "superadmin_required", MSG_SUPERADMIN)
+
+
 @router.get("/history", response_model=Page[ChangeSetItem])
 def list_history(
     session: DbSession, user: HistoryViewer, filters: Filters, page: Page_ = 1, limit: Limit = 50
 ) -> Page[ChangeSetItem]:
+    check_module(filters, user)
     return service.list_history(session, filters, page, limit, load_settings(session)["mailing.timezone"])
 
 
@@ -83,6 +94,7 @@ def airport_timeline(
     limit: Limit = 50,
 ) -> Page[ChangeSetItem]:
     """§15.2: §15.1 with ``airportId = id`` (F13); a deleted airport needs ``records.delete`` (§7.3)."""
+    check_module(filters, user)
     can_see_deleted = has_permission(request, session, user, "records.delete")
     airport = visible_airport(session, str(airport_id), can_see_deleted=can_see_deleted)
     filters = service.HistoryFilters(**{**filters.__dict__, "airport_id": airport.id})
@@ -91,7 +103,7 @@ def airport_timeline(
 
 @router.get("/change-sets/{change_set_id}", response_model=ChangeSetDetail)
 def change_set(change_set_id: PathId, session: DbSession, user: HistoryViewer) -> ChangeSetDetail:
-    return service.change_set_detail(session, str(change_set_id))
+    return service.change_set_detail(session, str(change_set_id), superadmin=user.role == "superadmin")
 
 
 # --- §15.4 ------------------------------------------------------------------------------------------------------------
@@ -101,7 +113,9 @@ def change_set(change_set_id: PathId, session: DbSession, user: HistoryViewer) -
 def reveal_field_change(
     field_change_id: PathId, body: FieldChangeReveal, request: Request, session: DbSession, user: Revealer
 ) -> RevealedValue:
-    return service.reveal_field_change(session, str(field_change_id), body.which, request.state.actor)
+    return service.reveal_field_change(
+        session, str(field_change_id), body.which, request.state.actor, superadmin=user.role == "superadmin"
+    )
 
 
 # --- §15.5 ------------------------------------------------------------------------------------------------------------

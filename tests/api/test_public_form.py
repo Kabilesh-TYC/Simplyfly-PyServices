@@ -1,0 +1,382 @@
+"""Group 17 — Public form (PRD API §21, B3, B23, §25): the token lookup, the page (headers, verbatim labels and intros,
+no bank value), the data, uploads and the submission (earlier form sets rejected, the new set, files, one airport
+change set without personal data, the reference). No login anywhere. Fake values and example.com addresses only."""
+
+import html
+import json
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from pyservices.core import clock, crypto
+from pyservices.core.crypto import Crypto, token_hash
+from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFile
+from pyservices.core.storage import LocalBlobStore
+from pyservices.modules.onboarding import questions
+from pyservices.modules.onboarding.models import (
+    OnboardingAirport,
+    OnboardingAnswer,
+    OnboardingAnswerBankAccount,
+    OnboardingAnswerSet,
+    OnboardingAttachment,
+    OnboardingCycle,
+    OnboardingEmail,
+)
+from pyservices.modules.onboarding.routers.platform import build_meta
+from pyservices.modules.onboarding.services import public_form as service
+
+from .answer_data import bank, make_set, submission
+from .conftest import PDF
+from .factory import Data
+from .test_airports import assert_error, assert_headers
+
+BASE = "/api/v1/onboarding"
+NOW = datetime(2026, 10, 7, 6, 30, tzinfo=UTC)
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+
+
+@pytest.fixture(autouse=True)
+def _frozen(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clock, "utcnow", lambda: NOW)
+
+
+@pytest.fixture
+def form(data: Data, db_session: Session) -> Callable[..., tuple[OnboardingEmail, str]]:
+    """A sent request with a live form link; returns the email and its form token."""
+
+    def make(airport: OnboardingAirport | None = None, **values) -> tuple[OnboardingEmail, str]:
+        airport = airport or data.airport(name="Form Test Airport")
+        cycle = data.cycle(airport)
+        email = data.email(airport, cycle, status="sent", sent_at=NOW, link_expires_at=NOW + timedelta(days=30))
+        token = crypto.get_hmac().email_token(email.id, "form")
+        email.form_token_hash = token_hash(token)
+        for key, value in values.items():
+            setattr(email, key, value)
+        data.commit()
+        return email, token
+
+    return make
+
+
+def current_set(db_session: Session, airport: OnboardingAirport, content=None) -> OnboardingAnswerSet:
+    answer_set = make_set(db_session, airport, content)
+    answer_set.status, answer_set.version_number, answer_set.reviewed_at = "confirmed", 1, NOW
+    db_session.get(OnboardingAirport, airport.id).current_answer_set_id = answer_set.id
+    db_session.commit()
+    return answer_set
+
+
+def upload(client: TestClient, token: str, data: bytes = PDF, name: str = "slots.pdf"):
+    return client.post(f"{BASE}/public/forms/{token}/files", files={"file": (name, data, "application/pdf")})
+
+
+# --- Token lookup (§21, B23) ---------------------------------------------------------------------------------------
+
+
+def test_token_shape_is_checked_before_hashing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_hashing(token: str) -> bytes:
+        raise AssertionError("hashed a malformed token")
+
+    monkeypatch.setattr(service, "token_hash", no_hashing)
+    for token in ("short", "x" * 44, "é" * 43, "a" * 42 + "!"):
+        page = client.get(f"{BASE}/public/forms/{token}")
+        assert page.status_code == 404 and "Form not found" in page.text
+        assert_error(client.get(f"{BASE}/public/forms/{token}/data"), 404, "not_found")
+
+
+def test_unknown_expired_deleted_and_unsent(
+    client: TestClient, form: Callable, data: Data, db_session: Session
+) -> None:
+    assert_error(client.get(f"{BASE}/public/forms/{'A' * 43}/data"), 404, "not_found")
+    email, token = form(link_expires_at=NOW)  # expires_at <= now
+    body = assert_error(client.get(f"{BASE}/public/forms/{token}/data"), 410, "link_expired")
+    assert body["message"] == "This link has expired."
+    page = client.get(f"{BASE}/public/forms/{token}")
+    assert page.status_code == 410 and "This link has expired" in page.text
+    assert page.headers["Content-Security-Policy"] == CSP
+    assert_error(upload(client, token), 410, "link_expired")
+    assert_error(client.post(f"{BASE}/public/forms/{token}", json={}), 410, "link_expired")
+
+    email, token = form()
+    db_session.get(OnboardingAirport, email.airport_id).deleted_at = NOW
+    data.commit()
+    assert_error(client.get(f"{BASE}/public/forms/{token}/data"), 404, "not_found")
+
+    for status in ("queued", "failed"):
+        email, token = form(status=status)
+        assert_error(client.get(f"{BASE}/public/forms/{token}/data"), 404, "not_found")
+    email, token = form(status="unknown")  # an email that may have gone out still has a live form
+    assert client.get(f"{BASE}/public/forms/{token}/data").status_code == 200
+
+
+# --- §21.1 The page -------------------------------------------------------------------------------------------------
+
+
+def test_page(client: TestClient, form: Callable, data: Data, db_session: Session) -> None:
+    airport = data.airport(icao_code="VAPF", name="Page Test Airport")
+    current_set(db_session, airport)
+    _, token = form(airport)
+    response = client.get(f"{BASE}/public/forms/{token}")
+    assert response.status_code == 200, response.text
+    assert_headers(response)
+    assert response.headers["Content-Type"].startswith("text/html")
+    assert response.headers["Content-Security-Policy"] == CSP
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    page = response.text
+    assert "Page Test Airport (VAPF)" in page
+    for question in questions.CURRENT.QUESTIONNAIRE.questions:
+        assert html.escape(question.label) in page  # verbatim
+    for section in questions.CURRENT.QUESTIONNAIRE.sections:
+        if section.intro:
+            assert html.escape(section.intro) in page
+    assert "aocc@example.com" in page  # existing contacts pre-filled
+    assert "Account ending 7890 — keep / replace" in page
+    for value in ("1234567890", "ABCD0123456", "billing@example.com", "Test Airport Authority"):
+        assert value not in page  # no bank value
+    assert 'src="/api/v1/onboarding/public/static/form.js"' in page and "<style" not in page
+    assert 'type="file"' in page and "onclick" not in page
+
+
+def test_static_files(client: TestClient) -> None:
+    script = client.get(f"{BASE}/public/static/form.js")
+    assert script.status_code == 200 and script.headers["Content-Type"].startswith("text/javascript")
+    assert "fetch(base" in script.text and script.headers["X-Content-Type-Options"] == "nosniff"
+    style = client.get(f"{BASE}/public/static/form.css")
+    assert style.status_code == 200 and style.headers["Content-Type"].startswith("text/css")
+    assert_error(client.get(f"{BASE}/public/static/other.js"), 404, "not_found")
+
+
+# --- §21.2 Data -----------------------------------------------------------------------------------------------------
+
+
+def test_data(client: TestClient, form: Callable, data: Data, db_session: Session) -> None:
+    airport = data.airport(icao_code="VAPD", name="Data Test Airport")
+    current_set(db_session, airport, submission(accounts=[bank(), bank(position=2, account_number="123")]))
+    email, token = form(airport)
+    response = client.get(f"{BASE}/public/forms/{token}/data")
+    assert response.status_code == 200, response.text
+    assert_headers(response)
+    body = response.json()
+    assert set(body) == {"airport", "questionnaireVersion", "questions", "prefill", "bankAccounts", "expiresAt"}
+    assert body["airport"] == {"name": "Data Test Airport", "icaoCode": "VAPD"}
+    assert body["questionnaireVersion"] == "v3"
+    assert body["questions"] == build_meta().model_dump(by_alias=True)["questions"]
+    answers = {item["questionKey"]: item["value"] for item in body["prefill"]["answers"]}
+    assert len(answers) == 9 and answers["slot_format"] is True
+    assert {(c["category"], c["email"]) for c in body["prefill"]["contacts"]} == {
+        ("aocc", "aocc@example.com"),
+        ("gha", "gha@example.com"),
+    }
+    assert body["bankAccounts"] == [
+        {"purpose": "bank_aai_ans", "position": 1, "accountEnding": "7890"},
+        {"purpose": "bank_aai_ans", "position": 2, "accountEnding": None},  # too short to show an ending
+    ]
+    assert body["expiresAt"] == clock.iso_z(email.link_expires_at)
+    assert "1234567890" not in response.text
+
+
+# --- §21.3 Files ----------------------------------------------------------------------------------------------------
+
+
+def test_files(
+    client: TestClient, form: Callable, blob_store: LocalBlobStore, db_session: Session, crypto: Crypto
+) -> None:
+    email, token = form()
+    response = upload(client, token, PNG, "photo.pdf")  # the type comes from the content, not the name
+    assert response.status_code == 201, response.text
+    assert_headers(response)
+    file = db_session.get(CoreFile, response.json()["fileId"])
+    assert file.storage_key == f"onboarding/form-uploads/{email.id}/{file.id}"
+    assert (file.content_type, file.purpose, file.delete_after) == ("image/png", "attachment", NOW + timedelta(days=1))
+    assert crypto.decrypt_bytes(blob_store.get(file.storage_key)) == PNG
+    body = assert_error(upload(client, token, b"plain text", "notes.pdf"), 422, "validation_failed")
+    assert body["details"] == [{"field": "file", "message": "only PDF, PNG or JPEG files"}]
+    assert_error(upload(client, token, PDF + b"x" * (5 * 1024 * 1024)), 413, "file_too_large")
+    for _ in range(19):
+        assert upload(client, token).status_code == 201
+    body = assert_error(upload(client, token), 422, "validation_failed")
+    assert body["details"] == [{"field": "file", "message": "at most 20 files per form"}]
+    assert_error(client.post(f"{BASE}/public/forms/{token}/files"), 422, "validation_failed")  # no file field
+
+
+# --- §21.4 Submit ---------------------------------------------------------------------------------------------------
+
+BODY = {
+    "answers": [
+        {"questionKey": "slot_format", "value": False},
+        {"questionKey": "landing_parking_restrictions", "value": "Parking up to 24 hours."},
+    ],
+    "contacts": {"aocc": [{"organizationName": "AOCC", "email": "new-aocc@example.com", "phone": "+91 44 1234 5678"}]},
+    "bankAccounts": [
+        {"purpose": "bank_aai_ans", "position": 1, "keepCurrent": True},
+        {
+            "purpose": "other_agency_fees",
+            "position": 1,
+            "accountHolder": "Test Fuel Agency",
+            "accountNumber": "5555 6666 7777",
+            "ifsc": "abcd0654321",
+            "feeDescription": "Fuel throughput fee",
+        },
+    ],
+    "submittedByEmail": "director@example.org",
+}
+
+
+def test_submit(
+    client: TestClient,
+    form: Callable,
+    data: Data,
+    db_session: Session,
+    blob_store: LocalBlobStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    airport = data.airport(icao_code="VAPS")
+    current = current_set(db_session, airport)
+    [current_account] = db_session.scalars(
+        select(OnboardingAnswerBankAccount).where(OnboardingAnswerBankAccount.answer_set_id == current.id)
+    ).all()
+    earlier = make_set(db_session, airport, channel="hosted_form")  # an earlier form set, still in review
+    email, token = form(airport)
+    file_id = upload(client, token).json()["fileId"]
+    body = BODY | {"files": [{"fileId": file_id, "questionKey": "bank_aai_ans"}]}
+    response = client.post(f"{BASE}/public/forms/{token}", json=body)  # no login
+    assert response.status_code == 201, response.text
+    assert_headers(response)
+    reply = response.json()
+    assert reply["receivedAt"] == clock.iso_z(NOW)
+
+    db_session.expire_all()
+    new = db_session.scalars(
+        select(OnboardingAnswerSet).where(
+            OnboardingAnswerSet.airport_id == airport.id, OnboardingAnswerSet.email_id == email.id
+        )
+    ).one()
+    assert reply["reference"] == new.id[:8].upper()
+    assert (new.status, new.channel, new.parse_method, new.cycle_id) == (
+        "needs_review",
+        "hosted_form",
+        "form",
+        email.cycle_id,
+    )
+    assert (new.submitted_by_email, new.based_on_answer_set_id, new.submitted_at) == (
+        "director@example.org",
+        current.id,
+        NOW,
+    )
+    assert json.loads(crypto.get_crypto().decrypt_text(new.raw_payload_enc)) == body  # the request JSON
+    assert new.field_meta["slot_format"] == new.field_meta["contacts.aocc"] == {"source": "form", "confidence": "high"}
+    assert new.field_meta["bank.other_agency_fees.1"]["source"] == "form"
+    answers = db_session.get(OnboardingAnswer, new.id)
+    assert (answers.slot_format, answers.landing_parking_restrictions, answers.ppr_mandatory) == (
+        False,
+        "Parking up to 24 hours.",
+        None,
+    )
+    accounts = {
+        (a.purpose, a.position): a
+        for a in db_session.scalars(
+            select(OnboardingAnswerBankAccount).where(OnboardingAnswerBankAccount.answer_set_id == new.id)
+        )
+    }
+    kept = accounts[("bank_aai_ans", 1)]
+    assert (kept.account_number_enc, kept.account_hmac) == (
+        current_account.account_number_enc,
+        current_account.account_hmac,
+    )
+    agency = accounts[("other_agency_fees", 1)]
+    assert crypto.get_crypto().decrypt_text(agency.ifsc_enc) == "ABCD0654321"
+    assert db_session.get(OnboardingCycle, email.cycle_id).status == "answer_received"
+
+    # Files linked and kept.
+    [attachment] = db_session.scalars(select(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == new.id))
+    assert (attachment.file_id, attachment.source, attachment.question_key) == (file_id, "form_upload", "bank_aai_ans")
+    assert db_session.get(CoreFile, file_id).delete_after is None
+
+    # The earlier form set: rejected by the system with the fixed note.
+    earlier = db_session.get(OnboardingAnswerSet, earlier.id)
+    assert (earlier.status, earlier.review_note, earlier.reviewed_by_user_id) == (
+        "rejected",
+        "replaced by a newer submission",
+        None,
+    )
+
+    # One change set: an airport actor without personal data (B3).
+    [change_set] = db_session.scalars(
+        select(CoreChangeSet).where(CoreChangeSet.related_type == "answer_set", CoreChangeSet.related_id == new.id)
+    ).all()
+    assert (change_set.source, change_set.actor_type, change_set.timeline_id) == (
+        "airport_submission",
+        "airport",
+        airport.id,
+    )
+    assert (change_set.actor_user_id, change_set.actor_name, change_set.actor_email) == (None, None, None)
+    rows = db_session.scalars(select(CoreFieldChange).where(CoreFieldChange.change_set_id == change_set.id)).all()
+    assert {(row.entity_id, row.field) for row in rows} >= {(earlier.id, "status"), (new.id, "answers.slot_format")}
+    assert all(row.old_value is None and row.new_value is None for row in rows if row.is_sensitive)
+    timeline = client.get(f"{BASE}/airports/{airport.id}/timeline", headers={})  # needs a login
+    assert timeline.status_code == 403
+
+    # The access log shows the route template, never the token.
+    access = [r for r in caplog.records if r.name == "pyservices.access"]
+    assert {getattr(r, "route", None) for r in access} >= {"/api/v1/onboarding/public/forms/{token}"}
+    app_records = [r for r in caplog.records if not r.name.startswith("httpx")]  # the test client logs its URLs
+    assert all(token not in r.getMessage() and token not in str(r.__dict__) for r in app_records)
+
+
+def test_submit_without_a_current_set_and_files_refused(
+    client: TestClient, form: Callable, blob_store: LocalBlobStore, db_session: Session
+) -> None:
+    email, token = form()
+    other_email, other_token = form()
+    other_file = upload(client, other_token).json()["fileId"]
+    own_file = upload(client, token).json()["fileId"]
+    cases = [
+        ({"files": [{"fileId": other_file, "questionKey": "slot_format"}]}, "files.0.fileId"),
+        ({"files": [{"fileId": own_file, "questionKey": "ppr_mandatory"}]}, "files.0.questionKey"),
+        (
+            {
+                "files": [
+                    {"fileId": own_file, "questionKey": "slot_format"},
+                    {"fileId": own_file, "questionKey": "slot_format"},
+                ]
+            },
+            "files.1.fileId",
+        ),
+        (
+            {"bankAccounts": [{"purpose": "bank_aai_ans", "position": 1, "keepCurrent": True}]},
+            "bankAccounts.0.keepCurrent",
+        ),
+        ({"contacts": {"aocc": [{"organizationName": "No email or phone"}]}}, "contacts.aocc.0"),
+        (
+            {"bankAccounts": [{"purpose": "bank_aai_ans", "position": 4, "accountHolder": "x"}]},
+            "bankAccounts.0.position",
+        ),
+        ({"submittedByEmail": "not an address"}, "submittedByEmail"),
+        ({"unknown": 1}, "unknown"),
+    ]
+    for body, field in cases:
+        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=body), 422, "validation_failed")
+        assert [detail["field"] for detail in response["details"]] == [field], body
+    assert db_session.scalars(select(OnboardingAnswerSet)).all() == []
+
+    # Used once, a file cannot be used again.
+    response = client.post(
+        f"{BASE}/public/forms/{token}", json={"files": [{"fileId": own_file, "questionKey": "slot_format"}]}
+    )
+    assert response.status_code == 201, response.text
+    again = client.post(
+        f"{BASE}/public/forms/{token}", json={"files": [{"fileId": own_file, "questionKey": "slot_format"}]}
+    )
+    assert [detail["field"] for detail in assert_error(again, 422, "validation_failed")["details"]] == [
+        "files.0.fileId"
+    ]

@@ -294,7 +294,14 @@ def change(entity_type: str, field: str | None, action: str = "changed", old: An
 @pytest.mark.parametrize("action", ["changed", "added", "removed"])
 @pytest.mark.parametrize("entity_type", ["core_settings", "core_admin_permissions", "core_permission_defaults"])
 def test_settings_and_permission_rows_any_action(entity_type: str, action: str) -> None:
-    assert is_restorable(change(entity_type, "onboarding.view", action), None, truncated=False)
+    state = {"id": "row"} if entity_type == "core_admin_permissions" else None  # the override row exists
+    assert is_restorable(change(entity_type, "onboarding.view", action), state, truncated=False)
+
+
+@pytest.mark.parametrize("action", ["changed", "added", "removed"])
+def test_override_row_gone_not_restorable(action: str) -> None:
+    """B42: the admin of an override is known only from its row."""
+    assert not is_restorable(change("core_admin_permissions", "onboarding.view", action), None, truncated=False)
 
 
 @pytest.mark.parametrize(
