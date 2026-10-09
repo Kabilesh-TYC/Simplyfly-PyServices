@@ -109,7 +109,7 @@ def test_ai_usage_month_default_and_boundaries(
     assert_headers(response)
     body = response.json()
     assert set(body) == USAGE_KEYS
-    assert (body["month"], body["provider"], body["model"]) == ("2026-10", "anthropic", "claude-haiku-4-5")
+    assert (body["month"], body["provider"], body["model"]) == ("2026-10", "openai", "gpt-4o-mini")  # defaults (B51)
     assert (body["calls"], body["succeeded"], body["errors"], body["skippedBudget"]) == (4, 2, 1, 1)
     assert (body["inputTokens"], body["cachedInputTokens"], body["outputTokens"]) == (3000, 300, 600)
     assert (body["estimatedCostUsd"], body["estimatedCostInr"]) == (0.75, 66.0)  # ai.usd_to_inr 88

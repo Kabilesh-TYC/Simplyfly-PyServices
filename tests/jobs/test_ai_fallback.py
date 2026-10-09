@@ -44,7 +44,7 @@ BODY = (
     "2.3 ATC / SATCO contacts: SATCO office satco@example.com\n"
 )
 REAL_VALUES = ("satco@example.com", "0012 3456 7890", "ABCD0123456", "billing@example.com", "98765 43210")
-PRICE = {"input": 1.0, "output": 5.0, "cachedInput": 0.1}  # ai.prices["claude-haiku-4-5"] (DB §11 default)
+PRICE = {"input": 0.15, "output": 0.6, "cachedInput": 0.075}  # ai.prices["gpt-4o-mini"] (DB §11 default, B51)
 
 
 def ai_answer(masked: str) -> dict:
@@ -153,15 +153,16 @@ def test_ai_fills_only_empty_questions_with_masking(
     # What reached the provider: the masked text only (§23.6), the configured model and timeout.
     [(masked, schema, model, timeout)] = fake.calls
     assert not any(value in masked for value in REAL_VALUES)
-    assert "PPR mandatory: Yes" in masked and (model, timeout) == ("claude-haiku-4-5", 30)
+    assert "PPR mandatory: Yes" in masked and (model, timeout) == ("gpt-4o-mini", 30)
     assert schema == parsing.AI_SCHEMA
 
     # The call row: configured provider (never "fake"), cost from ai.prices, nothing of the prompt or response.
     [call] = calls(db_session)
     assert (call.module, call.purpose, call.related_type) == ("onboarding", "reply_parse", "inbound_email")
-    assert (call.provider, call.model, call.status, call.error) == ("anthropic", "claude-haiku-4-5", "success", None)
+    assert (call.provider, call.model, call.status, call.error) == ("openai", "gpt-4o-mini", "success", None)
     assert (call.input_tokens, call.cached_input_tokens, call.output_tokens) == (1200, 200, 300)
-    assert call.estimated_cost_usd == Decimal("0.002520") and call.price_snapshot == PRICE
+    # (1000 × 0.15 + 200 × 0.075 + 300 × 0.6) / 1e6
+    assert call.estimated_cost_usd == Decimal("0.000345") and call.price_snapshot == PRICE
     assert call.masked_values_count == 5 and call.duration_ms is not None
     row = inbound(db_session)
     assert (call.related_id, row.ai_call_id, row.parse_method, row.rules_fields_found) == (
@@ -272,7 +273,7 @@ def test_no_price_or_no_key_no_call(
     run_inbox()  # the real provider factory: no API key is set in the tests
     [call] = calls(db_session)
     assert (call.status, call.error, call.estimated_cost_usd) == ("error", error, None)
-    assert call.provider == settings.get("ai.provider", "anthropic") and call.input_tokens is None
+    assert call.provider == settings.get("ai.provider", "openai") and call.input_tokens is None
     row = inbound(db_session)
     assert (row.processing_status, row.parse_method, row.ai_call_id) == ("answer_set_created", "rules", call.id)
 

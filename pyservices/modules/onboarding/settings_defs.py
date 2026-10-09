@@ -203,7 +203,7 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
     SettingDef(
         "ai.provider",
         "enum",
-        "anthropic",
+        "openai",
         "ai",
         "The one active AI provider.",
         choices=("anthropic", "openai"),
@@ -211,7 +211,7 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
     SettingDef(
         "ai.model",
         "string",
-        "claude-haiku-4-5",
+        "gpt-4o-mini",
         "ai",
         "Model name sent to the provider; also the key into `ai.prices`.",
         max_length=100,
