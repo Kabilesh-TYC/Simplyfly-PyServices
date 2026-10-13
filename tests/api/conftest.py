@@ -83,7 +83,7 @@ def bearer(user_id: Any, **kwargs: Any) -> dict[str, str]:
 @pytest.fixture(autouse=True)
 def _keep_caplog(monkeypatch: pytest.MonkeyPatch) -> None:
     # create_app's setup_logging() replaces the root handlers, which would detach caplog (CLAUDE.md).
-    monkeypatch.setattr("pyservices.main.setup_logging", lambda: None)
+    monkeypatch.setattr("pyservices.main.setup_logging", lambda *args, **kwargs: None)
 
 
 @pytest.fixture

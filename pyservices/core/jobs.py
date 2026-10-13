@@ -28,7 +28,12 @@ from sqlalchemy.orm import Session
 from pyservices.core import clock
 from pyservices.core.db import job_connection
 from pyservices.core.ids import new_id
-from pyservices.core.logging import contains_db_error, db_error_summary, format_exception_without_messages
+from pyservices.core.logging import (
+    contains_db_error,
+    db_error_summary,
+    format_exception_without_messages,
+    job_log_context,
+)
 from pyservices.core.models.core import CoreJobRun
 
 logger = logging.getLogger(__name__)
@@ -124,7 +129,7 @@ def run_job(
     _check_job(job)
     if (trigger == "manual") != (run_id is not None):
         raise ValueError("a manual run needs its run id, a scheduled run has none")
-    with _run_connection(engine, connection) as conn:
+    with job_log_context(job), _run_connection(engine, connection) as conn:
         name = lock_name(conn, module, job)
         locked = conn.execute(text("SELECT GET_LOCK(:name, 0)"), {"name": name}).scalar() == 1
         if connection is None:

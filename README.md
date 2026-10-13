@@ -56,6 +56,17 @@ that `uv sync` creates. With a non-editable install (a built wheel), you must se
 | `FRONTEND_URL`    | `http://localhost:5174` |                                                |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` |                                                |
 | `ONBOARDING_*`    | none                    | `CIN`, `GSTIN`, `SENDER_NAME`, `CONTACT_EMAIL`, `CONTACT_PHONE`, `WEBSITE_URL`. Rendering fails if any is missing. |
+| `LOG_FORMAT`      | `text`                  | Readable lines on the console and in the files; `json` = JSON lines, for a log collection tool. |
+| `LOG_DIR`         | `logs`                  | Files: `<LOG_DIR>/api/<YYYY-MM-Month>/week_<N>.log` and `<LOG_DIR>/worker/...` (every line of the process), plus one folder per job (`<LOG_DIR>/sender/...`, `inbox_reader/`, `scheduler/`, ...) holding what was logged while that job ran. Local date; week 1 ends on the first Sunday. Blank = no files. Relative to `PyServices/`. |
+| `LOG_RETENTION_MONTHS` | `3`                | Month folders kept, the current one included; older ones are deleted at start and when the file switches. `0` keeps all. |
+
+Logs (B69) are readable lines in the server's local time. The console is short (colours on a terminal; set
+`NO_COLOR=1` to turn them off):
+`17:11:57 INFO  access   GET /api/v1/onboarding/airports 200 49ms user=f9235280`.
+The files add the date and the whole user and request IDs, so the `requestId` of an error report can be found with
+grep: `2026-10-13 17:11:57.302 INFO  access   GET /api/v1/onboarding/airports 200 49ms user=<uuid> req=<id>`.
+Tracebacks are indented under their entry. CORS preflights (`OPTIONS`) are logged at DEBUG, so they are not shown.
+With `LOG_FORMAT=json` both are JSON lines with UTC times.
 
 ## Database (MySQL)
 

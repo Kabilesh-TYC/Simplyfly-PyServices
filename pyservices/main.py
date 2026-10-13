@@ -151,7 +151,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    setup_logging()
+    setup_logging(settings, file_tag="api")
 
     # Interactive docs and the schema exist only in development.
     docs = (

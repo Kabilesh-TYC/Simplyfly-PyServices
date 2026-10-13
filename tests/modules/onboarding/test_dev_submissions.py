@@ -37,7 +37,7 @@ class Clock:
 
 @pytest.fixture(autouse=True)
 def _keep_caplog(monkeypatch):
-    monkeypatch.setattr("pyservices.main.setup_logging", lambda: None)
+    monkeypatch.setattr("pyservices.main.setup_logging", lambda *args, **kwargs: None)
 
 
 @pytest.fixture

@@ -292,8 +292,8 @@ def missing_config(settings: Settings) -> list[str]:
 
 def main() -> int:
     """Entry point of ``pyservices-worker``."""
-    setup_logging()
     settings = get_settings()
+    setup_logging(settings, file_tag="worker", job_files=True)
     missing = missing_config(settings)
     if missing:
         logger.error("worker_config_missing", extra={"keys": missing})

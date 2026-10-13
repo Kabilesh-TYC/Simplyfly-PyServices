@@ -552,6 +552,15 @@ def test_access_log_uses_the_route_template(client: TestClient, caplog) -> None:
     assert str(item_id) not in json.dumps(lines)
 
 
+def test_preflights_are_logged_at_debug(client: TestClient, caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger="pyservices.access")
+    client.options(
+        f"{PREFIX}/items", headers={"Origin": "http://localhost:5174", "Access-Control-Request-Method": "POST"}
+    )
+    client.get(f"{PREFIX}/items/{uuid.uuid4()}")
+    assert [(line["method"], line["level"]) for line in access_lines(caplog)] == [("OPTIONS", "DEBUG"), ("GET", "INFO")]
+
+
 def test_module_routes_log_their_full_template(client: TestClient, caplog) -> None:
     caplog.set_level(logging.INFO, logger="pyservices.access")
     client.get("/api/v1/onboarding/meta")

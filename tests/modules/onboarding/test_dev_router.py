@@ -37,7 +37,7 @@ def make_client(tmp_path: Path, **settings) -> TestClient:
 def _keep_caplog(monkeypatch):
     # create_app's setup_logging() replaces the root handlers, which would detach caplog and make
     # the "password never logged" assertions pass vacuously.
-    monkeypatch.setattr("pyservices.main.setup_logging", lambda: None)
+    monkeypatch.setattr("pyservices.main.setup_logging", lambda *args, **kwargs: None)
 
 
 @pytest.fixture

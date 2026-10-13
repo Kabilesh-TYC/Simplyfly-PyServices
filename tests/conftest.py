@@ -1,6 +1,6 @@
 """Fixtures for every test.
 
-Safety nets (autouse): no real SMTP or IMAP connection, and ``get_engine()`` never sees the developer's
+Safety nets (autouse): no real SMTP or IMAP connection, no log files, and ``get_engine()`` never sees the developer's
 ``DATABASE_URL``.
 
 The MySQL test-database fixtures (PRD database §14.1) are shared by tests/db/ and tests/api/. ``TEST_DATABASE_URL`` and
@@ -45,6 +45,13 @@ class _NoNetworkSMTP:
 def _block_smtp(monkeypatch):
     """Safety net: any test that reaches smtplib.SMTP without its own fake fails instead of sending."""
     monkeypatch.setattr(smtplib, "SMTP", _NoNetworkSMTP)
+
+
+@pytest.fixture(autouse=True)
+def _no_log_files(monkeypatch):
+    """Safety net: a test that reaches ``setup_logging`` (``create_app``, the worker) never writes to the developer's
+    ``logs/`` folder; ``LOG_DIR=`` (blank) means no log files. A test of the files passes its own ``log_dir``."""
+    monkeypatch.setenv("LOG_DIR", "")
 
 
 def _no_network_imap(*args, **kwargs):

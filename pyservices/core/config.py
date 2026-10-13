@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pyservices.core.exceptions import ConfigMissing
@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"
     # Enables the development-only routes (Module.dev_router) when ENVIRONMENT=development; see core/dev.py.
     dev_api_key: SecretStr | None = None
+
+    # --- Logging (B69, core/logging.py) ---
+    # text = readable lines (console and files); json = JSON lines, for a log collection tool.
+    log_format: Literal["text", "json"] = "text"
+    # The API and the worker also write to <log_dir>/<YYYY-MM-Month>/week_<N>_<api|worker>.log; blank = no files.
+    # Relative paths resolve against PROJECT_ROOT.
+    log_dir: Path | None = PROJECT_ROOT / "logs"
+    log_retention_months: int = Field(default=3, ge=0)  # month folders kept, the current one included; 0 = all
 
     # --- Mail (see core/mailer.py) ---
     # "file" writes .eml files instead of sending, so nothing leaves the machine by accident.
@@ -130,6 +138,14 @@ class Settings(BaseSettings):
     @classmethod
     def _resolve_mail_file_dir(cls, value: Path) -> Path:
         return value if value.is_absolute() else PROJECT_ROOT / value
+
+    @field_validator("log_dir", mode="before")
+    @classmethod
+    def _resolve_log_dir(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None  # LOG_DIR= : no log files
+        path = Path(value) if isinstance(value, str) else value
+        return path if not isinstance(path, Path) or path.is_absolute() else PROJECT_ROOT / path
 
     @property
     def is_development(self) -> bool:

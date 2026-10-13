@@ -128,8 +128,9 @@ These apply once a task builds the part in question. Details and reasons are in 
   HSTS) through nginx; uvicorn listens on 127.0.0.1 only; sensitive data never in URLs or logs.
 - **Jobs.** Only the worker process runs jobs. Each run is a `core_job_runs` row and holds
   `GET_LOCK('pyservices:<job>', 0)`; if the lock is held, the run is `skipped`.
-- **Logging.** JSON lines; a request ID per request (`X-Request-ID`); access lines use the route template, never
-  the raw path (public form URLs contain tokens); SQL echo off.
+- **Logging.** Readable text lines by default, JSON lines with `LOG_FORMAT=json`; weekly files under
+  `logs/<api|worker|job>/` (B69); a request ID per request (`X-Request-ID`); access lines use the route template,
+  never the raw path (public form URLs contain tokens); SQL echo off.
 - **Settings and permissions.** Business rules (intervals, limits, sending window, AI provider, budgets) are settings
   in `core_settings`, defined with defaults and validation in code, never hard-coded and never in `.env`. Every admin
   endpoint checks a permission key (e.g. `onboarding.answers.review`); superadmin has all.

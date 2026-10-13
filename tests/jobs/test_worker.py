@@ -198,7 +198,7 @@ def test_missing_config_names_keys_only() -> None:
 def test_worker_refuses_to_start_without_config(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(worker_module, "setup_logging", lambda: None)
+    monkeypatch.setattr(worker_module, "setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(worker_module, "get_settings", lambda: Settings(_env_file=None, node_db_name="node"))
     with caplog.at_level(logging.ERROR):
         assert worker_module.main() == 1

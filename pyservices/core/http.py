@@ -381,7 +381,9 @@ class RequestContextMiddleware:
             await response(scope, receive, send_with_headers)
         finally:
             user = state.get("user")
-            access_logger.info(
+            # CORS preflights are logged at DEBUG (B69), so the INFO log holds the real requests only.
+            access_logger.log(
+                logging.DEBUG if scope.get("method") == "OPTIONS" else logging.INFO,
                 "request",
                 extra={
                     "requestId": request_id,
