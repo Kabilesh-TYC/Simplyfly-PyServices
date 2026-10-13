@@ -564,7 +564,9 @@ def requeue(
     now: datetime,
 ) -> OnboardingEmail:
     """§10.5: only ``unknown`` or ``failed`` (else 409 ``wrong_state``); 409 ``not_mailable`` when the airport is
-    deleted or the request / reminder's cycle is not open. ``queued`` again with ``queued_at = now``, ``last_error``
+    deleted or (B58) the request / reminder's cycle is not ``awaiting_answer``; 409 ``already_queued`` (the §9.8
+    message) when another request / reminder of the cycle is ``queued`` or ``sending``. The airport, the cycle and the
+    email are locked in the §3.6 order (``_lock_email``). ``queued`` again with ``queued_at = now``, ``last_error``
     cleared and ``ignoreWindow`` false; the tokens and ``message_id`` are kept (DB F3, B9)."""
     airport, email = _lock_email(session, email_id, deleted_ok=True)
     check_and_bump(email, lock_version)
@@ -573,9 +575,19 @@ def requeue(
     if airport.deleted_at is not None:
         raise HttpError(409, "not_mailable", "The airport is deleted.")
     if email.kind in CYCLE_EMAIL_KINDS:
-        cycle = session.get(OnboardingCycle, email.cycle_id)
-        if cycle.status not in OPEN_CYCLE_STATUSES:
-            raise HttpError(409, "not_mailable", "The email's cycle is not open.")
+        cycle = session.get(OnboardingCycle, email.cycle_id)  # locked by _lock_email
+        if cycle.status != "awaiting_answer":
+            raise HttpError(409, "not_mailable", "The email's cycle is not awaiting an answer.")
+        waiting = session.scalar(
+            select(func.count()).where(
+                OnboardingEmail.cycle_id == cycle.id,
+                OnboardingEmail.kind.in_(CYCLE_EMAIL_KINDS),
+                OnboardingEmail.status.in_(("queued", "sending")),
+                OnboardingEmail.id != email.id,
+            )
+        )
+        if waiting:
+            raise HttpError(409, "already_queued", mailing_service.MSG_ALREADY_QUEUED)
     recorder = recorder_for(airport.id)
     _record(recorder, airport, email, "status", "queued")
     _record(recorder, airport, email, "queued_at", now)

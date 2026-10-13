@@ -140,9 +140,11 @@ def export_emails(
 def export_history(
     request: Request, session: DbSession, user: Exporter, filters: history_router.Filters, format: Format
 ) -> Response:
-    """The filters of §15.1 (``module`` too, B42); needs ``history.view`` as well."""
+    """The filters of §15.1 (``module`` too, B42) and its deleted-airport rule (B59); needs ``history.view`` as
+    well."""
     require_permission(request, session, user, "history.view")
     history_router.check_module(filters, user)
+    filters = history_router.visible_filters(request, session, user, filters)
     timezone = load_settings(session)["mailing.timezone"]
     count = history_views.list_history(session, filters, 1, 1, timezone).total
     service.check_row_count(count)

@@ -2,7 +2,8 @@
 
 1. ``provider`` validations still ``pending`` without ``provider_reference_enc``, requested more than 60 minutes ago
    → ``error`` ``interrupted`` (the call may have been paid; never retried automatically). Such a check alone is work
-   for ``has_work`` (B41).
+   for ``has_work`` (B41). B56: ``pending`` **with** a reference, requested more than ``CALLBACK_TIMEOUT`` (24 h) ago
+   → ``error`` ``no_callback``, with the notice as for ``interrupted``; also work for ``has_work``.
 2. Up to 50 ``queued`` validations, oldest first, each in its own transaction under the locks of §3.6 (airport, the
    set's notices, the answer set, the account): a removed account, a ``rejected`` set or a deleted airport ends it
    ``error`` without a call, cost or notice (``account_removed`` for a removed account, DB §8.13; ``withdrawn``
@@ -54,8 +55,10 @@ logger = logging.getLogger(__name__)
 MODULE = "onboarding"
 BATCH = 50
 INTERRUPTED_AFTER = timedelta(minutes=60)
+CALLBACK_TIMEOUT = timedelta(hours=24)  # B56
 SUMMARY_KEYS = (
     "interrupted",
+    "noCallback",
     "withdrawn",
     "ifscLookups",
     "providerCalls",
@@ -76,13 +79,24 @@ def _interrupted_condition(now: datetime) -> Any:
     )
 
 
+def _no_callback_condition(now: datetime) -> Any:
+    """Step 2, B56: a ``provider`` check still ``pending`` with a reference, requested more than ``CALLBACK_TIMEOUT``
+    ago."""
+    return (
+        (OnboardingBankValidation.method == "provider")
+        & (OnboardingBankValidation.status == "pending")
+        & OnboardingBankValidation.provider_reference_enc.is_not(None)
+        & (OnboardingBankValidation.requested_at < now - CALLBACK_TIMEOUT)
+    )
+
+
 def has_work(session: Any) -> bool:
-    """§23.1: a ``queued`` validation exists, or an interrupted provider check (B41), or an account matches the notice
-    condition (B40)."""
+    """§23.1: a ``queued`` validation exists, or an interrupted provider check (B41) or one without a callback (B56),
+    or an account matches the notice condition (B40)."""
     now = clock.utcnow()
     if session.scalar(select(exists().where(OnboardingBankValidation.status == "queued"))):
         return True
-    if session.scalar(select(exists().where(_interrupted_condition(now)))):
+    if session.scalar(select(exists().where(_interrupted_condition(now) | _no_callback_condition(now)))):
         return True
     return bool(bank_service.notice_candidates(session, load_settings(session), now, limit=1))
 
@@ -109,7 +123,7 @@ class BankValidationJob:
         now = clock.utcnow()
         interrupted = session.scalars(
             select(OnboardingBankValidation.id)
-            .where(_interrupted_condition(now))
+            .where(_interrupted_condition(now) | _no_callback_condition(now))
             .order_by(OnboardingBankValidation.requested_at, OnboardingBankValidation.id)
         ).all()
         session.commit()
@@ -144,12 +158,19 @@ class BankValidationJob:
     # --- Steps --------------------------------------------------------------------------------------------------
 
     def interrupt(self, validation_id: str) -> None:
-        """Step 2 (the 60-minute rule): the call may have been paid; ``error`` ``interrupted``."""
+        """Step 2: the 60-minute rule (no reference: the call may have been paid) → ``error`` ``interrupted``; B56, a
+        reference without a callback for ``CALLBACK_TIMEOUT`` → ``error`` ``no_callback``. Never retried
+        automatically; the notice as for any result."""
         airport, answer_set, account, validation = bank_service.lock_validation(self.session, validation_id)
-        if validation.status == "pending" and validation.provider_reference_enc is None:
-            now = clock.utcnow()
-            old = bank_service.write_status(validation, account, "error", now, error_code="interrupted")
-            self.summary["interrupted"] += 1
+        now = clock.utcnow()
+        waited = now - validation.requested_at
+        if validation.provider_reference_enc is None:
+            code = "interrupted" if waited > INTERRUPTED_AFTER else None
+        else:
+            code = "no_callback" if waited > CALLBACK_TIMEOUT else None
+        if validation.status == "pending" and code is not None:
+            old = bank_service.write_status(validation, account, "error", now, error_code=code)
+            self.summary["interrupted" if code == "interrupted" else "noCallback"] += 1
             self._notice((airport, answer_set, account, validation), old, now)
         self.session.commit()
 

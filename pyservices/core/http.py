@@ -277,6 +277,11 @@ def _mysql_code(exc: IntegrityError | OperationalError) -> int | None:
     return args[0] if args and isinstance(args[0], int) else None
 
 
+def is_lock_conflict(exc: OperationalError) -> bool:
+    """A lock wait timeout (1205) or a deadlock (1213): the work met a concurrent writer (B11, B65)."""
+    return _mysql_code(exc) in (MYSQL_DEADLOCK, MYSQL_LOCK_WAIT_TIMEOUT)
+
+
 async def _integrity_handler(request: Request, exc: IntegrityError) -> Response:
     # B11: the session was rolled back by get_session before this runs. The server message holds the duplicated value,
     # so only the key name is read from it, and only db_error_summary is logged.
@@ -290,7 +295,7 @@ async def _integrity_handler(request: Request, exc: IntegrityError) -> Response:
 
 
 async def _operational_handler(request: Request, exc: OperationalError) -> Response:
-    if _mysql_code(exc) in (MYSQL_DEADLOCK, MYSQL_LOCK_WAIT_TIMEOUT):
+    if is_lock_conflict(exc):
         logger.info("db_conflict", extra={"requestId": request_id_of(request), "db_error": db_error_summary(exc)})
         return error_response(request, 409, "conflict", MSG_CONFLICT)
     return _internal_error(request, exc, db_error=db_error_summary(exc))

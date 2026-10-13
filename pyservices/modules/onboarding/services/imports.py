@@ -52,6 +52,7 @@ from pyservices.modules.onboarding.services.airports import (
     MAILING,
     RECIPIENTS,
     UserRefs,
+    default_mail_role,
     invalid,
     lock_airport,
     recipient_label,
@@ -871,8 +872,15 @@ def _require_preview(record: OnboardingImport) -> None:
 
 
 def decide_row(
-    session: Session, import_id: str, row_id: str, decisions: Mapping[str, str] | None, operator_type: str | None
+    session: Session,
+    import_id: str,
+    row_id: str,
+    decisions: Mapping[str, str] | None,
+    operator_type: str | None,
+    *,
+    user_id: str | None,
 ) -> OnboardingImportRow:
+    """§19.3; B60: bumps the import's ``lock_version`` (an apply sent with an earlier version gets 409 ``stale``)."""
     record = lock_import(session, import_id)
     row = session.get(OnboardingImportRow, row_id, populate_existing=True)
     if row is None or row.import_id != record.id:
@@ -889,11 +897,14 @@ def decide_row(
             raise invalid("operatorType", "this row has no operator type choice")
         by_field[OPERATOR_ENTRY]["decision"] = operator_type
     row.diffs = diffs
+    bump(record)
+    record.updated_by = user_id
     session.flush()
     return row
 
 
-def decide_all(session: Session, import_id: str, decision: str) -> OnboardingImport:
+def decide_all(session: Session, import_id: str, decision: str, *, user_id: str | None) -> OnboardingImport:
+    """§19.3; B60: bumps the import's ``lock_version`` as ``decide_row``."""
     record = lock_import(session, import_id)
     _require_preview(record)
     rows = session.scalars(
@@ -906,6 +917,8 @@ def decide_all(session: Session, import_id: str, decision: str) -> OnboardingImp
             dict(entry) | ({"decision": decision} if entry["field"] in COMPARED_FIELDS else {})
             for entry in row.diffs or []
         ]
+    bump(record)
+    record.updated_by = user_id
     session.flush()
     return record
 
@@ -1120,7 +1133,8 @@ def _update_airport(
     row: OnboardingImportRow,
     changes: ChangeRecorder,
 ) -> None:
-    """Step 2: the ``use_excel`` fields, then the email changes (B28)."""
+    """Step 2: the ``use_excel`` fields, then the email changes (B28): new addresses added, B61 moves, then the
+    ``mail_role='none'`` rule."""
     user_id = record.updated_by
     diffs = {entry["field"]: entry for entry in row.diffs or []}
     edited = False
@@ -1158,6 +1172,7 @@ def _update_airport(
             if address.lower() not in live_addresses:
                 new.append(_new_recipient(airport, record, address, designation))
                 live_addresses.add(address.lower())
+        _move_recipients(airport, live, designation, columns, changes, user_id)
         for recipient in live:
             stored = recipient.designation == designation and recipient.mail_role != "none"
             if stored and recipient.email.strip().lower() not in in_file:
@@ -1171,6 +1186,39 @@ def _update_airport(
     session.flush()
     for recipient in new:
         changes.added(RECIPIENTS, recipient.id, recipient_label(airport), recipient_values(recipient))
+
+
+def _move_recipients(
+    airport: OnboardingAirport,
+    live: Sequence[OnboardingRecipient],
+    designation: str,
+    columns: Mapping[str, Sequence[str]],
+    changes: ChangeRecorder,
+    user_id: str | None,
+) -> None:
+    """B61, before the ``none`` rule of ``designation``'s column (a column with a diff): a live recipient of
+    ``designation`` (``apd`` / ``terminal_manager``) with ``mail_role <> 'none'`` whose address is not in its own file
+    column but is in the other one (designation D) → ``designation = D``, ``mail_role`` = D's default, recorded
+    ``changed``, bumped; the ``none`` rule then leaves it alone."""
+    own_field = next(field for field, value in EMAIL_DIFFS.items() if value == designation)
+    other_field = next(field for field in EMAIL_DIFFS if field != own_field)
+    in_own = {address.lower() for address in columns[own_field]}
+    in_other = {address.lower() for address in columns[other_field]}
+    target = EMAIL_DIFFS[other_field]
+    role = default_mail_role(target)
+    for recipient in live:
+        if recipient.designation != designation or recipient.mail_role == "none":
+            continue
+        address = recipient.email.strip().lower()
+        if address in in_own or address not in in_other:
+            continue
+        label = recipient_label(airport)
+        changes.changed(RECIPIENTS, recipient.id, label, "designation", recipient.designation, target)
+        if recipient.mail_role != role:
+            changes.changed(RECIPIENTS, recipient.id, label, "mail_role", recipient.mail_role, role)
+        recipient.designation, recipient.mail_role = target, role
+        bump(recipient)
+        recipient.updated_by = user_id
 
 
 def _record_change_log_row(

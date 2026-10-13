@@ -286,31 +286,42 @@ class SettingsService:
         for change in changes:
             check_upsert_version(rows.get(change.key), change.lock_version)
 
+        # B63: setting (not resetting) a window key stores both keys, window_start inserted first, so two concurrent
+        # window edits collide on uq_core_settings_module_key instead of both passing the check against the defaults.
+        both = window and any(change.key in (WINDOW_START, WINDOW_END) and not change.reset for change in changes)
+        by_key = {change.key: change for change in changes}
+        order = [WINDOW_START, WINDOW_END] if both else []
+        order += [change.key for change in changes if change.key not in order]
         user_id = recorder.actor.user_id
-        for change in changes:
-            key, value, row = change.key, values[change.key], rows.get(change.key)
+        for key in order:
+            change, row = by_key.get(key), rows.get(key)
+            if change is None:  # B63: the window key not sent, stored with its effective value when it has no row
+                if row is None:
+                    self._insert(key, copy.deepcopy(self._defs[key].default), recorder)
+                continue
+            value = values[key]
             if change.reset:
                 if row is not None:
                     recorder.removed(ENTITY_TYPE, row.id, key, {key: row.value})
                     self._session.delete(row)
             elif row is None:
-                if not _same(value, self._defs[key].default):
-                    row = CoreSetting(
-                        id=new_id(),
-                        module=self._module,
-                        setting_key=key,
-                        value=value,
-                        created_by=user_id,
-                        updated_by=user_id,
-                    )
-                    self._session.add(row)
-                    recorder.added(ENTITY_TYPE, row.id, key, {key: value})
+                if (both and key in (WINDOW_START, WINDOW_END)) or not _same(value, self._defs[key].default):
+                    self._insert(key, value, recorder)
             elif not _same(row.value, value):
                 recorder.changed(ENTITY_TYPE, row.id, key, key, row.value, value)
                 check_and_bump(row, change.lock_version)
                 row.value = value
                 row.updated_by = user_id
         self._session.flush()
+
+    def _insert(self, key: str, value: Any, recorder: ChangeRecorder) -> None:
+        user_id = recorder.actor.user_id
+        row = CoreSetting(
+            id=new_id(), module=self._module, setting_key=key, value=value, created_by=user_id, updated_by=user_id
+        )
+        self._session.add(row)
+        self._session.flush()  # B63: in this order (window_start before window_end)
+        recorder.added(ENTITY_TYPE, row.id, key, {key: value})
 
     def _check_window(
         self, changes: Sequence[SettingChange], values: dict[str, Any], rows: dict[str, CoreSetting]

@@ -210,19 +210,21 @@ def _set_all(recorder: ChangeRecorder, entity: str, row: Any, label: str, values
 def _reminder_limit_reached(
     cycle: OnboardingCycle, emails: list[OnboardingEmail], settings: Mapping[str, Any], now: datetime
 ) -> bool:
-    """Step 2: the limit applies, the newest request / reminder's ``sent_at + reminders.interval_days <= now``, and no
-    email of the cycle is ``queued`` / ``sending``."""
+    """Step 2: the limit applies, the newest request / reminder ended (B57: sent, failed or unknown, ``_ended_at``)
+    at least ``reminders.interval_days`` ago, and no email of the cycle is ``queued`` / ``sending``."""
     if cycle.status != "awaiting_answer" or not reminder_limit_applies(cycle, settings) or not emails:
         return False
     if any(email.status in ("queued", "sending") for email in emails):
         return False
-    newest = emails[0]
-    return newest.sent_at is not None and newest.sent_at + timedelta(days=settings["reminders.interval_days"]) <= now
+    ended = _ended_at(emails[0])
+    return ended is not None and ended + timedelta(days=settings["reminders.interval_days"]) <= now
 
 
 def _ended_at(email: OnboardingEmail) -> datetime | None:
-    """When a ``failed`` (``failed_at``) or ``unknown`` (``sending_started_at``) email ended."""
-    return email.failed_at if email.status == "failed" else email.sending_started_at
+    """When the email ended: ``sent_at`` when ``sent``, ``failed_at`` when ``failed``, ``sending_started_at`` when
+    ``unknown`` (B57); None in any other status."""
+    ended = {"sent": email.sent_at, "failed": email.failed_at, "unknown": email.sending_started_at}
+    return ended.get(email.status)
 
 
 def _never_delivered(
@@ -279,19 +281,19 @@ def process_airport(
     if cycle is not None:
         emails = _cycle_emails(session, cycle.id)
         cycle_label = mailing_service.cycle_label(airport, cycle)
+        # 2a. Request never delivered (B57: checked first; with every email failed / unknown it wins over step 2).
+        if _never_delivered(cycle, emails, settings, now):
+            recorder = _system_recorder(session, airport.id, f"cycle cancelled: {REQUEST_NOT_DELIVERED}")
+            values = {"status": "cancelled", "cancel_reason": REQUEST_NOT_DELIVERED, "closed_at": now}
+            _set_all(recorder, mailing_service.CYCLES, cycle, cycle_label, values)
+            counts["notDelivered"] = 1
         # 2. Reminder limit.
-        if _reminder_limit_reached(cycle, emails, settings, now):
+        elif _reminder_limit_reached(cycle, emails, settings, now):
             recorder = _system_recorder(session, airport.id, None)
             _set_all(recorder, mailing_service.CYCLES, cycle, cycle_label, {"status": "no_response", "closed_at": now})
             if settings["reminders.after_max"] == "pause_airport":
                 _set_all(recorder, mailing_service.MAILING, mailing, label, NO_RESPONSE_PAUSE)
             counts["noResponse"] = 1
-        # 2a. Request never delivered.
-        elif _never_delivered(cycle, emails, settings, now):
-            recorder = _system_recorder(session, airport.id, f"cycle cancelled: {REQUEST_NOT_DELIVERED}")
-            values = {"status": "cancelled", "cancel_reason": REQUEST_NOT_DELIVERED, "closed_at": now}
-            _set_all(recorder, mailing_service.CYCLES, cycle, cycle_label, values)
-            counts["notDelivered"] = 1
         session.flush()
 
     # 3. Next send.

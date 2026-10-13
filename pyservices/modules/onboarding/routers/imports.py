@@ -73,13 +73,15 @@ def list_rows(
 
 @router.patch("/imports/{import_id}/rows/{row_id}", response_model=ImportRow)
 def decide_row(import_id: PathId, row_id: PathId, body: RowDecisions, session: DbSession, user: Uploader) -> ImportRow:
-    row = service.decide_row(session, str(import_id), str(row_id), body.decisions, body.operator_type)
+    row = service.decide_row(
+        session, str(import_id), str(row_id), body.decisions, body.operator_type, user_id=user.user_id
+    )
     return service.row_view(row)
 
 
 @router.post("/imports/{import_id}/decide-all", response_model=Import)
 def decide_all(import_id: PathId, body: DecideAll, session: DbSession, user: Uploader, users: Users) -> Import:
-    record = service.decide_all(session, str(import_id), body.decision)
+    record = service.decide_all(session, str(import_id), body.decision, user_id=user.user_id)
     return service.import_view(session, record, users)
 
 

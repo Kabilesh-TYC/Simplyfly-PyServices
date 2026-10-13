@@ -103,6 +103,11 @@ def apply(client: TestClient, user: str, record: dict, *, reason: str = "Initial
     return client.post(f"{IMPORTS}/{record['id']}/apply", json=body, headers=bearer(user))
 
 
+def reloaded(client: TestClient, user: str, record: dict) -> dict:
+    """The import as stored now (B60: every decision bumps its ``lockVersion``)."""
+    return client.get(f"{IMPORTS}/{record['id']}", headers=bearer(user)).json()
+
+
 def applied(client: TestClient, user: str, data: bytes, **kwargs) -> dict:
     response = apply(client, user, uploaded(client, user, data), **kwargs)
     assert response.status_code == 200, response.text
@@ -483,7 +488,7 @@ def test_rebuild_keeps_matching_decisions(
     response = client.post(f"{IMPORTS}/{import_id}/preview", headers=bearer(boss))
     assert response.status_code == 200, response.text
     assert_headers(response)
-    assert response.json()["lockVersion"] == conflict_import["lockVersion"] + 1
+    assert response.json()["lockVersion"] == conflict_import["lockVersion"] + 3  # two decisions (B60) and the rebuild
     row = row_for(client, boss, import_id, "VXCF")
     assert [(entry["field"], entry["decision"]) for entry in row["diffs"]] == [
         ("name", "use_excel"),
@@ -738,7 +743,7 @@ def test_b4_use_excel_applies_the_file_value(
         json={"decisions": {"city": "use_excel"}},
         headers=bearer(boss),
     )
-    body = apply(client, boss, conflict_import).json()
+    body = apply(client, boss, reloaded(client, boss, conflict_import)).json()
     airport = airport_by_icao(db_session, "VXCF")
     assert (airport.name, airport.city, airport.lock_version) == ("Manual Name", "Excel City", 2)
     changes = field_changes(db_session, body["changeSetId"])
@@ -749,7 +754,7 @@ def test_b4_use_excel_applies_the_file_value(
 
 def test_b4_decide_all_use_excel(client: TestClient, boss: str, conflict_import: dict, db_session: Session) -> None:
     client.post(f"{IMPORTS}/{conflict_import['id']}/decide-all", json={"decision": "use_excel"}, headers=bearer(boss))
-    apply(client, boss, conflict_import)
+    apply(client, boss, reloaded(client, boss, conflict_import))
     airport = airport_by_icao(db_session, "VXCF")
     assert (airport.name, airport.city) == ("Excel Name", "Excel City")
 
@@ -775,7 +780,7 @@ def test_b6_operator_type_choice(client: TestClient, boss: str, conflict_import:
     response = client.patch(url, json={"operatorType": "defence"}, headers=bearer(boss))
     assert response.json()["diffs"][0]["decision"] == "defence"
     client.patch(url, json={"operatorType": "private"}, headers=bearer(boss))
-    apply(client, boss, conflict_import)
+    apply(client, boss, reloaded(client, boss, conflict_import))
     airport = airport_by_icao(db_session, "VXNW")
     assert (airport.operator_type, airport.atc_satco_applicable) == ("private", False)
 

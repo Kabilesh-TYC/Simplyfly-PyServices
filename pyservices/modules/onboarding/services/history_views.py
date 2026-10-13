@@ -160,6 +160,22 @@ def _on_timeline(airport_id: str) -> ColumnElement[bool]:
     return and_(CoreChangeSet.timeline_type == "airport", CoreChangeSet.timeline_id == airport_id)
 
 
+def on_deleted_airport() -> ColumnElement[bool]:
+    """B59: the change set's timeline is a deleted airport (hidden from users without ``records.delete``, §7.3)."""
+    deleted = select(OnboardingAirport.id).where(OnboardingAirport.deleted_at.is_not(None))
+    return and_(CoreChangeSet.timeline_type == "airport", CoreChangeSet.timeline_id.in_(deleted))
+
+
+def not_on_deleted_airport() -> ColumnElement[bool]:
+    """B59, the list's NULL-safe negation of :func:`on_deleted_airport`: ``NOT EXISTS`` is never NULL, so a change set
+    without a timeline (an import apply) is kept."""
+    return ~exists().where(
+        CoreChangeSet.timeline_type == "airport",
+        OnboardingAirport.id == CoreChangeSet.timeline_id,
+        OnboardingAirport.deleted_at.is_not(None),
+    )
+
+
 def airport_entities(airport_id: str) -> ColumnElement[bool]:
     """F13 / B48: a field change of the airport row, of one of its recipients (live or deleted) or of its mailing
     row."""
@@ -298,6 +314,7 @@ class HistoryFilters:
     occurred_to: date | None = None
     module: str = MODULE  # B42: "onboarding" or "core" (confirmed superadmins, checked by the router)
     actions: tuple[str, ...] | None = None  # B48: at least one field change of these actions (in the airport scope)
+    hide_deleted_airports: bool = False  # B59: leave out change sets whose timeline is a deleted airport
 
 
 def airport_condition(airport_id: str) -> ColumnElement[bool]:
@@ -314,8 +331,11 @@ def list_history(
 ) -> Page[ChangeSetItem]:
     """§15.1: the change sets of ``filters.module`` (``onboarding``, or ``core`` for confirmed superadmins, B42), newest
     first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``. With ``airport_id`` (and on the timeline,
-    §15.2) the items and the ``actions`` filter are airport-scoped (B48)."""
+    §15.2) the items and the ``actions`` filter are airport-scoped (B48). ``hide_deleted_airports`` (B59): change sets
+    on a deleted airport's timeline are left out."""
     conditions: list[ColumnElement[bool]] = [CoreChangeSet.module == filters.module]
+    if filters.hide_deleted_airports:
+        conditions.append(not_on_deleted_airport())
     if filters.actor_user_id is not None:
         conditions.append(CoreChangeSet.actor_user_id == filters.actor_user_id)
     if filters.actor_type is not None:
@@ -378,15 +398,25 @@ def _current_state(session: Session, entity_type: str, entity_id: str) -> dict[s
 
 
 def change_set_detail(
-    session: Session, change_set_id: str, *, superadmin: bool, airport_id: str | None = None
+    session: Session,
+    change_set_id: str,
+    *,
+    superadmin: bool,
+    airport_id: str | None = None,
+    hide_deleted_airports: bool = False,
 ) -> ChangeSetDetail:
     """§15.3: ``ChangeSetItem`` + its field changes in recording order, masked, with ``restorable`` (B26). 404 for an
     unknown id or another module's change set; a module ``core`` change set only for a confirmed superadmin (B42).
     With ``airport_id`` (B48; the router checks that the airport is visible): 404 when the change set is not on that
-    airport's timeline (F13); the item and the field changes are airport-scoped as in the list."""
+    airport's timeline (F13); the item and the field changes are airport-scoped as in the list. B59:
+    ``hide_deleted_airports`` → 404 for a change set whose timeline is a deleted airport."""
     change_set = session.get(CoreChangeSet, change_set_id)
     if change_set is None or change_set.module not in visible_modules(superadmin):
         raise NotFound("change set not found")
+    if hide_deleted_airports:
+        hidden = select(CoreChangeSet.id).where(CoreChangeSet.id == change_set.id, on_deleted_airport())
+        if session.scalar(hidden) is not None:
+            raise NotFound("change set not found")
     if airport_id is not None:
         on_timeline = select(CoreChangeSet.id).where(CoreChangeSet.id == change_set.id, airport_condition(airport_id))
         if session.scalar(on_timeline) is None:

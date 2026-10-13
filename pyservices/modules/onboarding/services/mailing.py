@@ -42,6 +42,7 @@ MAILING = "onboarding_airport_mailing"
 CYCLES = "onboarding_cycles"
 COUNTED_EMAIL_STATUSES = ("sending", "sent", "unknown")  # the daily / hourly limits count their addresses
 PAUSE_COLUMNS = ("pause_code", "paused_until", "pause_source", "pause_reason")
+MSG_ALREADY_QUEUED = "A request or reminder of this cycle is already waiting to be sent."  # §9.8, §10.5 (B58)
 
 
 def load_settings(session: Session) -> dict[str, Any]:
@@ -573,7 +574,7 @@ def send_reminder(
         )
     )
     if pending:
-        raise HttpError(409, "already_queued", "A request or reminder of this cycle is already waiting to be sent.")
+        raise HttpError(409, "already_queued", MSG_ALREADY_QUEUED)
     if reminder_limit_applies(cycle, settings):
         raise HttpError(409, "max_reminders", "The cycle has had the maximum number of reminders.")
     counts = status.usable_counts(session, airport.id)

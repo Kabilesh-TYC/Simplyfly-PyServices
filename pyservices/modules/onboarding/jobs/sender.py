@@ -1,14 +1,22 @@
 """Sender job (PRD API §23.3, B9).
 
 1. ``sending`` emails older than 10 minutes → ``unknown`` (no history).
+1b. B65: emails ``sent`` in the last 24 hours whose ``sent_at`` is later than their mailing's ``last_sent_at`` (or it
+   is NULL) get the after-send follow-up again (below), so it is never lost.
 2. ``mailing.enabled`` false → stop.
-3. Up to 200 ``queued`` emails in ``mailing.send_order``.
+3. ``queued`` emails in ``mailing.send_order``, in pages of 200, each page leaving out the emails already handled in
+   this run, until a page is empty or the run stops; at most 2000 per run (B64).
 4. Each in its own units of work: lock the airport row, the cycle, then the email ``FOR UPDATE`` (§3.6); checks (not
    mailable, cycle closed, paused, window, addresses, daily / hourly limits); **commit 1** (``sending``, tokens
    re-derived from the email id, recipients written); render; send through the ``Mailer``; **commit 2** with the
-   outcome of the B9 table. ``unknown`` (the data may have been delivered) is never retried and stops the run.
+   outcome of the B9 table, locking only the email row (B65: a ``sending`` email is written by no admin action).
+   For ``sent``, the follow-up (the mailing's ``last_sent_at`` when later, ``recalculate_airport``) runs next in its
+   own transaction (airport, then mailing); a failure there is rolled back, logged ``sender_after_send_failed`` and
+   the run goes on. ``unknown`` (the data may have been delivered) is never retried and stops the run.
    B31: a failure that is not the email's fault (connect / TLS / login / MAIL FROM, a mailer or reply address that
    is not configured) puts the email back to ``queued`` as it was before commit 1 and stops the run.
+   B65: a lock wait timeout or deadlock (MySQL 1205 / 1213) while handling one email → rollback, WARNING
+   ``sender_email_lock_failed``, count ``lockFailed``, next email.
 5. Summary counts.
 
 ``last_error`` and the logs hold an SMTP code or an exception class only, never the server text, an address or the
@@ -21,18 +29,21 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock, crypto
 from pyservices.core.config import Settings
 from pyservices.core.history import SYSTEM, ChangeRecorder
+from pyservices.core.http import is_lock_conflict
 from pyservices.core.ids import new_id
 from pyservices.core.jobs import JobContext
 from pyservices.core.mailer import Mailer, MailerNotConfiguredError, MailSendError, OutgoingEmail
 from pyservices.core.templates import EMAIL_SIZE_BUDGET_BYTES, html_size_bytes
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
+    OnboardingAirportMailing,
     OnboardingCycle,
     OnboardingEmail,
     OnboardingEmailRecipient,
@@ -47,6 +58,8 @@ logger = logging.getLogger(__name__)
 MODULE = "onboarding"
 STUCK_AFTER = timedelta(minutes=10)
 BATCH = 200
+MAX_PER_RUN = 2000  # B64
+FOLLOW_UP_WITHIN = timedelta(hours=24)  # B65 step 1b
 MAX_ATTEMPTS = 3
 # B31: failures before the server took any recipient are not the email's fault: requeued without using an attempt.
 NOT_THE_EMAILS_FAULT = ("connect", "tls", "login", "mail_from")
@@ -60,6 +73,7 @@ SUMMARY_KEYS = (
     "skippedPaused",
     "stuckToUnknown",
     "limitReached",
+    "lockFailed",
 )
 _KIND_ORDER = {
     "requests_first": {"request": 0, "reminder": 1, "bank_validation_notice": 2},
@@ -90,14 +104,40 @@ def mark_stuck(session: Session, now: datetime) -> int:
     return result.rowcount
 
 
-def candidates(session: Session, send_order: str) -> list[str]:
-    """Step 3: ids of up to 200 ``queued`` emails in ``mailing.send_order``."""
+def candidates(session: Session, send_order: str, handled: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Step 3: ids of the next page of up to 200 ``queued`` emails in ``mailing.send_order``, leaving out ``handled``
+    (the emails already handled in this run, B64)."""
     query = select(OnboardingEmail.id).where(OnboardingEmail.status == "queued")
+    if handled:
+        query = query.where(OnboardingEmail.id.not_in(handled))
     if send_order in _KIND_ORDER:
         query = query.order_by(case(_KIND_ORDER[send_order], value=OnboardingEmail.kind))
     ids = session.scalars(query.order_by(OnboardingEmail.queued_at, OnboardingEmail.id).limit(BATCH)).all()
     session.commit()
     return list(ids)
+
+
+def follow_ups_due(session: Session, now: datetime) -> list[tuple[str, str, datetime]]:
+    """Step 1b (B65): ``(email id, airport id, sent_at)`` of the emails ``sent`` in the last 24 hours whose ``sent_at``
+    is later than their mailing's ``last_sent_at`` (or it is NULL), the newest per airport."""
+    rows = session.execute(
+        select(OnboardingEmail.id, OnboardingEmail.airport_id, OnboardingEmail.sent_at)
+        .join(OnboardingAirportMailing, OnboardingAirportMailing.airport_id == OnboardingEmail.airport_id)
+        .where(
+            OnboardingEmail.status == "sent",
+            OnboardingEmail.sent_at >= now - FOLLOW_UP_WITHIN,
+            or_(
+                OnboardingAirportMailing.last_sent_at.is_(None),
+                OnboardingEmail.sent_at > OnboardingAirportMailing.last_sent_at,
+            ),
+        )
+        .order_by(OnboardingEmail.sent_at.desc(), OnboardingEmail.id)
+    ).all()
+    session.commit()
+    newest: dict[str, tuple[str, str, datetime]] = {}
+    for email_id, airport_id, sent_at in rows:
+        newest.setdefault(airport_id, (email_id, airport_id, sent_at))
+    return list(newest.values())
 
 
 # --- Limits (step 4d) ------------------------------------------------------------------------------------------------
@@ -206,15 +246,40 @@ class Sender:
         self.summary["stuckToUnknown"] = mark_stuck(session, clock.utcnow())
         settings = mailing_service.load_settings(session)  # read fresh at the start of every run (§23.1)
         session.commit()
+        for email_id, airport_id, sent_at in follow_ups_due(session, clock.utcnow()):  # step 1b (B65)
+            self._after_send(email_id, airport_id, sent_at, settings)
         if settings["mailing.enabled"]:
-            try:
-                for email_id in candidates(session, settings["mailing.send_order"]):
-                    self.process(email_id, settings)
-            except _StopRun:
-                pass
+            with contextlib.suppress(_StopRun):
+                self._send_all(settings)
         self.ctx.summary.update(self.summary)
 
+    def _send_all(self, settings: Mapping[str, Any]) -> None:
+        """Steps 3 and 4 (B64): pages of candidates, each leaving out the emails already handled in this run, until a
+        page is empty; at most ``MAX_PER_RUN`` emails."""
+        handled: set[str] = set()
+        while len(handled) < MAX_PER_RUN:
+            page = candidates(self.session, settings["mailing.send_order"], handled)
+            if not page:
+                return
+            for email_id in page[: MAX_PER_RUN - len(handled)]:
+                handled.add(email_id)
+                self.process(email_id, settings)
+
     def process(self, email_id: str, settings: Mapping[str, Any]) -> None:
+        """Step 4 for one email; B65: a lock wait timeout or deadlock → rollback, ``lockFailed``, next email."""
+        try:
+            self._process(email_id, settings)
+        except OperationalError as exc:
+            if not is_lock_conflict(exc):
+                raise
+            self.session.rollback()
+            self.summary["lockFailed"] += 1
+            logger.warning(
+                "sender_email_lock_failed",
+                extra={"requestId": self.ctx.run_id, "email_id": email_id, "error": type(exc).__name__},
+            )
+
+    def _process(self, email_id: str, settings: Mapping[str, Any]) -> None:
         session = self.session
         now = clock.utcnow()
         airport, cycle, email = _lock(session, email_id)
@@ -320,26 +385,48 @@ class Sender:
             self._outcome(email_id, failure, before)
             return
         size = html_size_bytes(rendered.html)
-        self._finish(email_id, lambda e, at: self._sent(e, at, size, settings))
+        sent: list[tuple[str, datetime]] = []
+        self._finish(email_id, lambda e, at: self._sent(e, at, size, sent))
         self.summary["sent"] += 1
+        [(airport_id, sent_at)] = sent
+        self._after_send(email_id, airport_id, sent_at, settings)
 
     def _finish(self, email_id: str, change: Any) -> None:
-        """Commit 2: lock the airport row, then the email (§3.6), apply ``change(email, now)``, commit."""
+        """Commit 2 (B65): lock only the email row ``FOR UPDATE`` (a ``sending`` email is written by no admin
+        action), apply ``change(email, now)`` to its outcome columns, commit."""
         session = self.session
-        _, _, email = _lock(session, email_id)
+        email = session.get(OnboardingEmail, email_id, with_for_update=True, populate_existing=True)
         change(email, clock.utcnow())
         session.commit()
 
-    def _sent(self, email: OnboardingEmail, now: datetime, size: int, settings: Mapping[str, Any]) -> None:
-        from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
-
+    @staticmethod
+    def _sent(email: OnboardingEmail, now: datetime, size: int, sent: list[tuple[str, datetime]]) -> None:
         email.status = "sent"
         email.sent_at = now
         email.html_size_bytes = size
-        mailing = mailing_service.lock_mailing(self.session, email.airport_id)
-        mailing.last_sent_at = now
-        self.session.flush()
-        recalculate_airport(self.session, email.airport_id, now=now, settings=settings)
+        sent.append((email.airport_id, now))
+
+    def _after_send(self, email_id: str, airport_id: str, sent_at: datetime, settings: Mapping[str, Any]) -> None:
+        """B65: the follow-up of a ``sent`` email in its own transaction: lock the airport row, then the mailing row
+        (§3.6); ``last_sent_at = sent_at`` only when later; ``recalculate_airport``; commit. A failure is rolled back,
+        logged ``sender_after_send_failed`` (email id and class) and skipped (step 1b redoes it on the next run)."""
+        from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
+
+        session = self.session
+        try:
+            session.get(OnboardingAirport, airport_id, with_for_update=True, populate_existing=True)
+            mailing = mailing_service.lock_mailing(session, airport_id)
+            if mailing.last_sent_at is None or sent_at > mailing.last_sent_at:
+                mailing.last_sent_at = sent_at
+            session.flush()
+            recalculate_airport(session, airport_id, now=clock.utcnow(), settings=settings)
+            session.commit()
+        except Exception as exc:  # the class only
+            session.rollback()
+            logger.warning(
+                "sender_after_send_failed",
+                extra={"requestId": self.ctx.run_id, "email_id": email_id, "error": type(exc).__name__},
+            )
 
     def _not_the_emails_fault(
         self, email_id: str, before: tuple[int, datetime | None], last_error: str, *, error: str

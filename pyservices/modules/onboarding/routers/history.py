@@ -1,10 +1,12 @@
 """Group 11 — History (PRD API §15): list, timeline, change-set detail, reveal, restore preview and restore, bank
 access log."""
 
+import dataclasses
 import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.orm import Session
 
 from pyservices.core import clock
 from pyservices.core.auth import require
@@ -78,11 +80,29 @@ def check_module(filters: service.HistoryFilters, user: AuthUser) -> None:
         raise HttpError(403, "superadmin_required", MSG_SUPERADMIN)
 
 
+def can_see_deleted(request: Request, session: Session, user: AuthUser) -> bool:
+    """B59: the §7.3 rule for every history read: a deleted airport is hidden without ``records.delete``."""
+    return has_permission(request, session, user, "records.delete")
+
+
+def visible_filters(
+    request: Request, session: Session, user: AuthUser, filters: service.HistoryFilters
+) -> service.HistoryFilters:
+    """B59, §15.1 (and the history export): with ``airportId`` the airport must be visible (404 otherwise); without
+    it, a user without ``records.delete`` does not see change sets on a deleted airport's timeline."""
+    see_deleted = can_see_deleted(request, session, user)
+    if filters.airport_id is not None:
+        visible_airport(session, filters.airport_id, can_see_deleted=see_deleted)
+        return filters
+    return dataclasses.replace(filters, hide_deleted_airports=not see_deleted)
+
+
 @router.get("/history", response_model=Page[ChangeSetItem])
 def list_history(
-    session: DbSession, user: HistoryViewer, filters: Filters, page: Page_ = 1, limit: Limit = 50
+    request: Request, session: DbSession, user: HistoryViewer, filters: Filters, page: Page_ = 1, limit: Limit = 50
 ) -> Page[ChangeSetItem]:
     check_module(filters, user)
+    filters = visible_filters(request, session, user, filters)
     return service.list_history(session, filters, page, limit, load_settings(session)["mailing.timezone"])
 
 
@@ -98,8 +118,7 @@ def airport_timeline(
 ) -> Page[ChangeSetItem]:
     """§15.2: §15.1 with ``airportId = id`` (F13); a deleted airport needs ``records.delete`` (§7.3)."""
     check_module(filters, user)
-    can_see_deleted = has_permission(request, session, user, "records.delete")
-    airport = visible_airport(session, str(airport_id), can_see_deleted=can_see_deleted)
+    airport = visible_airport(session, str(airport_id), can_see_deleted=can_see_deleted(request, session, user))
     filters = service.HistoryFilters(**{**filters.__dict__, "airport_id": airport.id})
     return service.list_history(session, filters, page, limit, load_settings(session)["mailing.timezone"])
 
@@ -113,13 +132,18 @@ def change_set(
     airport: Annotated[uuid.UUID | None, Query(alias="airportId")] = None,
 ) -> ChangeSetDetail:
     """§15.3; B48: with ``airportId`` the airport must be visible as in §7.3 (a deleted one needs ``records.delete``)
-    and the change set is airport-scoped."""
+    and the change set is airport-scoped. B59: without it, a change set on a deleted airport's timeline → 404 without
+    ``records.delete``."""
+    see_deleted = can_see_deleted(request, session, user)
     airport_id = None
     if airport is not None:
-        can_see_deleted = has_permission(request, session, user, "records.delete")
-        airport_id = visible_airport(session, str(airport), can_see_deleted=can_see_deleted).id
+        airport_id = visible_airport(session, str(airport), can_see_deleted=see_deleted).id
     return service.change_set_detail(
-        session, str(change_set_id), superadmin=user.role == "superadmin", airport_id=airport_id
+        session,
+        str(change_set_id),
+        superadmin=user.role == "superadmin",
+        airport_id=airport_id,
+        hide_deleted_airports=airport_id is None and not see_deleted,
     )
 
 

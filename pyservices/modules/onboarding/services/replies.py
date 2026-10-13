@@ -493,8 +493,9 @@ def assign_reply(
 ) -> tuple[OnboardingInboundEmail, list[ReplyWarning]]:
     """§14.5 (one transaction): 404 unless the airport is live; 422 for an ``emailId`` of another airport; 409
     ``wrong_state`` for a bounce. The newest answer set from the reply: ``needs_review`` → rejected (``reply moved to
-    <ICAO>``), ``confirmed`` → kept with a warning. The reply is matched by ``admin`` and ``received`` again; the
-    inbox reader processes it on its next run."""
+    <ICAO>``), ``confirmed`` → kept with a warning. The reply is matched by ``admin`` and ``received`` again with
+    ``ai_call_id = NULL`` (B62, as reprocess: the new airport's parse records its own call); the inbox reader processes
+    it on its next run."""
     airport_id = str(body.airport_id)
     if session.get(OnboardingAirport, airport_id) is None:
         raise NotFound("airport not found")
@@ -527,7 +528,7 @@ def assign_reply(
     }
     if row.kind in ("other", "auto_reply"):
         values["kind"] = "reply"
-    values |= {"processing_status": "received", "processing_error": None}
+    values |= {"processing_status": "received", "processing_error": None, "ai_call_id": None}
     _change(recorder, row, _label(airport.icao_code, "reply"), values)
     row.updated_by = actor.user_id
     session.flush()

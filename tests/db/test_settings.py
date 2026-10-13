@@ -169,12 +169,12 @@ def test_window_start_must_be_before_end(db_session: Session):
         _apply(db_session, SettingChange("mailing.window_start", "17:00"))  # equal to the default end
     assert [error.key for error in excinfo.value.errors] == ["mailing.window_start"]
 
-    _apply(db_session, SettingChange("mailing.window_end", "12:00"))  # stored end 12:00
+    _apply(db_session, SettingChange("mailing.window_end", "12:00"))  # stored end 12:00 (and start 10:00, B63)
     with pytest.raises(SettingsInvalid):
-        _apply(db_session, SettingChange("mailing.window_start", "13:00", lock_version=None))
+        _apply(db_session, SettingChange("mailing.window_start", "13:00", lock_version=1))
     _apply(  # both in one change set: checked together
         db_session,
-        SettingChange("mailing.window_start", "13:00"),
+        SettingChange("mailing.window_start", "13:00", lock_version=1),
         SettingChange("mailing.window_end", "18:00", lock_version=1),
     )
     assert _service(db_session).get("mailing.window_start") == "13:00"
