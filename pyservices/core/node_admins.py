@@ -4,14 +4,20 @@ Reads only the six granted columns (``userId, firstName, lastName, email, role, 
 value formatted into SQL (inside backticks, after the regex check); everything else is a bound parameter. Results are
 cached per user id for ``ttl_seconds`` (negative results too), so an admin deleted in Node keeps access for at most
 that long (accepted, B17). Nothing logged here carries a name or an email.
+
+B54: inside a request the directory is used through ``bound(session)``, so the lookups run on the request's own
+connection (API §3.6 "one request = one connection"); code without a request session uses the engine.
 """
 
 import logging
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
+from sqlalchemy.orm import Session
 
 from pyservices.core.config import _DB_NAME_RE
 
@@ -56,6 +62,23 @@ class NodeAdminDirectory:
         self._lock = threading.Lock()
         self._live: dict[str, tuple[float, NodeAdmin | None]] = {}
         self._any: dict[str, tuple[float, NodeAdmin | None]] = {}
+        self._session: Session | None = None
+
+    def bound(self, session: Session) -> "NodeAdminDirectory":
+        """The same directory (same cache and lock) whose ``lookup_live``, ``lookup_any`` and ``list_live`` run on
+        ``session.connection()`` instead of a new engine connection (B54)."""
+        directory = NodeAdminDirectory.__new__(NodeAdminDirectory)
+        directory.__dict__.update(self.__dict__)  # the cache dicts and the lock are shared, not copied
+        directory._session = session
+        return directory
+
+    @contextmanager
+    def _connection(self) -> Iterator[Connection]:
+        if self._session is not None:
+            yield self._session.connection()  # the request's connection; closed by its session, never here
+        else:
+            with self._engine.connect() as connection:
+                yield connection
 
     def _cached(self, cache: dict[str, tuple[float, NodeAdmin | None]], user_id: str) -> object:
         with self._lock:
@@ -74,7 +97,7 @@ class NodeAdminDirectory:
         if cached is not _MISS:
             return cached
         query = text(f"SELECT {_COLUMNS} FROM {self._table} WHERE userId = :user_id AND deletedAt IS NULL LIMIT 2")
-        with self._engine.connect() as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, {"user_id": user_id}).all()
         admin = None
         if len(rows) > 1:
@@ -93,7 +116,7 @@ class NodeAdminDirectory:
             f"SELECT {_COLUMNS}, deletedAt FROM {self._table} WHERE userId = :user_id "
             "ORDER BY deletedAt IS NULL DESC, deletedAt DESC LIMIT 1"
         )
-        with self._engine.connect() as connection:
+        with self._connection() as connection:
             row = connection.execute(query, {"user_id": user_id}).first()
         admin = None if row is None else _admin(row, deleted=row.deletedAt is not None)
         self._store(self._any, user_id, admin)
@@ -105,11 +128,11 @@ class NodeAdminDirectory:
             f"SELECT {_COLUMNS} FROM {self._table} "
             "WHERE role IN ('admin', 'superadmin') AND deletedAt IS NULL ORDER BY firstName, lastName"
         )
-        with self._engine.connect() as connection:
+        with self._connection() as connection:
             return [_admin(row, deleted=False) for row in connection.execute(query)]
 
     def check_schema(self) -> bool:
-        """Whether the six columns can be read; False on any error (logged without details)."""
+        """Whether the six columns can be read; False on any error (logged without details). Always on the engine."""
         query = text(f"SELECT {_COLUMNS}, deletedAt FROM {self._table} LIMIT 0")
         try:
             with self._engine.connect() as connection:

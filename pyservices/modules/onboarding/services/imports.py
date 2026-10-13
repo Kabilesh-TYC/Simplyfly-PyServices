@@ -120,6 +120,7 @@ NEW_ENTRY = "All Fields (New Entry)"
 # Fixed texts (B28: never a cell's content).
 MSG_UNREADABLE = "The workbook cannot be read."
 MSG_UNSUPPORTED = "Unsupported sheet format."
+MSG_DATA_CHANGED = "The data changed since the preview; rebuild it."
 WARN_IATA_INVALID = "invalid IATA — imported as empty"
 WARN_IATA_REPEATED = "IATA repeated in the file — imported as empty"
 WARN_IATA_TAKEN = "IATA used by another airport — imported as empty"
@@ -147,6 +148,10 @@ ACTIONS = ("add", "update", "unchanged", "skip", "conflict")
 
 class ParseError(Exception):
     """A file that cannot be imported; the message is one of the fixed safe texts (B28)."""
+
+
+class ImportDataChanged(Exception):
+    """B55: the fingerprint computed again under the airport locks differs from the preview's."""
 
 
 # --- Operator type (§19.2 step 5, DB §8.2) --------------------------------------------------------------------------
@@ -933,18 +938,26 @@ def apply_import(
     now: datetime,
 ) -> OnboardingImport:
     """409 ``wrong_state`` unless ``preview_ready``, ``stale``, ``data_changed``; then ``applying`` is committed in its
-    own short transaction, and steps 1-5 run in one transaction. On an exception that transaction is rolled back and
-    the import set ``failed`` (the exception class name) on the same session, which the caller's commit keeps (B19)."""
+    own short transaction, and steps 1-5 run in one transaction. That transaction checks the preview again under the
+    airport locks (B55): a difference -> rolled back, the import back to ``preview_ready`` (committed), 409
+    ``data_changed``. On any other exception it is rolled back and the import set ``failed`` (the exception class
+    name) on the same session, which the caller's commit keeps (B19)."""
     record = lock_import(session, import_id)
     _require_preview(record)
     check_and_bump(record, lock_version)
     rows = _rows_of(session, record.id)
     if fingerprint(session, rows) != record.preview_fingerprint:
-        raise HttpError(409, "data_changed", "The data changed since the preview; rebuild it.")
+        raise HttpError(409, "data_changed", MSG_DATA_CHANGED)
     record.status, record.updated_by = "applying", actor.user_id
     session.commit()
     try:
         _apply(session, import_id, reason=reason, start_mailing=start_mailing, actor=actor, now=now)
+    except ImportDataChanged:
+        session.rollback()
+        record = session.get(OnboardingImport, import_id, populate_existing=True)
+        record.status, record.updated_by = "preview_ready", actor.user_id
+        session.commit()
+        raise HttpError(409, "data_changed", MSG_DATA_CHANGED) from None
     except Exception as exc:
         session.rollback()
         logger.warning("import_apply_failed", extra={"importId": import_id, "error": type(exc).__name__})
@@ -967,6 +980,13 @@ def _rows_of(session: Session, import_id: str) -> list[OnboardingImportRow]:
 def _apply(session: Session, import_id: str, *, reason: str, start_mailing: bool, actor: Actor, now: datetime) -> None:
     record = lock_import(session, import_id)
     rows = _rows_of(session, import_id)
+    # B55: the airports of the update / conflict rows locked in id order (deleted ones too), then the preview checked
+    # again, so nothing committed since the first check is overwritten. The loop below re-locks them (a no-op).
+    updated = {row.airport_id for row in rows if row.sheet == "airports" and row.action in ("update", "conflict")}
+    for airport_id in sorted(updated):
+        lock_airport(session, airport_id, deleted_ok=True)
+    if fingerprint(session, rows) != record.preview_fingerprint:
+        raise ImportDataChanged()
     changes = ChangeRecorder(
         session, module=MODULE, actor=actor, source="excel_import", reason=reason, related=("import", import_id)
     )

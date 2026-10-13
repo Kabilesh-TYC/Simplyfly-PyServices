@@ -61,14 +61,16 @@ def app_node_admins(app: FastAPI) -> NodeAdminDirectory:
     return directory
 
 
-def get_node_admins(request: Request) -> NodeAdminDirectory:
-    """Dependency (tests override it). Overrides take ``request: Request`` (or nothing): the health check and the
+def get_node_admins(request: Request, session: DbSession) -> NodeAdminDirectory:
+    """Dependency (tests override it): the app's directory bound to the route's session, so its lookups use the
+    request's one connection (B54). Overrides take ``request: Request`` (or nothing): the health check and the
     start-up check call the override themselves, outside FastAPI's dependency injection."""
-    return app_node_admins(request.app)
+    return app_node_admins(request.app).bound(session)
 
 
 def resolve_node_admins(app: FastAPI, request: Request | None = None) -> NodeAdminDirectory:
-    """``get_node_admins`` or its override, for code that runs outside dependency injection (health, lifespan)."""
+    """``get_node_admins`` or its override, for code that runs outside dependency injection (health, lifespan): the
+    unbound directory (on the engine; there is no request session)."""
     provider = app.dependency_overrides.get(get_node_admins, get_node_admins)
     if provider is get_node_admins:
         return app_node_admins(app)
