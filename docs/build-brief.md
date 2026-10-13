@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Version | 1.25.0 · 2026-10-13 · MS21 DB review fixes (B56-B65), MS21b import decisions reload (B60) · for `prd-database.md` v2.3.7 and `prd-api.md` v2.3.31 |
+| Version | 1.26.0 · 2026-10-13 · MS22 airport page with a side menu and the airport's contacts (B68); B66 / B67 (forward to a colleague) were built directly, without a step · for `prd-database.md` v2.3.8 and `prd-api.md` v2.3.33 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
-| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 → MS11 (other repo, needs Node team agreement) → MS12 → MS13 → MS14 → MS15 (other repo) → MS16 → MS15b → MS17 → MS18 (other repo) → MS19a → MS19 (other repo) → MS20 → MS21 → MS21b (other repo) |
+| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 → MS11 (other repo, needs Node team agreement) → MS12 → MS13 → MS14 → MS15 (other repo) → MS16 → MS15b → MS17 → MS18 (other repo) → MS19a → MS19 (other repo) → MS20 → MS21 → MS21b (other repo) → MS22 (other repo) |
 
 ---
 
@@ -1710,6 +1710,50 @@ Report: what changed, how it was checked in the browser (a decision, then apply)
 
 Commit (Node repo): `Reload the import after each decision and explain a stale apply (MS21b, B60)`.
 
+### MS22 — Airport page with a side menu and the airport's contacts (Frontend, Node repo; B68)
+
+Built in the session that wrote B68 (the first prompt showed all the current answers on the airport page; the user
+then chose this layout). For a rebuild, start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Implement decision B68 in D:/SimplyFly/PyServices/docs/decisions.md (PRD API §11.7 GET /airports/{id}/answers,
+§4.5 AnswerSet) — nothing more. Frontend only: no API change.
+
+Read first, in full: src/modules/onboarding/pages/AirportDetail.tsx, pages/AnswerSetDetail.tsx, components/
+RevealValue.tsx, StatusTag.tsx, InfoRow.tsx, format.ts, labels.ts, meta.ts and the AnswerSet / Contact /
+BankAccountMasked / Attachment types in types.ts.
+
+1. Shared sections. Move the Answers table, the Contacts table, the Bank accounts table (with its reveal buttons, bank
+   check status, accepted mismatch and "Also used by") and the Attachments list out of AnswerSetDetail.tsx into
+   components/AnswerSections.tsx, with two optional props: `comparison` (given, even null: the "Current" and "Compared
+   with current" columns) and `review` (low-confidence row colours, "Please check" tags, bank warning row colours).
+   Without `comparison` the contacts table has one row per category that has contacts. Move answerLabel and
+   purposeLabel into meta.ts. AnswerSetDetail.tsx passes both props and must look and behave exactly as before.
+2. AirportDetail.tsx: one page with a side menu.
+   - Parts, in order, each a <section id="airport-<key>" className="scroll-mt-4">: Overview (the existing airport
+     details and mailing cards), Contacts, Recipients (the existing card), Cycles and emails (the existing request
+     cycles card).
+   - Menu: a <nav className="hidden lg:block"> column (11rem) beside the content, with a sticky antd Anchor
+     (offsetTop 16, targetOffset 16) linking to the four sections; Recipients shows its count.
+   - Contacts card: GET /onboarding/airports/{id}/answers only when airport.currentAnswerSet is set, inside load()
+     with its own try/catch (a failure is an Alert in this card only; 404 no_current_answers counts as none). Header
+     extra "From version N of the answers"; body ContactsTable without comparison or review; without a current set
+     "No confirmed answers yet, so no contacts."
+   - Details card, "Current answers" row: keep the link to the current set; when the newest item of GET
+     /airports/{id}/answer-sets is needs_review, add an "Answers waiting for review" link to it.
+   - Remove from this page: the list of answer sets ("Answers received"), the history card with its timeline request,
+     state and refresh calls.
+3. Plain words only (no API keys, codes or "_" in the UI, no arrows); keep the page's patterns. No new dependencies.
+
+Check: `npm run lint` and `npx tsc --noEmit -p tsconfig.app.json` with no new errors. In the browser at a wide window
+(the menu shows from the lg breakpoint): the four parts and the menu, a click on each menu entry scrolls there and is
+highlighted; an airport with confirmed answers shows its contacts; the answer set page looks and works as before.
+Do not commit or push.
+
+Report: files changed, what moved into AnswerSections.tsx, what you checked in the browser, and "Deviations / gaps".
+```
+
+Commit (Node repo): `Airport page with a side menu and the airport's contacts (MS22, B68)`.
 ---
 
 ## Part D — Review prompt (optional, after any step)
