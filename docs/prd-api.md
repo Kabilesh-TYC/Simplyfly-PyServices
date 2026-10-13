@@ -2,11 +2,31 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.31 (2026-10-13, decisions B56-B65; no endpoint or schema change)
+
+- §23.7 / §23.1: a referenced provider check without a callback ends `error` `no_callback` after 24 h (B56).
+- §23.2: the reminder limit counts from when the newest request / reminder ended (B57).
+- §10.5: requeue of a request / reminder needs an `awaiting_answer` cycle with nothing else queued (B58).
+- §15.1, §15.3, §20.1: the deleted-airport rule applies to every history read (B59).
+- §19.3: decisions bump the import's `lock_version` (B60).
+- §19.5: an address moved between the APD and TM columns moves the recipient (B61).
+- §14.5: assign clears `ai_call_id` (B62).
+- §17: a window edit stores both window keys (B63).
+- §23.3: candidates page past skipped emails (B64); commit 2 locks only the email, follow-ups apart (B65).
+
+### Changes in v2.3.30 (2026-10-12, decisions B54, B55; no endpoint or schema change)
+
+- §3.6: Node `Admins` lookups made during a request run on the request's session (DB §10.10 `bound`), so a request
+  never holds a second pooled connection (B54).
+- §19.5: the apply transaction locks the airports of the `update` / `conflict` rows in id order and computes the
+  fingerprint again; a difference → rollback, import back to `preview_ready`, 409 `data_changed` (B55).
+- §25: tests for both (MS20).
 
 ### Changes in v2.3.29 (2026-10-09, decision B53; no endpoint or schema change)
 
@@ -548,7 +568,9 @@ descending). Response `Page<T>`: `{ "items": T[], "total": int, "page": int, "li
   **one change set**.
 - **Sessions (B19):** every route takes its session as `DbSession` (DB §10.1; `Depends(get_session,
   scope="function")`), never `Depends(get_session)` with the default scope, whose commit would run after the response
-  is sent. One request = one session = one connection; there is no second session inside a request.
+  is sent. One request = one session = one connection; there is no second session inside a request. Node `Admins`
+  lookups (§3.2, display names, admin lists) run on that session too (`get_node_admins` binds the directory to it,
+  DB §10.10, B54); only code without a request session (health, start-up check, CLI) uses the engine.
 - **Streaming responses** (downloads, exports): the session is closed when the route function returns, so a route
   loads and decrypts everything it streams before returning; the response body never reads the database.
 - No SMTP, IMAP, AI or bank-provider call inside a request: such actions write a queued row and return **202** with
@@ -1257,6 +1279,8 @@ sending_started_at`; mailing `last_sent_at` updated if later; recalculate. **200
 
 ### 10.5 `POST /emails/{id}/requeue`
 
+**B58 (v2.3.31):** For a `request` / `reminder`: the airport, the email's cycle and the email are locked in the §3.6 order; 409 `not_mailable` unless the cycle is `awaiting_answer` (an `answer_received` cycle is no longer mailed); 409 `already_queued` (the §9.8 message) when another request / reminder of the cycle is `queued` or `sending`. Other kinds are unchanged.
+
 Body `{ reason: string, lockVersion: int }`. Only `unknown` or `failed` (else 409 `wrong_state`). 409 `not_mailable`
 when the airport is deleted, or (request/reminder) the cycle is not open. Sets `queued`, `queued_at=now`,
 `last_error=NULL`, `settings_snapshot.ignoreWindow=false`. The email keeps its tokens and `message_id` (DB F3, B9),
@@ -1569,6 +1593,8 @@ retention; logged like §14.3 with field `raw`.
 
 ### 14.5 `POST /replies/{id}/assign`
 
+**B62 (v2.3.31):** Assign also sets `ai_call_id = NULL` (recorded with the other columns), as §14.7 reprocess does: the new airport's parse records its own call. Before this, a reassigned AI-parsed reply ended `failed` ("interrupted") on the next run.
+
 Body `{ airportId: Id, emailId: Id|null, reason: string, lockVersion: int }`. The airport must be live (404); `emailId`
 must belong to that airport (422). Allowed for any `match_status` and `kind` `reply`/`auto_reply`/`other` (409
 `wrong_state` for `bounce`).
@@ -1613,6 +1639,8 @@ lastError }] }` (`lastError` is a safe class/category text, §23.4).
 
 ### 15.1 `GET /history`
 
+**B59 (v2.3.31):** The deleted-airport rule of §15.2 / §7.3 applies to every history read. §15.1 with `airportId`: the airport must be visible (deleted → 404 without `records.delete`). §15.1 without `airportId`, without `records.delete`: change sets whose timeline is a deleted airport are left out. §15.3 without `airportId`, without `records.delete`: a change set whose timeline is a deleted airport → 404. §20.1 `history` export: as §15.1. Known limit: a change set with no timeline (an import apply) still lists the field changes of an airport deleted later.
+
 Query `actorUserId` · `actorType` · `source` (comma list; `access` included only when explicitly listed) · `airportId`
 (timeline rule F13) · `entityType` · `occurredFrom`, `occurredTo` · paging · sort fixed newest first.
 Module = `onboarding`. **200** `Page<ChangeSetItem>`.
@@ -1623,6 +1651,8 @@ Module = `onboarding`. **200** `Page<ChangeSetItem>`.
 the user has `records.delete`.
 
 ### 15.3 `GET /change-sets/{id}` → **200** `ChangeSetItem + { fieldChanges: FieldChange[] }`.
+
+**B59 (v2.3.31):** without `airportId` and without `records.delete`, a change set whose timeline is a deleted airport → 404 (§15.1).
 
 **B48:** optional `airportId`: the airport scope of §15.1 for the item and `fieldChanges` (the airport must be visible to the user as in §7.3, else 404; a change set outside the airport's timeline (F13) → 404). Without it, unchanged.
 
@@ -1728,6 +1758,8 @@ bodies and responses are **without** the `onboarding.` prefix (stored with it).
 ---
 
 ## 17. Group 13 — Settings
+
+**B63 (v2.3.31):** A PATCH that sets (not resets) `mailing.window_start` or `mailing.window_end` stores **both** window keys: the one not sent is created with its effective value when it has no row (recorded `added`, same change set), inserting `window_start` before `window_end`. Two concurrent window edits on a fresh install then collide on `uq_core_settings_module_key` (or a deadlock) → 409 `conflict`, instead of both passing the check against the defaults and storing an inverted window (which stops all sending).
 
 Who: a confirmed superadmin sees and changes every key. An admin holding `mailing.toggle`, `mailing_settings.edit` or
 `ai_settings.edit` sees and changes **only the keys of that group** (DB §11 `group`: `mailing_toggle` →
@@ -1893,6 +1925,8 @@ keeps that reason; a skipped row still counts for the duplicate rule of step 1.
 
 ### 19.3 Decisions
 
+**B60 (v2.3.31):** `PATCH /imports/{id}/rows/{rowId}` and `POST /imports/{id}/decide-all` bump the import's `lock_version` (they still take no `lockVersion`), so an apply sent with the version its sender loaded gets 409 `stale` after anyone else's decision. The module's import page reloads the import and its rows after each decision (so it shows every decision and holds the matching version) and, on a `stale` apply, says the decisions changed and reloads.
+
 `PATCH /imports/{id}/rows/{rowId}` body `{ decisions?: { [field]: "use_excel"|"keep_current" }, operatorType?: string }`
 (at least one key; `decisions` fields must be compared diff fields of a `conflict` row; `operatorType` only for a row
 with an `operator_type` entry (§19.2 step 5), value one of the operator types; 422 otherwise);
@@ -1907,9 +1941,14 @@ same row/field has the same excel and current values; new conflicts start at `ke
 
 ### 19.5 Apply (`POST /imports/{id}/apply`)
 
+**B61 (v2.3.31), step 2:** Step 2 email changes, before the `mail_role='none'` rule: an address in a file column of designation D (`apd` / `terminal_manager`) that is a live recipient with the **other** of these two designations, `mail_role <> 'none'`, and is not in the file column of its own designation → the recipient is moved: `designation = D`, `mail_role` = D's default (`apd` → `to`, `terminal_manager` → `cc`), recorded `changed`, bumped. The `none` rule then leaves it alone. Before this, the moved address was set to `none` and never mailed again although the file still lists it. Recipients with another designation or `mail_role='none'` (an admin's choice) are never moved.
+
 Body `{ reason: string, startMailing: bool, lockVersion: int }`. 409 `wrong_state` unless `preview_ready`; 409
 `data_changed` (fingerprint differs — rebuild). Conflicts never block (each has a decision, default `keep_current`).
-Status `applying` in its own short transaction, then **one transaction**:
+Status `applying` in its own short transaction, then **one transaction**, which first locks the import, then the
+airport of every `update` / `conflict` row **in id order** (`FOR UPDATE`, deleted ones included), and computes the
+fingerprint again (B55). A difference → `session.rollback()`, the import back to `preview_ready` (committed on the
+same session), 409 `data_changed`; nothing of steps 1-5 is written. Otherwise:
 1. `add` rows: insert airport (`source='excel_import'`, `source_import_id`; `operator_type` = the row's
    `operator_type` decision when present, else the mapped type), mailing row, recipients (APD → `to`,
    TM → `cc`, `source='excel_import'`, `source_import_id`, `designation` `apd` / `terminal_manager`, `name` NULL, one
@@ -1939,7 +1978,7 @@ Status `applying` in its own short transaction, then **one transaction**:
    ` / ` in `ICAO / IATA`. Set `changes_sheet_imported = TRUE`.
 5. Import `applied`, counts, `applied_by/at`, `change_set_id`.
 Airports missing from the file are left alone (never deleted, paused or changed).
-On exception: `session.rollback()`, load the import again, set `failed` with `error` = exception class name on the
+On any other exception: `session.rollback()`, load the import again, set `failed` with `error` = exception class name on the
 **same** session and **return** normally (B19): `DbSession` then commits the `failed` status. Raising instead would
 roll the status back too. **200** `Import`.
 
@@ -1964,6 +2003,8 @@ request reason, one `changed` row on `onboarding_imports` (field `status`, old �
 | `POST /exports/bank` | confirmed superadmin (`bank.export_full`) |
 
 ### 20.1 `GET /exports/{dataset}?format=csv|xlsx&…`
+
+**B59 (v2.3.31):** the `history` dataset follows the §15.1 deleted-airport rule.
 
 `dataset` ∈ `airports` (filters of §7.1), `recipients` (`airportId`, `deleted`), `answers` (current answers of live
 airports; one row per airport, contacts joined as `org / person / email / phone` lines per category, bank accounts
@@ -2093,6 +2134,8 @@ for `reencryption`.
 
 ### 23.2 Scheduler job
 
+**B57 (v2.3.31), step 2:** Step 2's "reminder limit reached" uses the time the cycle's newest request / reminder **ended**: `sent_at` when `sent`, `failed_at` when `failed`, `sending_started_at` when `unknown` (as step 2a). So a cycle whose last reminder failed or is unknown closes as `no_response` after `reminders.interval_days`, instead of staying `awaiting_answer` with nothing due. Step 2a (every email failed / unknown) still runs first; no email `queued` / `sending` is still required.
+
 For each mailing row whose airport is live (`deleted_at IS NULL`), in **one transaction per airport** that first
 locks the airport row (§3.6) and re-reads its state. An exception for one airport → rollback, WARNING
 `scheduler_airport_failed` (airport id and exception class only), count `airportsFailed`, continue with the next
@@ -2141,6 +2184,10 @@ pause, cycle started (step 4), cycle closed as `no_response` (step 2) and cycle 
 updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle counters).
 
 ### 23.3 Sender job
+
+**B64 (v2.3.31), step 3:** Step 3 takes candidates in pages of 200 in the same order, each page leaving out the emails already handled in this run, until a page is empty or the run stops; at most 2000 emails per run. An email left `queued` (paused airport, window closed, no usable To) no longer keeps every later email from being sent.
+
+**B65 (v2.3.31):** Commit 2 locks **only the email row** (a `sending` email is written by no admin action: cancel and delete refuse it, requeue and mark-sent need `failed` / `unknown`) and writes the outcome columns only. For `sent`, the mailing's `last_sent_at` (only when later) and the airport's recalculation run next, in their own transaction (airport, then mailing); if that fails it is rolled back, logged (`sender_after_send_failed`, email id and class) and the run goes on. New step 1b: emails `sent` in the last 24 hours whose `sent_at` is later than their mailing's `last_sent_at` (or it is NULL) get that follow-up again, so it is never lost. A lock wait timeout or deadlock (MySQL 1205 / 1213) while handling one email → rollback, WARNING `sender_email_lock_failed`, count `lockFailed`, next email (the run no longer stops). Before this, a commit 2 that waited on the airport lock past the timeout left a sent email `unknown`, so the scheduler could send the airport a new request.
 
 1. Emails `sending` with `sending_started_at < now − 10 min` → `unknown` (no history).
 2. `mailing.enabled` false → stop.
@@ -2390,6 +2437,8 @@ NULL. The worker registry (B30) gets `inbox_reader` with its §23.1 `has_work`.
 - **B42:** `ai.model` not in `ai.prices`, or the provider's API key not set → no call; a row `status='error'`, `error='NoPriceForModel'` / `'MissingApiKey'`, cost NULL; the reply goes on with the rules values. After unmasking, a value that still contains a `[[…]]` placeholder is dropped (an invalid part). Provider exceptions → `status='error'`, `error` = class name; the reply goes on with the rules values (`parse_method='rules'`).
 
 ### 23.7 Bank validation
+
+**B56 (v2.3.31), step 2:** A `provider` check that is `pending` **with** `provider_reference_enc` and was requested more than 24 hours ago (`CALLBACK_TIMEOUT`, a constant) ends `error` with `error_code='no_callback'` in step 2, next to the 60-minute `interrupted` rule, with the step 6 notice as for `interrupted`; `has_work` (§23.1) counts it. The call was paid and is never retried automatically; a person may run §12.5 again. The webhook is unchanged (answering "retry" for an unknown reference waits for a real provider, O8).
 
 **Step 1 — on arrival** (inside `create_answer_set`, review corrections, admin edits), per account with account
 number + IFSC (others stay `not_validated`). Step a always applies (no external check); steps b–c only when

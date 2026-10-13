@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Version | 1.23.0 · 2026-10-09 · MS19a AI defaults (B51), MS19 AI usage (B52) · for `prd-database.md` v2.3.5 and `prd-api.md` v2.3.28 |
+| Version | 1.25.0 · 2026-10-13 · MS21 DB review fixes (B56-B65), MS21b import decisions reload (B60) · for `prd-database.md` v2.3.7 and `prd-api.md` v2.3.31 |
 | Who uses it | The person running the build. Each prompt below is pasted into a **new** Claude Code session started in `D:/SimplyFly/PyServices` (this repo). |
-| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 → MS11 (other repo, needs Node team agreement) → MS12 → MS13 → MS14 → MS15 (other repo) → MS16 → MS15b → MS17 → MS18 (other repo) → MS19a → MS19 (other repo) |
+| Order | Part A (one-time set-up, done by you) → B0 → DB1 … DB5 → MS1 … MS9 → MS10 → MS11 (other repo, needs Node team agreement) → MS12 → MS13 → MS14 → MS15 (other repo) → MS16 → MS15b → MS17 → MS18 (other repo) → MS19a → MS19 (other repo) → MS20 → MS21 → MS21b (other repo) |
 
 ---
 
@@ -1556,6 +1556,159 @@ Test in the browser: open AI usage for the current month (provider `openai` once
 restarted); after a reply parsed with AI, its call appears with a link to the reply or answer set.
 
 Commit (Node repo): `Add the AI usage page to the onboarding module (MS19, B52)`.
+
+### MS20 — One connection per request, import apply re-check (PyServices; B54, B55)
+
+Start the session in `D:/SimplyFly/PyServices` and paste:
+
+```text
+Implement decisions B54 and B55 in docs/decisions.md: docs/prd-api.md §3.6 (the Sessions bullet), §19.5 (the B55
+paragraph and "On any other exception") and docs/prd-database.md §10.10 (`bound`) — nothing more. Read those
+sections, then pyservices/core/node_admins.py, core/auth.py, core/db.py, main.py (health), the routers that take
+NodeAdmins (airports.py and its UserRefs in services/airports.py, permissions.py, dashboard.py),
+services/imports.py (apply_import, _apply, _rows_of, fingerprint, _update_airport, lock_import) and
+services/airports.py lock_airport, and the tests that cover them, before changing anything. No migration, no
+endpoint or response change.
+
+Part 1 — B54, Node lookups on the request's connection:
+1. NodeAdminDirectory.bound(session) returns a directory with the same cache and the same lock whose lookup_live,
+   lookup_any and list_live run their (unchanged) SQL on session.connection(); the unbound directory keeps using
+   self._engine. check_schema and clear_cache stay engine-only / shared. Keep the cache semantics exactly (TTL,
+   negative results, one cache per app).
+2. core/auth.py: get_node_admins takes the route's session (DbSession; FastAPI gives every dependency of a request
+   the same session) and returns app_node_admins(request.app).bound(session). resolve_node_admins (health, lifespan)
+   keeps the unbound directory. Test overrides of get_node_admins (with `request` or no parameter) must keep working
+   unchanged.
+3. Nothing else changes: the routes keep calling node_admins.lookup_* / list_live as now. Check that no job or service
+   outside a request reaches get_node_admins.
+
+Part 2 — B55, import apply re-check:
+4. In _apply, right after lock_import and _rows_of and before step 1: lock the airport of every airports-sheet row
+   with action update / conflict, deduplicated and sorted by id, with lock_airport(..., deleted_ok=True); then
+   fingerprint(session, rows) again; if it differs from record.preview_fingerprint, raise a new ImportDataChanged
+   exception (module-level in services/imports.py). The later lock_airport calls in the update loop stay (a no-op
+   re-lock in the same transaction).
+5. In apply_import: catch ImportDataChanged before the generic handler: session.rollback(), load the import again
+   (populate_existing), status "preview_ready", updated_by = the actor, session.commit(), then raise the same
+   HttpError(409, "data_changed", ...) as the first check (one shared message constant). The generic handler stays as
+   it is for every other exception. Keep the first check before the `applying` commit.
+
+Tests (new files tests/api/test_request_connection.py and tests/api/test_import_apply_recheck.py, built on the
+existing fixtures and builders; never the real master file, never the network):
+- B54: with the real NodeAdminDirectory against TEST_NODE_DB_NAME (not the fake) and its cache cleared, count the
+  test engine's checked-out connections with pool "checkout" / "checkin" events; PATCH /airports/{id}, superadmin
+  confirm and revoke, GET /superadmins, the admins list and GET /dashboard as a confirmed superadmin each peak at
+  exactly 1. A second call within the TTL still uses the cache (no query). /health is unchanged.
+- B55: wrap services.imports._apply so that, before the real one runs, a second session (its own connection) edits a
+  use_excel field of an update-row airport through update_airport and commits. Expect 409 data_changed, the import
+  preview_ready, the airport keeping the admin's value, no airport added by the import, no excel_import change set;
+  then rebuild and apply → 200 applied. The same with the airport deleted in that window → 409 data_changed (not
+  failed, not 404). The up-front locks are taken in ascending id order (spy on lock_airport). A normal apply is
+  unchanged (the existing import tests pass).
+
+`uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy pyservices` (if configured),
+`uv run pytest -q -p no:cacheprovider` with the DB and `TEST_DATABASE_URL= uv run pytest -q -p no:cacheprovider`
+without it (one DB run at a time). Do not commit or push.
+
+Report: files changed, how the session reaches the directory, the lock order of _apply, test summary (both runs),
+and "Deviations / gaps".
+```
+
+Commit: `Run Node lookups on the request's connection and re-check an import after locking (MS20, B54, B55)`.
+
+### MS21 — DB review fixes (PyServices; B56-B65)
+
+Start the session in `D:/SimplyFly/PyServices` and paste:
+
+```text
+Implement decisions B56 to B65 in docs/decisions.md (API PRD v2.3.31: the "B5x (v2.3.31)" paragraphs in §10.5, §14.5,
+§15.1, §15.3, §17, §19.3, §19.5, §20.1, §23.2, §23.3, §23.7; DB PRD v2.3.7 §10.8) — nothing more. Read each decision,
+its PRD paragraph and the section around it, and the code and tests it touches, before changing anything. No
+migration, no new setting, no endpoint or response-shape change. Where the code and a decision disagree, the decision
+wins; where a decision is unclear, stop and report instead of choosing.
+
+Code to read first: jobs/bank_validation.py (step 2, has_work), jobs/scheduler.py (_reminder_limit_reached,
+_never_delivered, _ended_at), services/emails.py (requeue, _lock_email), services/mailing.py (send_reminder's
+already_queued check), routers/history.py, services/history_views.py (list_history, change_set_detail,
+airport_condition), routers/exports.py and services/exports.py (history), services/imports.py (decide_row,
+decide_all, _update_airport), services/replies.py (assign_reply, reprocess_reply), core/settings_registry.py (upsert,
+_check_window), jobs/sender.py (run, candidates, process, _lock, _finish, _sent, _outcome), core/http.py (the
+IntegrityError / OperationalError handlers).
+
+1. B56: CALLBACK_TIMEOUT = 24 h in jobs/bank_validation.py; step 2 also ends referenced pending provider checks
+   requested before now - CALLBACK_TIMEOUT with error_code "no_callback" (notice as for "interrupted"); has_work
+   counts them. Webhook unchanged.
+2. B57: _reminder_limit_reached uses the newest email's end time (sent_at / failed_at / sending_started_at by status,
+   extend _ended_at); step 2a stays first.
+3. B58: requeue of a request / reminder locks airport, cycle, email in that order; 409 not_mailable unless the cycle
+   is awaiting_answer; 409 already_queued (reuse the §9.8 message constant) when another request / reminder of the
+   cycle is queued or sending.
+4. B59: one helper for "a deleted airport is hidden without records.delete"; GET /history with airportId uses
+   visible_airport like the timeline; without airportId and without records.delete leave out change sets whose
+   timeline airport is deleted; GET /change-sets/{id} without airportId → 404 in that case; the history export
+   follows GET /history.
+5. B60: decide_row and decide_all bump(record) and set updated_by.
+6. B61: in _update_airport, before the mail_role "none" loop, move a live apd / terminal_manager recipient
+   (mail_role <> 'none') listed only in the other file column: designation and default mail_role, recorded changed,
+   bump(recipient). Only for a column that has a diff (the existing condition).
+7. B62: assign_reply adds "ai_call_id": None to the recorded values.
+8. B63: in the settings upsert, when a window key is set (not reset) and the other has no row, create it with its
+   effective value (recorded added), window_start inserted before window_end; the existing check stays.
+9. B64: candidates() in pages of 200 leaving out ids already handled in the run, until empty, at most 2000 per run;
+   keep the send_order ordering.
+10. B65: _finish locks only the email row FOR UPDATE and writes the outcome; _sent's last_sent_at + recalculate_airport
+    move to a follow-up transaction (airport, then mailing) whose failure is rolled back, logged
+    sender_after_send_failed and skipped; step 1b at the start of run() redoes the follow-up for emails sent in the
+    last 24 h with sent_at later than their mailing's last_sent_at (or NULL); in process(), an OperationalError with
+    MySQL code 1205 or 1213 → rollback, WARNING sender_email_lock_failed (email id, class), summary lockFailed, next
+    email. Check and say in the report that no admin path writes an email while it is `sending`.
+
+Tests (new file per decision group, built on the existing fixtures and builders; never the network, never the real
+master file; one assertion target per case):
+- B56: a referenced pending check 25 h old → error no_callback and a drafted notice; 23 h old → untouched; has_work.
+- B57: limit reached with the last reminder failed / unknown → cycle no_response after the interval; not before it;
+  all failed still takes step 2a.
+- B58: requeue refused with another reminder queued (already_queued) and for an answer_received cycle (not_mailable);
+  allowed otherwise; a notice is unaffected.
+- B59: as a user without records.delete: /history?airportId=<deleted> 404; unfiltered list hides its change sets;
+  change set detail 404; history export leaves them out; with records.delete all visible.
+- B60: decide-row and decide-all bump lockVersion; an apply with the earlier version → 409 stale.
+- B61: TM address moved to the APD column → same recipient, designation apd, mail_role to, history rows; the reverse;
+  an address in both columns is unchanged; a mail_role none recipient is not moved.
+- B62: assign of an AI-parsed reply clears ai_call_id and the next process_reply parses it (fake AI provider).
+- B63: a window edit with no rows stores both; a second edit with the other key against the stored rows still
+  validates; the duplicate-insert path answers 409 conflict (simulate the competing insert in a savepoint).
+- B64: 200+ queued emails of paused airports older than one sendable email → the sendable one is sent in one run;
+  the 2000 cap.
+- B65: commit 2 takes no airport lock (spy on the lock helpers); a failing follow-up leaves the email sent and step 1b
+  of the next run sets last_sent_at; a simulated 1205 on one email → lockFailed and the next email is still sent.
+
+`uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest -q -p no:cacheprovider` with the DB and
+`TEST_DATABASE_URL= uv run pytest -q -p no:cacheprovider` without it (one DB run at a time). Do not commit or push.
+
+Report: files changed per decision, test summary (both runs), the check on `sending` emails, and "Deviations / gaps".
+```
+
+Commit: `Fix the DB review findings: bank callbacks, reminders, requeue, history gate, imports, sender (MS21, B56-B65)`.
+
+### MS21b — Import decisions reload (Frontend, Node repo; B60, after MS21)
+
+Start the session in `D:/SimplyFly/Frontend` and paste:
+
+```text
+Implement the Frontend part of decision B60 in D:/SimplyFly/PyServices/docs/decisions.md (API PRD v2.3.31 §19.3) —
+nothing more. In src/modules/onboarding/pages/ImportDetail.tsx: after a row decision (decide, PATCH
+/imports/{id}/rows/{rowId}) succeeds, reload the import and its rows with the page's existing load(), as decide-all
+already does through run(); on an apply that answers 409 with code "stale", close the modal, show "The decisions
+changed since this page was loaded. Check them and apply again." and reload. Keep the existing data_changed
+handling. Read the whole file first and follow its patterns; change no other file. No new dependencies. Plain
+words only in the UI (no API keys or codes shown). `npm run lint` and `npx tsc --noEmit -p tsconfig.app.json`: no new
+errors. Do not commit or push.
+
+Report: what changed, how it was checked in the browser (a decision, then apply), and "Deviations / gaps".
+```
+
+Commit (Node repo): `Reload the import after each decision and explain a stale apply (MS21b, B60)`.
 
 ---
 

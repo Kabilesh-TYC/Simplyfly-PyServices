@@ -2,11 +2,16 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.7** (decision B63; no DDL change, no migration): §10.8 a write that sets either mailing-window key stores both keys (API §17, B63).
+
+**Changes in v2.3.6** (decision B54; no DDL change, no migration): §10.10 `NodeAdminDirectory.bound(session)`; a
+request's lookups run on its own session instead of a second pooled connection.
 
 **Changes in v2.3.5** (decision B51; no DDL change, no migration): §11 defaults `ai.provider` = `"openai"`, `ai.model` = `"gpt-4o-mini"`.
 
@@ -1779,7 +1784,7 @@ Validation per type: `bool` JSON true/false; `int` integer within min/max; `numb
 (B23: valid only when `value in zoneinfo.available_timezones()` — a folder such as `America` or a name with spaces
 is invalid, and no `OSError` ever escapes); `string_list` non-empty list of non-empty strings ≤ 100 chars; `enum_list` list of distinct `choices`; `prices` object
 `{"<model>": {"input": number ≥ 0, "output": number ≥ 0, "cachedInput": number ≥ 0}}` (USD per 1M tokens). `nullable`
-allows JSON `null`. Extra rule: `mailing.window_start` < `mailing.window_end` (checked across the change set
+allows JSON `null`. Extra rule (B63: a write that sets either window key stores both, creating the missing row with its effective value, `window_start` first): `mailing.window_start` < `mailing.window_end` (checked across the change set
 and stored values).
 
 ### 10.9 `core/permissions.py`
@@ -1854,10 +1859,12 @@ class NodeAdminDirectory:
     def list_live(self) -> list[NodeAdmin]                      # role IN ('admin','superadmin') AND deletedAt IS NULL, ordered by firstName, lastName
     def check_schema(self) -> bool                              # SELECT the 6 columns LIMIT 0; False on any error (logged without details)
     def clear_cache(self) -> None
+    def bound(self, session: Session) -> NodeAdminDirectory    # the same directory (same cache and lock) whose
+        # lookup_live / lookup_any / list_live run on session.connection() instead of a new engine connection (B54)
 ```
 
 `node_db` must match `^[A-Za-z0-9_]{1,64}$` (else `ValueError`); it is the only value formatted into SQL, inside
-backticks. The cache means an admin deleted in Node keeps access for at most `ttl_seconds` (60 s) — accepted (B17, §16). Uses the app engine (the column grant is on `pyservices_app`). Thread-safe cache (`threading.Lock`).
+backticks. The cache means an admin deleted in Node keeps access for at most `ttl_seconds` (60 s) — accepted (B17, §16). Uses the app engine (the column grant is on `pyservices_app`); inside a request it is used through `bound(session)`, so the lookups share the request's one connection (API §3.6, B54). Thread-safe cache (`threading.Lock`).
 Called by the auth dependency (API §3.2) with this decision: `None` → 403; `role` not in `admin`/`superadmin` → 403;
 `superadmin_confirmed` = an active `core_superadmins` row exists.
 
