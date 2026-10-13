@@ -42,6 +42,8 @@ class OnboardingEmailContext(BaseModel):
     form_action_url: Url | None = None
     # Per-airport Reply-To (plus address, see core.addressing); only the "reply" variant needs it.
     reply_to_address: EmailAddress | None = None
+    # B67: who asked us to send this request on (forward emails only); shown right after the greeting.
+    forwarded_by: Text | None = None
     cin: Text
     gstin: Text
     sender_name: Text

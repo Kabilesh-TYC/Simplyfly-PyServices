@@ -151,13 +151,21 @@ class OnboardingRecipient(SoftDeleteColumns, StandardColumns, Base):
         UniqueConstraint("airport_id", "email_normalized", "alive_marker", name="uq_onboarding_recipients_live_email"),
         Index("ix_onboarding_recipients_email", "email_normalized"),
         Index("ix_onboarding_recipients_airport_role", "airport_id", "mail_role"),
+        Index("ix_onboarding_recipients_source_inbound", "source_inbound_email_id"),
         ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_orc_airport"),
         ForeignKeyConstraint(["source_import_id"], ["onboarding_imports.id"], name="fk_orc_source_import"),
+        ForeignKeyConstraint(
+            ["source_inbound_email_id"],
+            ["onboarding_inbound_emails.id"],
+            name="fk_orc_source_inbound",
+            use_alter=True,
+        ),
         Check("designation IN ('apd','terminal_manager','other')", "ck_orc_designation"),
         Check("designation <> 'other' OR designation_other IS NOT NULL", "ck_orc_designation_other"),
         Check("mail_role IN ('to','cc','none')", "ck_orc_mail_role"),
         Check("do_not_contact = FALSE OR do_not_contact_reason IS NOT NULL", "ck_orc_dnc_reason"),
-        Check("source IN ('excel_import','manual')", "ck_orc_source"),
+        Check("source IN ('excel_import','manual','forwarded')", "ck_orc_source"),
+        Check("source <> 'forwarded' OR source_inbound_email_id IS NOT NULL", "ck_orc_forwarded_inbound"),
         Check("bounce_count >= 0", "ck_orc_bounce_count"),
     )
 
@@ -179,6 +187,7 @@ class OnboardingRecipient(SoftDeleteColumns, StandardColumns, Base):
     bounce_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
     source: Mapped[str] = mapped_column(Code(20), nullable=False)
     source_import_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    source_inbound_email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)  # B66: forwarded
     alive_marker: Mapped[int | None] = mapped_column(
         mysql.TINYINT,
         Computed("IF(deleted_at IS NULL, 1, NULL)", persisted=True),
@@ -242,6 +251,15 @@ class OnboardingEmail(StandardColumns, Base):
         Index("ix_onboarding_emails_airport_sent", "airport_id", "sent_at"),
         Index("ix_onboarding_emails_cycle", "cycle_id", "airport_id"),
         Index("ix_onboarding_emails_answer_set", "answer_set_id", "airport_id"),
+        Index("ix_onboarding_emails_forward_recipient", "forward_recipient_id"),
+        Index("ix_onboarding_emails_forward_inbound", "forward_inbound_email_id"),
+        ForeignKeyConstraint(["forward_recipient_id"], ["onboarding_recipients.id"], name="fk_oe_forward_recipient"),
+        ForeignKeyConstraint(
+            ["forward_inbound_email_id"],
+            ["onboarding_inbound_emails.id"],
+            name="fk_oe_forward_inbound",
+            use_alter=True,
+        ),
         ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_oe_airport"),
         ForeignKeyConstraint(
             ["cycle_id", "airport_id"], ["onboarding_cycles.id", "onboarding_cycles.airport_id"], name="fk_oe_cycle"
@@ -252,7 +270,11 @@ class OnboardingEmail(StandardColumns, Base):
             name="fk_oe_answer_set",
             use_alter=True,
         ),
-        Check("kind IN ('request','reminder','bank_validation_notice')", "ck_oe_kind"),
+        Check("kind IN ('request','reminder','bank_validation_notice','forward')", "ck_oe_kind"),
+        Check(
+            "(kind = 'forward') = (forward_recipient_id IS NOT NULL AND forward_inbound_email_id IS NOT NULL)",
+            "ck_oe_forward",
+        ),
         Check(
             "status IN ('awaiting_approval','queued','sending','sent','failed','unknown','discarded')",
             "ck_oe_status",
@@ -299,6 +321,9 @@ class OnboardingEmail(StandardColumns, Base):
     last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     html_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     settings_snapshot: Mapped[Any] = mapped_column(JSON, nullable=False)
+    # B66: a ``forward`` email goes to this recipient only, asked for by this inbound forward request.
+    forward_recipient_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    forward_inbound_email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
 
 
 class OnboardingEmailRecipient(Base):
@@ -342,7 +367,7 @@ class OnboardingInboundEmail(StandardColumns, Base):
         ForeignKeyConstraint(["ai_call_id"], ["core_ai_calls.id"], name="fk_oie_ai_call"),
         ForeignKeyConstraint(["raw_file_id"], ["core_files.id"], name="fk_oie_raw_file"),
         Check("received_via IN ('imap','webhook')", "ck_oie_received_via"),
-        Check("kind IN ('reply','auto_reply','bounce','other')", "ck_oie_kind"),
+        Check("kind IN ('reply','auto_reply','bounce','other','forward_request')", "ck_oie_kind"),
         Check("match_status IN ('matched','unmatched','ambiguous','ignored')", "ck_oie_match_status"),
         Check(
             "matched_by IS NULL OR matched_by IN ('token','in_reply_to','sender','admin')",
@@ -406,6 +431,7 @@ class OnboardingInboundEmail(StandardColumns, Base):
     enc_key_id: Mapped[str | None] = mapped_column(Ascii(20), nullable=True)
     content_delete_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     content_deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    forward_result: Mapped[Any | None] = mapped_column(JSON, nullable=True)  # B66: a forward request's outcome
 
 
 class OnboardingInboxState(StandardColumns, Base):

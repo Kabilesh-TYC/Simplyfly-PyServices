@@ -162,6 +162,15 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         choices=("no_response", "pause_airport", "keep_reminding"),
     ),
     SettingDef(
+        "mailing.max_forwards_per_cycle",
+        "int",
+        3,
+        "mailing",
+        "Maximum colleagues an airport can forward the request to per cycle (0 = forwarding off).",
+        min=0,
+        max=10,
+    ),
+    SettingDef(
         "bounce.no_to_action",
         "enum",
         "pause_airport",

@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003` |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.8** (decision B66; migration `0003_forwarding`): §8.4 `onboarding_recipients.source` `forwarded` with `source_inbound_email_id` (the forward request; required for `forwarded`); §8.6 `onboarding_emails.kind` `forward` with `forward_recipient_id` and `forward_inbound_email_id` (both set exactly for `forward`); §8.8 `onboarding_inbound_emails.kind` `forward_request` with `forward_result` JSON; §9 the two foreign keys to `onboarding_inbound_emails`; §11 `mailing.max_forwards_per_cycle`.
 
 **Changes in v2.3.7** (decision B63; no DDL change, no migration): §10.8 a write that sets either mailing-window key stores both keys (API §17, B63).
 
@@ -864,6 +866,7 @@ CREATE TABLE onboarding_recipients (
   bounce_count           SMALLINT      NOT NULL DEFAULT 0,
   source                 VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   source_import_id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin            NULL,
+  source_inbound_email_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
   created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   created_by   VARCHAR(255) NULL,
   updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -876,18 +879,21 @@ CREATE TABLE onboarding_recipients (
   UNIQUE KEY uq_onboarding_recipients_live_email (airport_id, email_normalized, alive_marker),
   KEY ix_onboarding_recipients_email (email_normalized),
   KEY ix_onboarding_recipients_airport_role (airport_id, mail_role),
+  KEY ix_onboarding_recipients_source_inbound (source_inbound_email_id),
   CONSTRAINT fk_orc_airport FOREIGN KEY (airport_id) REFERENCES onboarding_airports (id),
   CONSTRAINT fk_orc_source_import FOREIGN KEY (source_import_id) REFERENCES onboarding_imports (id),
   CONSTRAINT ck_orc_designation CHECK (designation IN ('apd','terminal_manager','other')),
   CONSTRAINT ck_orc_designation_other CHECK (designation <> 'other' OR designation_other IS NOT NULL),
   CONSTRAINT ck_orc_mail_role CHECK (mail_role IN ('to','cc','none')),
   CONSTRAINT ck_orc_dnc_reason CHECK (do_not_contact = FALSE OR do_not_contact_reason IS NOT NULL),
-  CONSTRAINT ck_orc_source CHECK (source IN ('excel_import','manual')),
+  CONSTRAINT ck_orc_source CHECK (source IN ('excel_import','manual','forwarded')),
+  CONSTRAINT ck_orc_forwarded_inbound CHECK (source <> 'forwarded' OR source_inbound_email_id IS NOT NULL),
   CONSTRAINT ck_orc_bounce_count CHECK (bounce_count >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
 - `email` is fixed after insert (a new address = a new recipient). Unique among **live** rows per airport (`alive_marker`). The column is ASCII: the application rejects a non-ASCII address before writing (admin input → 422; the Excel import treats it as not a valid address). **Usable** = `deleted_at IS NULL AND do_not_contact = FALSE AND mail_role <> 'none' AND bounced_at IS NULL`. Default `mail_role`: `apd` → `to`, others → `cc`.
+- B66: `forwarded` = added from a forward request (API §23.4.4): designation `other` ("Forwarded contact"), `mail_role` `cc`, no name; `source_inbound_email_id` = that request (foreign key in §9).
 
 ### 8.5 `onboarding_cycles`
 
@@ -962,6 +968,8 @@ CREATE TABLE onboarding_emails (
   last_error            VARCHAR(1000)  NULL,
   html_size_bytes       INT            NULL,
   settings_snapshot     JSON           NOT NULL,
+  forward_recipient_id  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin             NULL,
+  forward_inbound_email_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin          NULL,
   created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   created_by   VARCHAR(255) NULL,
   updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -977,9 +985,13 @@ CREATE TABLE onboarding_emails (
   KEY ix_onboarding_emails_airport_sent (airport_id, sent_at),
   KEY ix_onboarding_emails_cycle (cycle_id, airport_id),
   KEY ix_onboarding_emails_answer_set (answer_set_id, airport_id),
+  KEY ix_onboarding_emails_forward_recipient (forward_recipient_id),
+  KEY ix_onboarding_emails_forward_inbound (forward_inbound_email_id),
   CONSTRAINT fk_oe_airport FOREIGN KEY (airport_id) REFERENCES onboarding_airports (id),
   CONSTRAINT fk_oe_cycle FOREIGN KEY (cycle_id, airport_id) REFERENCES onboarding_cycles (id, airport_id),
-  CONSTRAINT ck_oe_kind CHECK (kind IN ('request','reminder','bank_validation_notice')),
+  CONSTRAINT fk_oe_forward_recipient FOREIGN KEY (forward_recipient_id) REFERENCES onboarding_recipients (id),
+  CONSTRAINT ck_oe_kind CHECK (kind IN ('request','reminder','bank_validation_notice','forward')),
+  CONSTRAINT ck_oe_forward CHECK ((kind = 'forward') = (forward_recipient_id IS NOT NULL AND forward_inbound_email_id IS NOT NULL)),
   CONSTRAINT ck_oe_status CHECK (status IN ('awaiting_approval','queued','sending','sent','failed','unknown','discarded')),
   CONSTRAINT ck_oe_triggered_by CHECK (triggered_by IN ('system','admin')),
   CONSTRAINT ck_oe_admin_has_user CHECK (triggered_by <> 'admin' OR triggered_by_user_id IS NOT NULL),
@@ -995,6 +1007,7 @@ CREATE TABLE onboarding_emails (
 - `link_expires_at`: the queue-time value is provisional (queue time + `mailing.link_validity_days`); the sender sets it again (send time + `mailing.link_validity_days`) at every send attempt, so the validity counts from the latest sending. The tokens themselves never change (F3).
 - Rules: the daily / hourly limits count the **addresses** (`onboarding_email_recipients` rows) of emails in `sending`, `sent` or `unknown`; an `unknown` email is **never resent automatically** (an admin marks it sent or requeues it); bank validation notices are drafted by the system for the results in `bank_validation.notice_on` (default `invalid`, `name_mismatch`), wait in `awaiting_approval` and are queued only by a person with `onboarding.bank_notices.approve` (discard needs a reason); the rendered HTML is **not stored** (it contains live tokens) — "view sent email" re-renders `template_key` + `template_version` + `render_context` with tokens shown as `••••`; released template versions and questionnaire versions are never edited (a change adds a version).
 - Status flow: `awaiting_approval` → (`queued` | `discarded`); `queued` → `sending` → (`sent` | `failed` | back to `queued` on a temporary error before the message data was sent | `unknown` when the message data may have been delivered — timeout or lost connection during or after it, B9); `queued` → `failed` (withdrawn); `sending` older than 10 minutes → `unknown`; `unknown` → `sent` (mark-sent) or `queued` (requeue); `failed` → `queued` (requeue); otherwise final.
+- B66: `forward` = the request sent to one colleague named in a forward request (API §23.4.4): a cycle email with `sequence_in_cycle` NULL (it is neither a request nor a reminder: it never counts toward reminders or blocks one), the request's template and subject, `recipientName` = the recipient's name or `Sir/Madam`; it goes to `forward_recipient_id` only.
 
 ### 8.7 `onboarding_email_recipients`
 
@@ -1059,6 +1072,7 @@ CREATE TABLE onboarding_inbound_emails (
   enc_key_id            VARCHAR(20) CHARACTER SET ascii      NULL,
   content_delete_after  DATETIME(6)    NULL,
   content_deleted_at    DATETIME(6)    NULL,
+  forward_result        JSON           NULL,
   created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   created_by   VARCHAR(255) NULL,
   updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -1079,7 +1093,7 @@ CREATE TABLE onboarding_inbound_emails (
   CONSTRAINT fk_oie_ai_call FOREIGN KEY (ai_call_id) REFERENCES core_ai_calls (id),
   CONSTRAINT fk_oie_raw_file FOREIGN KEY (raw_file_id) REFERENCES core_files (id),
   CONSTRAINT ck_oie_received_via CHECK (received_via IN ('imap','webhook')),
-  CONSTRAINT ck_oie_kind CHECK (kind IN ('reply','auto_reply','bounce','other')),
+  CONSTRAINT ck_oie_kind CHECK (kind IN ('reply','auto_reply','bounce','other','forward_request')),
   CONSTRAINT ck_oie_match_status CHECK (match_status IN ('matched','unmatched','ambiguous','ignored')),
   CONSTRAINT ck_oie_matched_by CHECK (matched_by IS NULL OR matched_by IN ('token','in_reply_to','sender','admin')),
   CONSTRAINT ck_oie_matched_needs_airport CHECK (match_status <> 'matched' OR (matched_airport_id IS NOT NULL AND matched_by IS NOT NULL)),
@@ -1094,6 +1108,7 @@ CREATE TABLE onboarding_inbound_emails (
 - Mail read from the mailbox: only **relevant** mail is stored — an address in To/Cc/Delivered-To/X-Original-To contains `+onb-`; or In-Reply-To/References contains a `message_id` of `onboarding_emails`; or it is a bounce (From local part `mailer-daemon`/`postmaster`, or `multipart/report; report-type=delivery-status`). All other mail is left untouched (read-only, never marked read; API §23.4) — including an airport's **fresh email that is not a reply** and carries neither the `+onb-` address nor our Message-ID: it is not stored and does not appear in PyServices; reviewers see it only in the mailbox (accepted, B10). `from_address`: a missing or unparseable `From` → `(missing)`; longer than 254 characters → cut to 254. `message_id` unique (dedupes across folders; when the header is missing, non-ASCII or longer than 255 characters, store `<missing-{uuid4 hex}@pyservices.local>`). `in_reply_to` non-ASCII or longer than 255 characters → NULL (`references_header` keeps the text). `from_name` longer than 200 characters → cut to 200. Bodies encrypted, plaintext ≤ 5 MiB each (longer bodies are cut and `processing_error` notes it).
 - Matching order: token (`+onb-<token>` → `onboarding_emails.reply_token_hash`) → In-Reply-To / References → sender (`from_normalized` = a live recipient of exactly one live airport) → admin. Auto-replies (`kind='auto_reply'`) never create answer sets. Bounces that reference our Message-IDs set `bounced_at` / `bounce_reason` on the `onboarding_email_recipients` rows and on their `onboarding_recipients` (`bounce_count += 1`). The plaintext `+onb-` token in `to_addresses` is an **accepted risk** (it is not a link; a reply still needs review).
 - Retention: `content_delete_after = received_at + 180 days`; the retention job sets the body columns to NULL, deletes the raw file content and sets `content_deleted_at`.
+- B66: `forward_request` = a message to a `+onb-<token>-fwd` address; `forward_result` = `{refused: "forwarding_off"|"airport_not_mailable"|"no_open_cycle"|"no_address"|null, addresses: [{address, outcome: "forwarded"|"already_recipient"|"invalid"|"limit_reached", recipientId, emailId}]}` (API §23.4.4).
 
 ### 8.9 `onboarding_inbox_state`
 
@@ -1420,7 +1435,16 @@ ALTER TABLE onboarding_answer_bank_accounts
   ADD CONSTRAINT fk_oba_latest_validation FOREIGN KEY (latest_validation_id) REFERENCES onboarding_bank_validations (id);
 ```
 
-These four keep: an airport's current set on the same airport; a cycle's closing set on the same airport; a notice's answer set on the same airport; a bank account's latest validation. In SQLAlchemy declare them with `use_alter=True` and the same names.
+B66 (migration `0003`) adds two more, in the same way:
+
+```sql
+ALTER TABLE onboarding_recipients
+  ADD CONSTRAINT fk_orc_source_inbound FOREIGN KEY (source_inbound_email_id) REFERENCES onboarding_inbound_emails (id);
+ALTER TABLE onboarding_emails
+  ADD CONSTRAINT fk_oe_forward_inbound FOREIGN KEY (forward_inbound_email_id) REFERENCES onboarding_inbound_emails (id);
+```
+
+The first four keep: an airport's current set on the same airport; a cycle's closing set on the same airport; a notice's answer set on the same airport; a bank account's latest validation. In SQLAlchemy declare them with `use_alter=True` and the same names.
 
 ### 9.1 History triggers (after §9)
 
@@ -2044,6 +2068,7 @@ superadmins only; an admin with none of the three sees no settings.
 | `reminders.interval_days` | int | `7` | 1–90 | mailing | Days after the cycle's last request or reminder before the next reminder. |
 | `reminders.max_per_cycle` | int | `3` | 0–10 | mailing | Maximum reminders per cycle (manual reminders count). |
 | `reminders.after_max` | enum | `"no_response"` | `no_response`, `pause_airport`, `keep_reminding` | mailing | After the last reminder's interval: close the cycle as `no_response`; also pause the airport; or keep sending reminders. |
+| `mailing.max_forwards_per_cycle` | int | `3` | 0–10 | mailing | Maximum colleagues an airport can forward the request to per cycle (0 = forwarding off). |
 | `bounce.no_to_action` | enum | `"pause_airport"` | `pause_airport`, `use_cc` | mailing | When no usable To address remains: pause the airport, or send to the CC addresses as To. |
 | `template.active` | enum | `"reply"` | `reply`, `link` | mailing | Template for new requests and reminders; recorded on each email and never drives logic (E3). |
 | `inbox.check_interval_minutes` | int | `60` | 5–1440 | mailing | Minutes between two mailbox checks. |

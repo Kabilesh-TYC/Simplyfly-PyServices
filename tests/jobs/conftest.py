@@ -124,7 +124,7 @@ def run_inbox(
 
     def run(*, manual: bool = False, connect: Any = None, ai: Any = None) -> CoreJobRun:
         """``ai``: the ``AiProvider`` the job gets in place of the configured adapter (``FakeAiProvider``)."""
-        extra: dict[str, Any] = {"connect": connect} if connect else {}
+        extra: dict[str, Any] = {"company": COMPANY, **({"connect": connect} if connect else {})}
         if ai is not None:
             extra["ai_provider"] = lambda name, settings: ai
         fn = partial(inbox_reader.run, settings=app_settings, **extra)

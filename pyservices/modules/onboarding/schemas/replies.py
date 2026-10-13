@@ -46,6 +46,22 @@ class ReplyAnswerSet(CamelModel):
     created_at: DateTimeZ
 
 
+class ForwardAddress(CamelModel):
+    """B66: one address typed in a forward request and what was done with it."""
+
+    address: str
+    outcome: Literal["forwarded", "already_recipient", "invalid", "limit_reached"]
+    recipient_id: str | None
+    email_id: str | None
+
+
+class ForwardResult(CamelModel):
+    """B66: the outcome of a forward request; ``refused`` names why nothing was forwarded."""
+
+    refused: Literal["forwarding_off", "airport_not_mailable", "no_open_cycle", "no_address"] | None
+    addresses: list[ForwardAddress]
+
+
 class ReplyDetail(ReplyListItem):
     """§4.8 ``ReplyDetail`` = ``ReplyListItem`` + these keys; ``+onb-<token>`` addresses shown as ``+onb-••••``."""
 
@@ -62,6 +78,7 @@ class ReplyDetail(ReplyListItem):
     attachments: list[Attachment]
     skipped_attachments: list[SkippedAttachment]
     answer_sets: list[ReplyAnswerSet]
+    forward_result: ForwardResult | None  # B66: forward requests only
     lock_version: int
 
 

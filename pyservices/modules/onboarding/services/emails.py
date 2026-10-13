@@ -48,7 +48,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 from pyservices.modules.onboarding.schemas.common import EmailListItem, UserRef
-from pyservices.modules.onboarding.schemas.emails import EmailAddress, EmailDetail
+from pyservices.modules.onboarding.schemas.emails import EmailAddress, EmailDetail, EmailForward
 from pyservices.modules.onboarding.services import mailing as mailing_service
 from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.settings import OnboardingSettings
@@ -58,15 +58,20 @@ EMAILS = "onboarding_emails"
 # §24.1: template key -> version -> file. A released version's file is never edited (copy to a new file and add a
 # version).
 TEMPLATES: dict[str, dict[str, str]] = {
-    "reply": {"1": "email/onboarding_reply.html.j2"},
+    "reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2"},  # 2: B66
+    "forward": {"1": "email/onboarding_forward.html.j2"},  # B67: forward emails
     "link": {"1": "email/onboarding_link.html.j2"},
     "bank_notice": {"1": "email/bank_notice.html.j2"},
 }
 
-EMAIL_KINDS = ("request", "reminder", "bank_validation_notice")
+EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward")
 EMAIL_STATUSES = ("awaiting_approval", "queued", "sending", "sent", "failed", "unknown", "discarded")
 TRIGGERS = ("system", "admin")
 CYCLE_EMAIL_KINDS = ("request", "reminder")
+FORWARD_KIND = "forward"  # B66: the request sent to a colleague named in a forward request
+CYCLE_BOUND_KINDS = (*CYCLE_EMAIL_KINDS, FORWARD_KIND)  # withdrawn when their cycle closes
+FORWARD_TEMPLATE = "forward"  # B67: the template of every forward email
+FORWARD_RECIPIENT_NAME = "Sir/Madam"  # B66: the greeting of a forward email whose recipient has no name
 NOTICE_KIND = "bank_validation_notice"
 NOTICE_TEMPLATE = "bank_notice"
 NOTICE_SUBJECT = "Please check your bank account details – {airportName}"  # §24.3
@@ -187,11 +192,14 @@ def cycle_email_count(session: Session, cycle_id: str) -> int:
 def queue_email(
     session: Session,
     *,
-    kind: Literal["request", "reminder", "bank_validation_notice"],
+    kind: Literal["request", "reminder", "bank_validation_notice", "forward"],
     airport: OnboardingAirport,
     cycle: OnboardingCycle | None = None,
     answer_set: OnboardingAnswerSet | None = None,
     accounts: list[dict[str, Any]] | None = None,
+    forward_recipient: OnboardingRecipient | None = None,
+    forward_inbound_email_id: str | None = None,
+    forwarded_by: str | None = None,
     triggered_by: Literal["system", "admin"],
     user_id: str | None,
     ignore_window: bool,
@@ -201,7 +209,9 @@ def queue_email(
 ) -> OnboardingEmail:
     """§24.1: a ``queued`` request or reminder of ``cycle`` (``sequence_in_cycle`` = the cycle's request / reminder
     emails + 1); or (B40) a bank notice of ``answer_set`` in ``awaiting_approval`` (no cycle, template ``bank_notice``,
-    ``render_context.accounts`` = ``accounts``). The caller holds the locks and records the change set."""
+    ``render_context.accounts`` = ``accounts``); or (B66) a ``queued`` forward of ``cycle`` to ``forward_recipient``
+    only (the request's template and subject, no ``sequence_in_cycle``). The caller holds the locks and records the
+    change set."""
     notice = kind == NOTICE_KIND
     if notice:
         if answer_set is None or not accounts:
@@ -213,8 +223,17 @@ def queue_email(
         template_key = settings["template.active"]
         render_context = build_render_context(session, airport, company)
         subject = subject_for(kind)
+    elif kind == FORWARD_KIND and cycle is not None and forward_recipient is not None and forward_inbound_email_id:
+        template_key = FORWARD_TEMPLATE
+        name = forward_recipient.name or FORWARD_RECIPIENT_NAME
+        render_context = {
+            **build_render_context(session, airport, company),
+            "recipientName": name,
+            "forwardedBy": forwarded_by,
+        }
+        subject = subject_for("request")
     else:
-        raise ValueError("a request or reminder belongs to a cycle")
+        raise ValueError("a request, reminder or forward belongs to a cycle (a forward also to a recipient)")
     hmac = crypto.get_hmac()
     email_id = new_id()  # first: the tokens are derived from it (DB F3)
     email = OnboardingEmail(
@@ -223,7 +242,7 @@ def queue_email(
         cycle_id=None if notice else cycle.id,
         answer_set_id=answer_set.id if notice else None,
         kind=kind,
-        sequence_in_cycle=None if notice else cycle_email_count(session, cycle.id) + 1,
+        sequence_in_cycle=cycle_email_count(session, cycle.id) + 1 if kind in CYCLE_EMAIL_KINDS else None,
         triggered_by=triggered_by,
         triggered_by_user_id=user_id,
         template_key=template_key,
@@ -237,6 +256,8 @@ def queue_email(
         status="awaiting_approval" if notice else "queued",
         queued_at=None if notice else now,
         settings_snapshot=settings_snapshot(settings, ignore_window),
+        forward_recipient_id=forward_recipient.id if forward_recipient is not None else None,
+        forward_inbound_email_id=forward_inbound_email_id,
         created_by=user_id,
         updated_by=user_id,
     )
@@ -303,6 +324,7 @@ def _context(render_context: Mapping[str, Any], url: str, reply_to: str) -> Onbo
         icao_code=render_context["icaoCode"],
         form_url=url,
         reply_to_address=reply_to,
+        forwarded_by=render_context.get("forwardedBy"),
         cin=render_context["cin"],
         gstin=render_context["gstin"],
         sender_name=render_context["senderName"],
@@ -494,6 +516,11 @@ def email_detail(session: Session, email: OnboardingEmail, users: UserRefs) -> E
         last_error=email.last_error,
         html_size_bytes=email.html_size_bytes,
         settings_snapshot=email.settings_snapshot,
+        forward=(
+            EmailForward(recipient_id=email.forward_recipient_id, inbound_email_id=email.forward_inbound_email_id)
+            if email.forward_recipient_id is not None and email.forward_inbound_email_id is not None
+            else None
+        ),
         lock_version=email.lock_version,
     )
 
@@ -565,7 +592,8 @@ def requeue(
 ) -> OnboardingEmail:
     """§10.5: only ``unknown`` or ``failed`` (else 409 ``wrong_state``); 409 ``not_mailable`` when the airport is
     deleted or (B58) the request / reminder's cycle is not ``awaiting_answer``; 409 ``already_queued`` (the §9.8
-    message) when another request / reminder of the cycle is ``queued`` or ``sending``. The airport, the cycle and the
+    message) when another request / reminder of the cycle is ``queued`` or ``sending``; (B66) a forward needs its cycle
+    ``awaiting_answer`` too, without the ``already_queued`` check. The airport, the cycle and the
     email are locked in the §3.6 order (``_lock_email``). ``queued`` again with ``queued_at = now``, ``last_error``
     cleared and ``ignoreWindow`` false; the tokens and ``message_id`` are kept (DB F3, B9)."""
     airport, email = _lock_email(session, email_id, deleted_ok=True)
@@ -588,6 +616,10 @@ def requeue(
         )
         if waiting:
             raise HttpError(409, "already_queued", mailing_service.MSG_ALREADY_QUEUED)
+    elif email.kind == FORWARD_KIND:
+        cycle = session.get(OnboardingCycle, email.cycle_id)  # locked by _lock_email
+        if cycle.status != "awaiting_answer":
+            raise HttpError(409, "not_mailable", "The email's cycle is not awaiting an answer.")
     recorder = recorder_for(airport.id)
     _record(recorder, airport, email, "status", "queued")
     _record(recorder, airport, email, "queued_at", now)

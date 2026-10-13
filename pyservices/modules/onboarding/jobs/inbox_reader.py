@@ -15,8 +15,9 @@ Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of ``
    advancing;
 6. folder done / folder error on ``onboarding_inbox_state``.
 
-Processing phase (every run): up to 50 matched replies in ``received``, oldest first → §23.5, one transaction each
-(two around an AI call, B42).
+Processing phase (every run): up to 50 matched forward requests in ``received``, oldest first →
+``services.forwarding`` (B66), one transaction each; then up to 50 matched replies in ``received``, oldest first →
+§23.5, one transaction each (two around an AI call, B42).
 
 Logs carry the folder, the UID and exception class names only — never an address, a header, a body or the password.
 """
@@ -51,7 +52,9 @@ from pyservices.modules.onboarding.models import (
     OnboardingInboundEmail,
     OnboardingInboxState,
 )
+from pyservices.modules.onboarding.services import forwarding
 from pyservices.modules.onboarding.services.mailing import load_settings
+from pyservices.modules.onboarding.settings import OnboardingSettings, get_onboarding_settings
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +87,9 @@ SUMMARY_KEYS = (
     "answerSetsCreated",
     "noAnswersFound",
     "repliesFailed",
+    "forwardRequests",
+    "forwardRequestsForwarded",
+    "forwardRequestsFailed",
 )
 
 Connect = Callable[[Settings], ImapClient]
@@ -108,12 +114,12 @@ def fetch_due(session: Session, mailbox: str | None, settings: Mapping[str, Any]
 
 
 def replies_waiting(session: Session) -> bool:
-    """A matched ``reply`` with ``processing_status='received'`` exists."""
+    """A matched ``reply`` or (B66) ``forward_request`` with ``processing_status='received'`` exists."""
     return bool(
         session.scalar(
             select(
                 exists().where(
-                    OnboardingInboundEmail.kind == "reply",
+                    OnboardingInboundEmail.kind.in_(("reply", forwarding.REQUEST_KIND)),
                     OnboardingInboundEmail.match_status == "matched",
                     OnboardingInboundEmail.processing_status == "received",
                 )
@@ -225,8 +231,16 @@ def attachment_parts(message: Message) -> list[AttachmentPart]:
 class InboxReader:
     """One run of the inbox reader job."""
 
-    def __init__(self, ctx: JobContext, settings: Settings, connect: Connect, ai_provider: ai.ProviderFactory) -> None:
+    def __init__(
+        self,
+        ctx: JobContext,
+        settings: Settings,
+        connect: Connect,
+        ai_provider: ai.ProviderFactory,
+        company: OnboardingSettings | None = None,
+    ) -> None:
         self.ctx = ctx
+        self.company = company  # B66: the company values of forward emails (None: read when first needed)
         self.ai_provider = ai_provider
         self.session = ctx.session
         self.app_settings = settings
@@ -461,7 +475,7 @@ class InboxReader:
         inbound.matched_by = match.matched_by
         inbound.matched_airport_id = match.airport_id
         inbound.matched_email_id = match.email_id
-        if kind == "reply":
+        if kind in ("reply", forwarding.REQUEST_KIND):
             inbound.processing_status = "failed" if raw is None else "received"
         else:
             inbound.processing_status = "ignored"
@@ -496,6 +510,7 @@ class InboxReader:
     # --- Processing phase (step 7) ---------------------------------------------------------------------------------
 
     def process(self) -> None:
+        self._process_forward_requests()
         session = self.session
         ids = session.scalars(
             select(OnboardingInboundEmail.id)
@@ -532,6 +547,50 @@ class InboxReader:
             self.summary["repliesProcessed"] += 1
             self.summary["answerSetsCreated" if outcome == "answer_set_created" else "noAnswersFound"] += 1
 
+    def _process_forward_requests(self) -> None:
+        """B66: each matched forward request in ``received``, oldest first, in its own transaction; an error →
+        rollback, ``failed`` with the exception class."""
+        session = self.session
+        ids = session.scalars(
+            select(OnboardingInboundEmail.id)
+            .where(
+                OnboardingInboundEmail.kind == forwarding.REQUEST_KIND,
+                OnboardingInboundEmail.match_status == "matched",
+                OnboardingInboundEmail.processing_status == "received",
+            )
+            .order_by(OnboardingInboundEmail.received_at, OnboardingInboundEmail.id)
+            .limit(PROCESS_BATCH)
+        ).all()
+        session.commit()
+        if not ids:
+            return
+        company = self.company or get_onboarding_settings()
+        own_address = self.app_settings.sender_address
+        for inbound_id in ids:
+            try:
+                outcome = forwarding.process_forward_request(
+                    session, inbound_id, self.settings, company, own_address, clock.utcnow()
+                )
+                session.commit()
+            except Exception as exc:  # the class only
+                session.rollback()
+                error = type(exc).__name__
+                logger.warning(
+                    "forward_request_failed",
+                    extra={"requestId": self.ctx.run_id, "inbound_email_id": inbound_id, "error": error},
+                )
+                inbound = session.get(OnboardingInboundEmail, inbound_id, populate_existing=True)
+                inbound.processing_status = "failed"
+                inbound.processing_error = error
+                session.commit()
+                self.summary["forwardRequestsFailed"] += 1
+                continue
+            if outcome == "skipped":
+                continue
+            self.summary["forwardRequests"] += 1
+            if outcome == "forwarded":
+                self.summary["forwardRequestsForwarded"] += 1
+
     def _process_one(self, inbound_id: str) -> str:
         """§23.5 with B42: transaction (a); when the AI is due, (b) the call committed with the reply's
         ``ai_call_id``, then (c). Each unit is committed before the next starts."""
@@ -553,7 +612,9 @@ def run(
     settings: Settings,
     connect: Connect = open_imap,
     ai_provider: ai.ProviderFactory = ai.provider_for,
+    company: OnboardingSettings | None = None,
 ) -> None:
     """The inbox reader job (§23.4); ``settings`` = the app settings (IMAP, storage and AI keys); ``ai_provider``
-    builds the configured AI adapter (tests inject ``FakeAiProvider``)."""
-    InboxReader(ctx, settings, connect, ai_provider).run()
+    builds the configured AI adapter (tests inject ``FakeAiProvider``); ``company`` = the company values of the
+    forward emails (B66; default the ``ONBOARDING_*`` settings)."""
+    InboxReader(ctx, settings, connect, ai_provider, company).run()

@@ -38,6 +38,7 @@ from pyservices.modules.onboarding.schemas.common import AirportRef
 from pyservices.modules.onboarding.schemas.files import Attachment, AttachmentAssign
 from pyservices.modules.onboarding.schemas.replies import (
     AiCall,
+    ForwardResult,
     InboxFolder,
     InboxList,
     ReplyAnswerSet,
@@ -322,6 +323,7 @@ def reply_detail(session: Session, row: OnboardingInboundEmail, users: UserRefs)
             ReplyAnswerSet(id=answer_set.id, status=answer_set.status, created_at=answer_set.created_at)
             for answer_set in answer_sets
         ],
+        forward_result=ForwardResult.model_validate(row.forward_result) if row.forward_result else None,
         lock_version=row.lock_version,
     )
 
@@ -510,6 +512,8 @@ def assign_reply(
     check_and_bump(row, body.lock_version)
     if row.kind == "bounce":
         raise WrongState("A bounce cannot be assigned to an airport.")
+    if row.kind == "forward_request":  # B66: it names colleagues, not answers
+        raise WrongState("A forward request cannot be assigned to an airport.")
     recorder = _recorder(session, actor, body.reason, airport.id, row.id)
     warnings: list[ReplyWarning] = []
     if newest is not None and newest.status == "needs_review":

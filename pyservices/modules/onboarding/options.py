@@ -58,7 +58,7 @@ BLOCKER_CODES = (  # §4.2 blockers
     "daily_limit_reached",
     "max_reminders_reached",
 )
-EMAIL_KINDS = ("request", "reminder", "bank_validation_notice")  # ck_oe_kind
+EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward")  # ck_oe_kind
 EMAIL_STATUSES = (  # ck_oe_status
     "awaiting_approval",
     "queued",
@@ -85,7 +85,7 @@ VALIDATION_STATUSES = (  # ck_oba_validation_status
 )
 MATCH_STATUSES = ("matched", "unmatched", "ambiguous", "ignored")  # ck_oie_match_status
 PROCESSING_STATUSES = ("received", "parsed", "answer_set_created", "failed", "ignored")  # ck_oie_processing
-REPLY_KINDS = ("reply", "auto_reply", "bounce", "other")  # ck_oie_kind
+REPLY_KINDS = ("reply", "auto_reply", "bounce", "other", "forward_request")  # ck_oie_kind
 HISTORY_SOURCES = (  # ck_ccs_source
     "admin_edit",
     "review_confirmed",

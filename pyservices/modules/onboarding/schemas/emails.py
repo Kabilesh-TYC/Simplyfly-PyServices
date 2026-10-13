@@ -15,6 +15,13 @@ class EmailAddress(CamelModel):
     bounce_reason: str | None
 
 
+class EmailForward(CamelModel):
+    """B66: the recipient a ``forward`` email goes to and the forward request that asked for it."""
+
+    recipient_id: str
+    inbound_email_id: str
+
+
 class EmailDetail(EmailListItem):
     """§4.4 ``EmailDetail`` = ``EmailListItem`` + these keys (F9: the addresses as ``addresses``)."""
 
@@ -30,6 +37,7 @@ class EmailDetail(EmailListItem):
     last_error: str | None
     html_size_bytes: int | None
     settings_snapshot: dict[str, Any]
+    forward: EmailForward | None
     lock_version: int
 
 

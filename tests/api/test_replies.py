@@ -58,6 +58,7 @@ DETAIL_KEYS = ITEM_KEYS | {
     "attachments",
     "skippedAttachments",
     "answerSets",
+    "forwardResult",
     "lockVersion",
 }
 BODY_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"

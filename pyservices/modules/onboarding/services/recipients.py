@@ -66,6 +66,7 @@ def recipient_view(recipient: OnboardingRecipient) -> Recipient:
         bounce=Bounce(bounced_at=recipient.bounced_at, reason=recipient.bounce_reason, count=recipient.bounce_count),
         usable=is_usable(recipient),
         source=recipient.source,
+        source_inbound_email_id=recipient.source_inbound_email_id,
         created_at=recipient.created_at,
         updated_at=recipient.updated_at,
         lock_version=recipient.lock_version,

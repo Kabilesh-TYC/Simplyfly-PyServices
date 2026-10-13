@@ -653,7 +653,7 @@ def process_reply(
     airport = lock_airport(session, airport_id)
     email = session.get(OnboardingEmail, email_id) if email_id is not None else None
     cycle = None
-    if email is not None and email.kind in ("request", "reminder") and email.cycle_id is not None:
+    if email is not None and email.kind in ("request", "reminder", "forward") and email.cycle_id is not None:
         cycle = session.get(OnboardingCycle, email.cycle_id, with_for_update=True, populate_existing=True)
     else:
         cycle = open_cycle_of(session, airport.id, for_update=True)

@@ -38,7 +38,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0002"  # 0002_view_grantable (B44)
+HEAD = "0003"  # 0003_forwarding (B66)
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
 # Every constraint and index name of §7, per table (PRIMARY KEY excluded).
@@ -139,8 +139,11 @@ ONBOARDING_CONSTRAINTS = {
         "uq_onboarding_recipients_live_email",
         "ix_onboarding_recipients_email",
         "ix_onboarding_recipients_airport_role",
+        "ix_onboarding_recipients_source_inbound",
         "fk_orc_airport",
         "fk_orc_source_import",
+        "fk_orc_source_inbound",
+        "ck_orc_forwarded_inbound",
         "ck_orc_designation",
         "ck_orc_designation_other",
         "ck_orc_mail_role",
@@ -172,7 +175,12 @@ ONBOARDING_CONSTRAINTS = {
         "ix_onboarding_emails_airport_sent",
         "ix_onboarding_emails_cycle",
         "ix_onboarding_emails_answer_set",
+        "ix_onboarding_emails_forward_recipient",
+        "ix_onboarding_emails_forward_inbound",
         "fk_oe_airport",
+        "fk_oe_forward_recipient",
+        "fk_oe_forward_inbound",
+        "ck_oe_forward",
         "fk_oe_cycle",
         "ck_oe_kind",
         "ck_oe_status",

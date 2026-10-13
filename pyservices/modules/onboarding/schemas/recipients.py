@@ -37,7 +37,8 @@ class Recipient(CamelModel):
     do_not_contact_reason: str | None
     bounce: Bounce
     usable: bool
-    source: Literal["excel_import", "manual"]
+    source: Literal["excel_import", "manual", "forwarded"]
+    source_inbound_email_id: str | None  # B66: the forward request that added it
     created_at: DateTimeZ
     updated_at: DateTimeZ
     lock_version: int

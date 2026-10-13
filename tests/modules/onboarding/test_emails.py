@@ -11,6 +11,7 @@ from pyservices.modules.onboarding.context import OnboardingEmailContext
 from pyservices.modules.onboarding.emails import (
     ATTACHMENTS_LINE,
     DRAFT_LEVELS,
+    FORWARD_SUFFIX,
     MAILTO_MAX_CHARS,
     SUBJECT,
     VARIANTS,
@@ -223,7 +224,12 @@ BANK_QUESTIONS = [q for q in QUESTIONNAIRE.questions if q.reply_fields]
 def reply_mailtos(body: str) -> list[str]:
     """The reply buttons' mailto: URLs (HTML-unescaped); the contact-email links have no query."""
     urls = [html.unescape(u) for u in re.findall(r'href="(mailto:[^"]+)"', body)]
-    return [u for u in urls if "?" in u]
+    return [u for u in urls if "?" in u and FORWARD_SUFFIX + "@" not in u]
+
+
+def forward_mailtos(body: str) -> list[str]:
+    urls = [html.unescape(u) for u in re.findall(r'href="(mailto:[^"]+)"', body)]
+    return [u for u in urls if FORWARD_SUFFIX + "@" in u]
 
 
 def draft_of(url: str) -> str:
@@ -268,9 +274,45 @@ def test_reply_buttons_open_a_prefilled_draft():
 def test_reply_hint_under_the_button():
     _, body = render_onboarding_email("reply", ctx())
     assert (
-        "Reply with Your Answers Or simply press Reply and type your answers in the boxes below each question."
-        in text_of(body)
+        "Reply with Your Answers Forward to a Colleague Or simply press Reply and type your answers in the boxes "
+        "below each question." in text_of(body)
     )
+
+
+def test_forward_button_opens_a_draft_to_the_forward_address():
+    """B66: one "Forward to a Colleague" button, next to the reply button: a draft to the reply address with "-fwd"
+    on its tag, asking for the colleagues' addresses."""
+    _, body = render_onboarding_email("reply", ctx())
+    [url] = forward_mailtos(body)
+    parts = urlsplit(url)
+    local, domain = FULL["reply_to_address"].split("@")
+    assert unquote(parts.path) == f"{local}-fwd@{domain}"
+    assert parse_qs(parts.query)["subject"] == ["Please forward: " + SUBJECT]
+    draft = draft_of(url)
+    assert draft.startswith("Please send this request to:\r\n")
+    assert "@" not in draft  # nothing in the draft is read as an address
+    assert "Not the right person? Press Forward to a Colleague" in text_of(body)
+
+
+def test_forward_template_has_the_note_after_the_greeting():
+    """B67: the forward template = reply version 2 plus the note naming who asked us to write."""
+    _, body = render_onboarding_email("forward", ctx(forwarded_by="Ms Director (director@example.org)"))
+    text = text_of(body)
+    note = "Ms Director (director@example.org) asked us to send our request to you as the right person to answer it"
+    assert text.index("Dear Airport Director,") < text.index(note) < text.index("Greetings from Simplyfly!")
+    assert len(forward_mailtos(body)) == 1 and len(reply_mailtos(body)) == 2
+
+
+def test_no_note_without_forwarded_by():
+    for variant in (*VARIANTS, "forward"):
+        _, body = render_onboarding_email(variant, ctx())
+        assert "asked us to send our request to you as the right person to answer it" not in text_of(body), variant
+
+
+def test_the_first_reply_version_has_no_forward_button():
+    """A stored email renders its own released version (B66: version 1 stays as it was sent)."""
+    _, body = render_onboarding_email("reply", ctx(), template="email/onboarding_reply.html.j2")
+    assert forward_mailtos(body) == [] and len(reply_mailtos(body)) == 2
 
 
 def answer_boxes(body: str) -> list[str]:

@@ -81,6 +81,7 @@ DETAIL_KEYS = EMAIL_ITEM_KEYS | {
     "lastError",
     "htmlSizeBytes",
     "settingsSnapshot",
+    "forward",
     "lockVersion",
 }
 

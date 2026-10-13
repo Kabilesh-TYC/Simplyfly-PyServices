@@ -47,11 +47,12 @@ from pyservices.modules.onboarding.models import (
     OnboardingCycle,
     OnboardingEmail,
     OnboardingEmailRecipient,
+    OnboardingRecipient,
 )
 from pyservices.modules.onboarding.services import emails as email_service
 from pyservices.modules.onboarding.services import mailing as mailing_service
 from pyservices.modules.onboarding.services import status
-from pyservices.modules.onboarding.services.recipients import apply_recipient_rules
+from pyservices.modules.onboarding.services.recipients import apply_recipient_rules, is_usable
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +77,8 @@ SUMMARY_KEYS = (
     "lockFailed",
 )
 _KIND_ORDER = {
-    "requests_first": {"request": 0, "reminder": 1, "bank_validation_notice": 2},
-    "reminders_first": {"reminder": 0, "request": 1, "bank_validation_notice": 2},
+    "requests_first": {"request": 0, "forward": 1, "reminder": 2, "bank_validation_notice": 3},
+    "reminders_first": {"reminder": 0, "request": 1, "forward": 2, "bank_validation_notice": 3},
 }
 
 
@@ -192,6 +193,14 @@ def resolve_addresses(
     return to, unique("cc", cc_rows)
 
 
+def forward_addresses(session: Session, email: OnboardingEmail) -> list[tuple[str, str, str]]:
+    """B66: a ``forward`` email goes to its recipient only, as To, while that recipient is usable (DB §8.4)."""
+    recipient = session.get(OnboardingRecipient, email.forward_recipient_id)
+    if recipient is None or not is_usable(recipient):
+        return []
+    return [(recipient.id, recipient.email.strip(), "to")]
+
+
 def _write_recipients(session: Session, email: OnboardingEmail, addresses: list[tuple[str, str, str]]) -> None:
     """Insert-only; an address already written for the email is skipped (DB §8.7)."""
     existing = {
@@ -292,7 +301,7 @@ class Sender:
             session.commit()
             self.summary["failed"] += 1
             return
-        if email.kind in email_service.CYCLE_EMAIL_KINDS and cycle.status not in email_service.OPEN_CYCLE_STATUSES:
+        if email.kind in email_service.CYCLE_BOUND_KINDS and cycle.status not in email_service.OPEN_CYCLE_STATUSES:
             _fail(email, now, "withdrawn: cycle closed")
             session.commit()
             self.summary["failed"] += 1
@@ -307,8 +316,16 @@ class Sender:
             session.commit()
             self.summary["skippedWindow"] += 1
             return
-        # c. Addresses.
-        to, cc = resolve_addresses(session, airport.id, settings)
+        # c. Addresses (B66: a forward goes to its recipient only; withdrawn when that one is not usable).
+        if email.kind == email_service.FORWARD_KIND:
+            to, cc = forward_addresses(session, email), []
+            if not to:
+                _fail(email, now, "withdrawn: recipient not usable")
+                session.commit()
+                self.summary["failed"] += 1
+                return
+        else:
+            to, cc = resolve_addresses(session, airport.id, settings)
         if not to:
             recorder = ChangeRecorder(
                 session, module=MODULE, actor=SYSTEM, source="system", timeline=("airport", airport.id)

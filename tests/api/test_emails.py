@@ -32,6 +32,7 @@ DETAIL_KEYS = EMAIL_ITEM_KEYS | {
     "lastError",
     "htmlSizeBytes",
     "settingsSnapshot",
+    "forward",
     "lockVersion",
 }
 PREVIEW_CSP = "sandbox; default-src 'none'; img-src data: https:; style-src 'unsafe-inline'"

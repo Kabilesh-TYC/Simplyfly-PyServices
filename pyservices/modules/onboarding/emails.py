@@ -11,19 +11,33 @@ from pyservices.modules.onboarding.context import OnboardingEmailContext
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 Variant = Literal["link", "form", "reply"]
+TemplateKind = Literal["link", "form", "reply", "forward"]  # B67: "forward" is rendered for forward emails only
 VARIANTS: tuple[Variant, ...] = ("link", "form", "reply")
 
 SUBJECT = "Partnering in India’s Aviation Boom: Showcasing Your Airport on the Simplyfly Global Portal"
 
-_TEMPLATES: dict[Variant, str] = {
+_TEMPLATES: dict[TemplateKind, str] = {
     "link": "email/onboarding_link.html.j2",
     "form": "email/onboarding_form.html.j2",
-    "reply": "email/onboarding_reply.html.j2",
+    "reply": "email/onboarding_reply_2.html.j2",  # B66: the newest version (services.emails.TEMPLATES)
+    "forward": "email/onboarding_forward.html.j2",  # B67
 }
 
 # Longer mailto: links can be truncated (e.g. by Outlook on Windows) or rejected by some clients.
 MAILTO_MAX_CHARS = 2000
 ATTACHMENTS_LINE = "Attachments (e.g. slot application format): please attach to this email."
+
+# B66: the "Forward to a Colleague" draft goes to the reply address with this suffix on its tag.
+FORWARD_SUFFIX = "-fwd"
+FORWARD_SUBJECT_PREFIX = "Please forward: "
+FORWARD_DRAFT = (
+    "Please send this request to:\r\n"
+    "\r\n"
+    "\r\n"
+    "\r\n"
+    "Type the email address of each person who should answer, one per line, then send this email. "
+    "We will email each of them this request."
+)
 
 
 # Shortening steps for the draft, applied in order until the mailto: link fits.
@@ -72,8 +86,22 @@ def build_reply_mailto(address: str, subject: str, airport_name: str, questionna
     raise ValueError(f"reply mailto: link is longer than {MAILTO_MAX_CHARS} characters even at its shortest")
 
 
+def forward_address(reply_address: str) -> str:
+    """``desk+onb-<token>@example.com`` → ``desk+onb-<token>-fwd@example.com`` (B66)."""
+    local, domain = reply_address.rsplit("@", 1)
+    return f"{local}{FORWARD_SUFFIX}@{domain}"
+
+
+def build_forward_mailto(reply_address: str, subject: str) -> str:
+    """``mailto:`` link of the "Forward to a Colleague" button: a draft to ``forward_address(reply_address)``
+    asking for the colleagues' addresses (B66)."""
+    address = quote(forward_address(reply_address), safe="@+")
+    subject_part = quote(FORWARD_SUBJECT_PREFIX + subject, safe="")
+    return f"mailto:{address}?subject={subject_part}&body={quote(FORWARD_DRAFT, safe='')}"
+
+
 def render_onboarding_email(
-    variant: Variant,
+    variant: TemplateKind,
     context: OnboardingEmailContext,
     questionnaire: ModuleType | None = None,
     *,
@@ -88,14 +116,15 @@ def render_onboarding_email(
         raise ValueError(f"unknown variant {variant!r}; expected one of {VARIANTS}")
     if variant == "form" and context.form_action_url is None:
         raise ValueError("the 'form' variant requires form_action_url")
-    if variant == "reply" and context.reply_to_address is None:
-        raise ValueError("the 'reply' variant requires reply_to_address")
+    if variant in ("reply", "forward") and context.reply_to_address is None:
+        raise ValueError(f"the {variant!r} variant requires reply_to_address")
 
     extra = {}
-    if variant == "reply":
+    if variant in ("reply", "forward"):
         extra["reply_mailto"] = build_reply_mailto(
             context.reply_to_address, SUBJECT, context.airport_name, questionnaire
         )
+        extra["forward_mailto"] = build_forward_mailto(context.reply_to_address, SUBJECT)
     html = render_email(
         template or _TEMPLATES[variant],
         {

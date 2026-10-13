@@ -32,6 +32,7 @@ RECIPIENT_KEYS = {
     "bounce",
     "usable",
     "source",
+    "sourceInboundEmailId",
     "createdAt",
     "updatedAt",
     "lockVersion",

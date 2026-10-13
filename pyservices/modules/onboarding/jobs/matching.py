@@ -2,7 +2,8 @@
 
 - Relevant: an address in To / Cc / Delivered-To / X-Original-To contains ``+onb-``; or In-Reply-To / References holds
   a ``message_id`` of ``onboarding_emails``; or it is a bounce.
-- Kind: ``bounce`` → ``auto_reply`` → ``reply`` (relevant by token or reference) → ``other``.
+- Kind: ``bounce`` → ``auto_reply`` → ``forward_request`` (B66: sent to a ``+onb-<token>-fwd`` address) →
+  ``reply`` (relevant by token or reference) → ``other``.
 - Matching (non-bounce): the ``+onb-`` token (lowercased) → In-Reply-To, then References last to first → the sender
   (a live recipient of exactly one live airport). A match on a deleted airport counts as no match.
 - Bounces: the original Message-ID and the failed recipients (``Action: failed``, ``Status: 5.*``) mark the email's
@@ -37,7 +38,8 @@ from pyservices.modules.onboarding.services.recipients import apply_recipient_ru
 
 MODULE = "onboarding"
 ADDRESS_HEADERS = ("To", "Cc", "Delivered-To", "X-Original-To")
-TOKEN_RE = re.compile(r"\+onb-([0-9a-f]{20})@", re.IGNORECASE)
+TOKEN_RE = re.compile(r"\+onb-([0-9a-f]{20})(?:-fwd)?@", re.IGNORECASE)  # B66: also the forward address
+FORWARD_RE = re.compile(r"\+onb-[0-9a-f]{20}-fwd@", re.IGNORECASE)
 REPLY_TAG = "+onb-"
 MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
 BOUNCE_SENDERS = ("mailer-daemon", "postmaster")
@@ -67,6 +69,11 @@ def header_text(message: Message, name: str) -> str | None:
 def has_reply_tag(message: Message) -> bool:
     """An address in To / Cc / Delivered-To / X-Original-To contains ``+onb-`` (any case)."""
     return any(REPLY_TAG in value.lower() for name in ADDRESS_HEADERS for value in header_values(message, name))
+
+
+def is_forward_request(message: Message) -> bool:
+    """B66: an address in To / Cc / Delivered-To / X-Original-To is a ``+onb-<token>-fwd`` address."""
+    return any(FORWARD_RE.search(value) for name in ADDRESS_HEADERS for value in header_values(message, name))
 
 
 def referenced_ids(message: Message) -> list[str]:
@@ -117,11 +124,13 @@ def relevance(session: Session, message: Message) -> Relevance:
 
 
 def classify(message: Message, found: Relevance) -> str:
-    """§23.4.1."""
+    """§23.4.1; B66: ``forward_request`` before ``reply``."""
     if found.bounce:
         return "bounce"
     if is_auto_reply(message):
         return "auto_reply"
+    if is_forward_request(message):
+        return "forward_request"
     return "reply" if found.by_token_or_reference else "other"
 
 

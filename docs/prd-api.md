@@ -2,11 +2,26 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.33 (2026-10-13, decision B67; no schema change)
+
+- §24.1 / §24.2 / §24.3: forward emails use template `forward` v1 (reply v2 plus a note after the greeting naming
+  who asked us to write); `render_context.forwardedBy`.
+
+### Changes in v2.3.32 (2026-10-13, decision B66; DB PRD v2.3.8, migration `0003`)
+
+- §24.1 / §24.3: reply template version 2 with a "Forward to a Colleague" button (a draft to the reply address
+  with `-fwd` on its tag).
+- §23.4.1 / §23.4.4: such a message is a `forward_request`; the inbox reader adds each typed address as a CC
+  recipient (source `forwarded`) and queues a `forward` email to it.
+- §23.3: a `forward` goes to its recipient only; withdrawn when that recipient is not usable.
+- §4: `Recipient.source` `forwarded` + `sourceInboundEmailId`; `EmailListItem.kind` `forward`;
+  `EmailDetail.forward`; `ReplyDetail.forwardResult`. §10.5 requeue and §14.5 assign rules for the new kinds.
 
 ### Changes in v2.3.31 (2026-10-13, decisions B56-B65; no endpoint or schema change)
 
@@ -687,7 +702,8 @@ Recipient {
   id: Id, airportId: Id, name: string?, designation: "apd"|"terminal_manager"|"other", designationOther: string?,
   email: string, phone: string?, mailRole: "to"|"cc"|"none", doNotContact: bool, doNotContactReason: string?,
   bounce: { bouncedAt: DateTime?, reason: string?, count: int },
-  usable: bool, source: "excel_import"|"manual", createdAt: DateTime, updatedAt: DateTime, lockVersion: int,
+  usable: bool, source: "excel_import"|"manual"|"forwarded", sourceInboundEmailId: Id?,   # B66
+  createdAt: DateTime, updatedAt: DateTime, lockVersion: int,
   deletedAt: DateTime?
 }
 ```
@@ -703,7 +719,7 @@ Cycle {
 }
 CycleDetail = Cycle + { emails: EmailListItem[] }          # oldest first
 EmailListItem {
-  id: Id, airport: AirportRef, cycleId: Id?, answerSetId: Id?, kind: "request"|"reminder"|"bank_validation_notice",
+  id: Id, airport: AirportRef, cycleId: Id?, answerSetId: Id?, kind: "request"|"reminder"|"bank_validation_notice"|"forward",
   sequenceInCycle: int?, status: string, subject: string, templateKey: string, templateVersion: string,
   triggeredBy: { type: "system"|"admin", user: UserRef? },
   queuedAt: DateTime?, sentAt: DateTime?, failedAt: DateTime?, attemptCount: int,
@@ -714,7 +730,8 @@ EmailDetail = EmailListItem + {
   addresses: [{ id: Id, role: "to"|"cc", emailAddress: string, recipientId: Id?, bouncedAt: DateTime?, bounceReason: string? }],
   approvedBy: UserRef?, approvedAt: DateTime?, discardedBy: UserRef?, discardedAt: DateTime?, discardReason: string?,
   messageId: string, linkExpiresAt: DateTime, sendingStartedAt: DateTime?, lastError: string?,
-  htmlSizeBytes: int?, settingsSnapshot: object, lockVersion: int
+  htmlSizeBytes: int?, settingsSnapshot: object, lockVersion: int,
+  forward: { recipientId: Id, inboundEmailId: Id }?           # B66: kind forward only
 }
 ```
 
@@ -841,7 +858,10 @@ ReplyDetail = ReplyListItem + {
   parseMethod: string?, rulesFieldsFound: int?,
   aiCall: { provider, model, status, inputTokens: int?, outputTokens: int?, estimatedCostUsd: number? }?,
   attachments: Attachment[], skippedAttachments: [{ filename: string, sizeBytes: int, reason: string }],
-  answerSets: [{ id: Id, status: string, createdAt: DateTime }], lockVersion: int
+  answerSets: [{ id: Id, status: string, createdAt: DateTime }], lockVersion: int,
+  forwardResult: { refused: "forwarding_off"|"airport_not_mailable"|"no_open_cycle"|"no_address"|null,
+                   addresses: [{ address: string, outcome: "forwarded"|"already_recipient"|"invalid"|"limit_reached",
+                                 recipientId: Id?, emailId: Id? }] }?   # B66: kind forward_request only
 }
 ChangeSetItem {
   id: Id, occurredAt: DateTime, actor: { type: string, userId: string?, name: string?, role: string? },   # airport: see below
@@ -1258,6 +1278,10 @@ Effects: queue reminder (§24.1, `sequence_in_cycle` = count of the cycle's requ
 
 ### 10.1 `GET /emails`
 
+**B66 (v2.3.32):** `kind` also takes `forward`. §10.5 requeue of a `forward`: its cycle must be `awaiting_answer`
+(409 `not_mailable`), without the `already_queued` check (a forward never blocks or is blocked by a request /
+reminder).
+
 Query: `airportId`, `cycleId` · `kind`, `status`, `triggeredBy` (comma lists) · `hasBounces` (bool) · `sentFrom`,
 `sentTo` (Date) · `sort` = `-createdAt` (default) | `createdAt` | `sentAt` | `-sentAt` · paging. Emails of deleted
 airports are included only for users with `records.delete`. **200** `Page<EmailListItem>`.
@@ -1573,6 +1597,10 @@ the same `inbound_email_id` as the attachment (form uploads: the same set) else 
 | `GET /inbox` | `view` |
 
 ### 14.1 `GET /replies`
+
+**B66 (v2.3.32):** `kind` also takes `forward_request`. §14.5 assign of a `forward_request` → 409 `wrong_state`
+(it names colleagues, not answers); §14.7 reprocess without `kind` handles it again as a forward request (the
+limit and the existing recipients still apply), with `kind: "reply"` it is read as a reply.
 
 Query `matchStatus` (comma list, default `unmatched,ambiguous`) · `processingStatus`, `kind` (comma lists) ·
 `airportId` · `from` (exact, compared normalised) · `receivedFrom`, `receivedTo` · `sort` = `-receivedAt` (default) |
@@ -2185,6 +2213,11 @@ updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle coun
 
 ### 23.3 Sender job
 
+**B66 (v2.3.32):** a `forward` email is withdrawn like a request when its cycle is not open; its addresses (step
+4c) are its `forward_recipient_id` only, as To, while that recipient is usable — otherwise `failed`, `last_error =
+'withdrawn: recipient not usable'`. `send_order` ranks it after requests (`requests_first`) or after reminders and
+requests (`reminders_first`).
+
 **B64 (v2.3.31), step 3:** Step 3 takes candidates in pages of 200 in the same order, each page leaving out the emails already handled in this run, until a page is empty or the run stops; at most 2000 emails per run. An email left `queued` (paused airport, window closed, no usable To) no longer keeps every later email from being sent.
 
 **B65 (v2.3.31):** Commit 2 locks **only the email row** (a `sending` email is written by no admin action: cancel and delete refuse it, requeue and mark-sent need `failed` / `unknown`) and writes the outcome columns only. For `sent`, the mailing's `last_sent_at` (only when later) and the airport's recalculation run next, in their own transaction (airport, then mailing); if that fails it is rolled back, logged (`sender_after_send_failed`, email id and class) and the run goes on. New step 1b: emails `sent` in the last 24 hours whose `sent_at` is later than their mailing's `last_sent_at` (or it is NULL) get that follow-up again, so it is never lost. A lock wait timeout or deadlock (MySQL 1205 / 1213) while handling one email → rollback, WARNING `sender_email_lock_failed`, count `lockFailed`, next email (the run no longer stops). Before this, a commit 2 that waited on the airport lock past the timeout left a sent email `unknown`, so the scheduler could send the airport a new request.
@@ -2309,6 +2342,30 @@ Original Message-ID from the `message/rfc822` or `text/rfc822-headers` part; fai
 received_at`, `bounce_reason` (`Diagnostic-Code` or `Status`, ≤ 500); their recipients get `bounced_at`,
 `bounce_reason`, `bounce_count += 1`; change set (`system`, timeline airport); §8.8 for the airport. The inbound row:
 `matched` (`in_reply_to`), `processing_status='ignored'`. Not ours or only `4.*` statuses → `unmatched`/`ignored`.
+
+#### 23.4.4 Forward requests (B66, v2.3.32)
+
+Classification (§23.4.1): after `auto_reply`, a message with a `+onb-<token>-fwd@` address in To / Cc /
+Delivered-To / X-Original-To is `forward_request`; the token rule (§23.4.2) also reads that address. Stored like a
+reply (`processing_status = 'received'`). Processing phase, before the replies: up to 50 matched forward requests
+in `received`, oldest first, one transaction each (lock the airport, its open cycle, then the request; an error →
+rollback, `failed` with the class name, summary `forwardRequestsFailed`):
+
+1. Addresses = those in the new text (§23.5 steps 1-2), in order, once each (lowercased), without any `+onb-`
+   address, our sender address or the request's sender; at most 20.
+2. Refused (nothing written but the result): `forwarding_off` (`mailing.max_forwards_per_cycle` = 0),
+   `airport_not_mailable` (deleted, inactive or not contactable), `no_open_cycle` (no cycle `awaiting_answer`),
+   `no_address`.
+3. Per address: not a valid address → `invalid`; a live recipient of the airport → `already_recipient`; the cycle's
+   `forward` emails (any status) ≥ the limit → `limit_reached`; else `forwarded`: a recipient (designation `other`
+   "Forwarded contact", `mail_role` `cc`, source `forwarded`, `source_inbound_email_id`), recorded `added` in a
+   `system` change set (timeline airport, related the request), and `queue_email(kind='forward')` to it (system,
+   window not ignored). §8.8 runs once after the additions.
+4. `forward_result` = `{refused, addresses: [{address, outcome, recipientId, emailId}]}`, `processing_status =
+   'parsed'`. Summary `forwardRequests`, `forwardRequestsForwarded`.
+
+A reply to a forward email is matched by its own token and read as any reply (§23.5; the forward's cycle is
+locked).
 
 ### 23.5 Parsing replies and creating answer sets
 
@@ -2546,7 +2603,7 @@ link_validity_days` (provisional; the sender resets it at every attempt); `messa
 f"<{uuid4().hex}@pyservices.simplyfly>"` (once, never changed); `status` `queued` (`queued_at=now`) or `awaiting_approval` for notices;
 `settings_snapshot` = all `mailing.*`, `reminders.*`, `template.active` values + `ignoreWindow`.
 
-`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2"}, "link": {"1": "email/onboarding_link.html.j2"},
+`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2"}, "link": {"1": "email/onboarding_link.html.j2"},
 "bank_notice": {"1": "email/bank_notice.html.j2"}}` — a released version's file is never edited (copy to a new file
 and add a version).
 
@@ -2566,6 +2623,16 @@ file to render).
 Never tokens, URLs with tokens, or the `+onb-` address.
 
 ### 24.3 Rendering and sending
+
+**B66 (v2.3.32):** reply version 2 = version 1 plus "Forward to a Colleague" next to the reply button and the
+line "Not the right person? …" under it. `forward_mailto` = `mailto:<reply_to with "-fwd" before the @>` with
+subject `"Please forward: " + emails.SUBJECT` and a body asking for the addresses, one per line (no address in
+it). A `forward` email (§24.1: the cycle, `forward_recipient_id`, `forward_inbound_email_id`, no
+`sequence_in_cycle`) renders as a request with `recipientName` = the recipient's name or `Sir/Madam`.
+**B67 (v2.3.33):** a forward email's `template_key` is `forward` (never `template.active`); its `render_context`
+adds `forwardedBy` (the forward request's sender, `Name (address)` or the address), shown in a note right after
+the greeting: "You are receiving this email because <forwardedBy> asked us to send our request to you as the
+right person to answer it. We are writing to you at their request."
 
 - `form_url = f"{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}"`;
   `reply_to = plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, f"onb-{reply_token}")` (existing `core.addressing`).
