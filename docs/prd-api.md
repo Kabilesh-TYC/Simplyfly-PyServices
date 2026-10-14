@@ -2,11 +2,16 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.36 (2026-10-14, decision B72; Frontend only, no endpoint or schema change)
+
+- §10.3, §26: the module shows email and bank-notice previews as rendered HTML in a sandboxed `srcdoc` iframe (with a
+  "Text" toggle), no longer only as text. Reply bodies (§14) stay text only.
 
 ### Changes in v2.3.35 (2026-10-14, decision B71; new endpoint, no schema change)
 
@@ -1355,6 +1360,9 @@ Re-renders `TEMPLATES[template_key][template_version]` with `render_context` and
 `text/html; charset=utf-8` with header `Content-Security-Policy: sandbox; default-src 'none'; img-src data: https:;
 style-src 'unsafe-inline'`. `?format=text` → `text/plain` (the text part). Nothing is logged as access. A stored
 `render_context` without a value the template needs → 409 `cannot_render`, naming the fields (B70).
+The module (§26) shows this HTML in an `<iframe sandbox="">` through `srcdoc`, with the same policy minus `sandbox` as a
+`<meta http-equiv="Content-Security-Policy">` first in `<head>` (a header does not reach `srcdoc`), and keeps
+`format=text` as a "Text" toggle (B72).
 
 ### 10.4 `POST /emails/{id}/mark-sent`
 
@@ -2925,10 +2933,16 @@ Supersedes the MS10 sample pages. In the existing React app, behind the existing
   - **Replies** (§14; `view`): list (default `unmatched,ambiguous`), detail, the text body (`answers.review`), assign to
     an airport (and optionally one of its emails) / ignore / reprocess (`replies.match`, reason, `lockVersion`); the
     `confirmed_answer_set_stays` warning shown; `GET /inbox` status.
-  - **Bank notices** (§12.7–§12.9; `view`): list (default `awaiting_approval`), the §10.3 text preview, approve
+  - **Bank notices** (§12.7–§12.9; `view`): list (default `awaiting_approval`), the §10.3 preview (HTML, "Text" toggle), approve
     (`lockVersion`, 202) / discard (reason ≤ 500, `lockVersion`) with `bank_notices.approve`.
-  - Reply bodies and email previews only as text (`format=text`), never rendered HTML. Emails, history and restore,
-    exports, usage, files and jobs have no screen yet.
+  - Reply bodies (§14) only as text, never rendered HTML: outsiders write them. Previews of emails we render from our
+    own templates (§10.3, emails and bank notices) are shown as rendered HTML (B72): fetched with the default
+    `format=html` through the authenticated client and shown in an `<iframe sandbox="">` via `srcdoc` (no sandbox
+    tokens: no scripts, forms, popups, top navigation or same-origin access). The response's CSP header does not apply
+    to `srcdoc`, so the Frontend puts `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src
+    data: https:; style-src 'unsafe-inline'">` (§10.3's policy without `sandbox`, which a meta tag cannot set and the
+    attribute covers) first in `<head>`, after the doctype. The form URL and reply address stay `••••` placeholders. A
+    "Text" toggle shows `format=text`. Emails, history and restore, exports, usage, files and jobs have no screen yet.
 - **Airport editing (B46, MS14)** — on the airport detail page, buttons by permission:
   - **Edit airport** (§7.5; `airports.edit`): name, operator name, operator type, ATC / SATCO, state, city, IATA (only
     while empty), contactable + reason, active; only changed fields sent, with `lockVersion` and an optional reason.
@@ -2945,7 +2959,7 @@ Supersedes the MS10 sample pages. In the existing React app, behind the existing
 - **Emails and exports (B49, MS17)**:
   - **Emails** page (§10.1, `view`): filters status, kind, triggeredBy, hasBounces, sent date range, airport
     (`?airportId=` in the URL presets it; a link from the airport page); detail (§10.2) with addresses, bounces,
-    `lastError`, and the text preview (§10.3 `format=text`); **Requeue** (§10.5, `unknown` / `failed`) and **Mark
+    `lastError`, and the preview (§10.3, sandboxed HTML with a "Text" toggle; B72); **Requeue** (§10.5, `unknown` / `failed`) and **Mark
     sent** (§10.4, `unknown`) with `airport_mailing.edit`, a reason and `lockVersion`.
   - **Exports** (§20.1, `data.export`): an Export button (CSV / XLSX) on the Airports, Emails and History lists sending
     their current filters (History also needs `history.view`); an Exports page for `answers` and `recipients`
