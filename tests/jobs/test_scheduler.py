@@ -4,8 +4,10 @@
 import logging
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 
 import pytest
+from api.conftest import COMPANY
 from api.factory import Data
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -14,7 +16,7 @@ from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreJobR
 from pyservices.modules.onboarding.jobs import scheduler
 from pyservices.modules.onboarding.models import OnboardingAirport, OnboardingCycle, OnboardingEmail
 
-from .conftest import NOW, Clock
+from .conftest import NOW, Clock, _run
 
 ALL_ZERO = dict.fromkeys(scheduler.SUMMARY_KEYS, 0)
 
@@ -354,3 +356,17 @@ def test_no_field_level_history_for_background_updates(
     background = ("next_send_due_at", "next_send_kind", "last_sent_at", "reminders_sent", "last_reminder_at")
     count = select(func.count()).select_from(CoreFieldChange).where(CoreFieldChange.field.in_(background))
     assert db_session.scalar(count) == 0
+
+
+def test_step4_queues_nothing_without_company_details(
+    data: Data, db_session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    """O19: the send stays due and nothing is created until the ONBOARDING_* company details are set."""
+    airport = ready(data)
+    incomplete = COMPANY.model_copy(update={"contact_phone": None})
+    with caplog.at_level(logging.WARNING):
+        summary(_run(db_session, "scheduler", partial(scheduler.run, company=incomplete)), airportsChecked=1)
+    assert emails_of(db_session, airport) == []
+    assert db_session.scalar(select(func.count()).where(OnboardingCycle.airport_id == airport.id)) == 0
+    assert any(record.message == "scheduler_company_details_missing" for record in caplog.records)
+    summary(_run(db_session, "scheduler", partial(scheduler.run, company=COMPANY)), airportsChecked=1, cyclesStarted=1)

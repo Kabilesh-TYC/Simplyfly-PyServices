@@ -2,11 +2,18 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.34 (2026-10-14, decision B70; no schema change)
+
+- §9.6 / §9.8: last check → 409 `company_details_missing` when an `ONBOARDING_*` company detail the email needs is not
+  set or not valid (the message names the settings, never values); nothing is created.
+- §23.2 step 4: with a company detail missing nothing is queued (the send stays due); one warning per run.
+- §10.3: a stored `render_context` without a value the template needs → 409 `cannot_render` (names the fields), not 500.
 
 ### Changes in v2.3.33 (2026-10-13, decision B67; no schema change)
 
@@ -1239,7 +1246,8 @@ click racing the scheduler give one cycle and one 409 `cycle_open`. Checks in th
 `cycle_open` · `paused` · `no_to_recipient` (no usable `to` and `bounce.no_to_action = pause_airport`, or no usable
 recipient at all) · `mailing_disabled` · `daily_limit` (today's addresses — To + CC of emails in
 `sending`/`sent`/`unknown` with `sending_started_at` since local midnight — + the airport's usable addresses >
-`mailing.daily_limit`).
+`mailing.daily_limit`) · `company_details_missing` (B70: an `ONBOARDING_*` company detail of the email is not set or
+not valid — blank, a placeholder, `websiteUrl` not an http(s) URL; the message names the settings, never values).
 **Effects (one transaction):** create cycle (`cycle_number` = max + 1, `purpose` = `first_request` if the airport has
 no cycle else `revalidation`, `status='awaiting_answer'`, `started_at=now`); queue a request email (§24.1, `sequence_in_cycle = 1`) with
 `triggered_by='admin'`, user id, `ignoreWindow=true`; mailing `next_send_due_at/kind` cleared; change set
@@ -1258,7 +1266,8 @@ so two clicks queue one reminder and `reminders_sent` never passes the limit. Ch
 `already_queued` (a request/reminder of that cycle is `queued` or `sending`) · `max_reminders`
 (`reminders_sent >= reminders.max_per_cycle` and `after_max <> keep_reminding`) · `no_to_recipient` · `daily_limit`
 (same count as §9.6: addresses (To + CC) of emails in `sending`/`sent`/`unknown` whose `sending_started_at` is since
-local midnight in `mailing.timezone`, + this reminder's usable addresses, > `mailing.daily_limit`). A manual reminder
+local midnight in `mailing.timezone`, + this reminder's usable addresses, > `mailing.daily_limit`) ·
+`company_details_missing` (as §9.6, B70). A manual reminder
 counts towards the max reminders and the daily/hourly limits (M7).
 Effects: queue reminder (§24.1, `sequence_in_cycle` = count of the cycle's request/reminder emails + 1,
 `ignoreWindow=true`, `triggered_by='admin'`); cycle `reminders_sent += 1`, `last_reminder_at = now`; change set.
@@ -1294,7 +1303,8 @@ Re-renders `TEMPLATES[template_key][template_version]` with `render_context` and
 `questions.get(render_context.questionnaireVersion)` (request/reminder), the form URL and reply address replaced by
 `••••` placeholders (`https://••••`, `••••@••••`), bank notices with masked account values. **200**
 `text/html; charset=utf-8` with header `Content-Security-Policy: sandbox; default-src 'none'; img-src data: https:;
-style-src 'unsafe-inline'`. `?format=text` → `text/plain` (the text part). Nothing is logged as access.
+style-src 'unsafe-inline'`. `?format=text` → `text/plain` (the text part). Nothing is logged as access. A stored
+`render_context` without a value the template needs → 409 `cannot_render`, naming the fields (B70).
 
 ### 10.4 `POST /emails/{id}/mark-sent`
 
@@ -2197,7 +2207,9 @@ airport (B11); the run fails only on errors outside the per-airport work.
      4. newest `cancelled` → `closed_at + I` (with `cancel_reason = 'request not delivered'`: `closed_at +
         mailing.no_response_retry_days`, step 2a); newest `no_response` → `closed_at + mailing.no_response_retry_days`.
 4. **Queue** when `mailing.enabled`, `next_send_due_at <= now`, the airport is not paused, and it has addresses (usable
-   `to`, or usable `cc` with `bounce.no_to_action = 'use_cc'`); with no addresses apply §8.8 step 2 instead.
+   `to`, or usable `cc` with `bounce.no_to_action = 'use_cc'`); with no addresses apply §8.8 step 2 instead. With an
+   `ONBOARDING_*` company detail missing (as §9.6) nothing is queued and the send stays due (B70; one warning
+   `scheduler_company_details_missing` per run).
    - `request`: create the cycle (as §9.6) and queue a request (§24.1, `sequence_in_cycle = 1`, `triggered_by='system'`,
      `ignoreWindow` = this is the airport's first cycle and `mailing.first_email = 'immediately'`). Change set
      (`system`, "cycle started").

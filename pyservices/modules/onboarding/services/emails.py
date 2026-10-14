@@ -38,7 +38,7 @@ from pyservices.core.module import API_PREFIX
 from pyservices.core.templates import html_to_text, render_email
 from pyservices.modules.onboarding import emails as onboarding_emails
 from pyservices.modules.onboarding import options, questions
-from pyservices.modules.onboarding.context import OnboardingEmailContext
+from pyservices.modules.onboarding.context import OnboardingEmailContext, missing_company_details
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAnswerSet,
@@ -132,6 +132,19 @@ def usable_recipients(session: Session, airport_id: str, role: str) -> list[Onbo
             .order_by(OnboardingRecipient.created_at, OnboardingRecipient.id)
         )
     )
+
+
+def require_company_details(company: OnboardingSettings) -> None:
+    """O19: a request or reminder is refused before anything is created when a company detail its email needs is
+    missing (else the cycle starts and the sender fails the email with ``render_failed``) → 409
+    ``company_details_missing``, naming the settings (never their values)."""
+    missing = missing_company_details(company)
+    if missing:
+        raise HttpError(
+            409,
+            "company_details_missing",
+            f"Emails cannot be sent until the server's company details are set: {', '.join(missing)}.",
+        )
 
 
 def build_render_context(session: Session, airport: OnboardingAirport, company: OnboardingSettings) -> dict[str, Any]:
@@ -318,19 +331,20 @@ class RenderedEmail:
 
 
 def _context(render_context: Mapping[str, Any], url: str, reply_to: str) -> OnboardingEmailContext:
+    """A missing key is a missing value (O19): the model's validation error names it, never a KeyError."""
     return OnboardingEmailContext(
-        recipient_name=render_context["recipientName"],
-        airport_name=render_context["airportName"],
-        icao_code=render_context["icaoCode"],
+        recipient_name=render_context.get("recipientName"),
+        airport_name=render_context.get("airportName"),
+        icao_code=render_context.get("icaoCode"),
         form_url=url,
         reply_to_address=reply_to,
         forwarded_by=render_context.get("forwardedBy"),
-        cin=render_context["cin"],
-        gstin=render_context["gstin"],
-        sender_name=render_context["senderName"],
-        contact_email=render_context["contactEmail"],
-        contact_phone=render_context["contactPhone"],
-        website_url=render_context["websiteUrl"],
+        cin=render_context.get("cin"),
+        gstin=render_context.get("gstin"),
+        sender_name=render_context.get("senderName"),
+        contact_email=render_context.get("contactEmail"),
+        contact_phone=render_context.get("contactPhone"),
+        website_url=render_context.get("websiteUrl"),
     )
 
 

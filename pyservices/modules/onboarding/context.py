@@ -1,7 +1,7 @@
 import re
 from typing import Annotated, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, TypeAdapter, ValidationError
 
 from pyservices.core.validators import EmailAddress
 from pyservices.modules.onboarding.settings import OnboardingSettings
@@ -26,6 +26,29 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), Af
 Url = Annotated[Text, AfterValidator(_http_url)]
 # Pattern is checked before to_upper, so accept either case; stored upper-case.
 IcaoCode = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z]{4}$")]
+
+
+# The company details every request, reminder and forward needs (O19): the OnboardingEmailContext field and its rule.
+COMPANY_FIELDS: dict[str, TypeAdapter[str]] = {
+    "cin": TypeAdapter(Text),
+    "gstin": TypeAdapter(Text),
+    "sender_name": TypeAdapter(Text),
+    "contact_email": TypeAdapter(Text),
+    "contact_phone": TypeAdapter(Text),
+    "website_url": TypeAdapter(Url),
+}
+
+
+def missing_company_details(settings: OnboardingSettings) -> list[str]:
+    """The ``ONBOARDING_*`` settings that are not set or would fail the email (blank, a placeholder, not a URL), by
+    name only -- never their values."""
+    missing = []
+    for name, adapter in COMPANY_FIELDS.items():
+        try:
+            adapter.validate_python(getattr(settings, name))
+        except ValidationError:
+            missing.append(f"ONBOARDING_{name.upper()}")
+    return missing
 
 
 class OnboardingEmailContext(BaseModel):

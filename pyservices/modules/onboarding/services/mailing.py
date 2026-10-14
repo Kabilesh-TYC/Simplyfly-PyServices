@@ -499,11 +499,11 @@ def start_cycle_now(
 ) -> tuple[OnboardingCycle, OnboardingEmail]:
     """§9.6: locks the airport row first (§3.6; a deleted airport → 404, B26 / B31), then checks, in this order → 409:
     ``not_mailable`` (inactive or not contactable) · ``cycle_open`` · ``paused`` · ``no_to_recipient`` ·
-    ``mailing_disabled`` · ``daily_limit``. Creates the cycle, queues its request (admin, ``ignoreWindow``), clears
-    ``next_send_*``."""
+    ``mailing_disabled`` · ``daily_limit`` · ``company_details_missing`` (O19). Creates the cycle, queues its request
+    (admin, ``ignoreWindow``), clears ``next_send_*``."""
     from pyservices.modules.onboarding.services import status
     from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
-    from pyservices.modules.onboarding.services.emails import queue_email
+    from pyservices.modules.onboarding.services.emails import queue_email, require_company_details
 
     airport = lock_airport(session, airport_id)
     if not airport.is_active or not airport.email_contactable:
@@ -520,6 +520,7 @@ def start_cycle_now(
         raise HttpError(409, "mailing_disabled", "Automatic mailing is switched off.")
     if over_daily_limit(session, counts, settings, now):
         raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
+    require_company_details(company)
     cycle = create_cycle(session, airport, user_id, now)
     email = queue_email(
         session,
@@ -550,12 +551,13 @@ def send_reminder(
     now: datetime,
 ) -> OnboardingEmail:
     """§9.8: locks the airport row, then the open cycle (§3.6); checks → 409: ``mailing_disabled`` · ``paused`` ·
-    ``no_open_cycle`` · ``already_queued`` · ``max_reminders`` · ``no_to_recipient`` · ``daily_limit``. Queues a
+    ``no_open_cycle`` · ``already_queued`` · ``max_reminders`` · ``no_to_recipient`` · ``daily_limit`` ·
+    ``company_details_missing`` (O19). Queues a
     reminder (admin, ``ignoreWindow``); the cycle's ``reminders_sent += 1``, ``last_reminder_at = now`` (M7)."""
     from pyservices.modules.onboarding.jobs.scheduler import reminder_limit_applies
     from pyservices.modules.onboarding.services import status
     from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
-    from pyservices.modules.onboarding.services.emails import CYCLE_EMAIL_KINDS, queue_email
+    from pyservices.modules.onboarding.services.emails import CYCLE_EMAIL_KINDS, queue_email, require_company_details
 
     airport = lock_airport(session, airport_id)
     cycle = open_cycle_of(session, airport.id, for_update=True)
@@ -582,6 +584,7 @@ def send_reminder(
         raise HttpError(409, "no_to_recipient", "The airport has no usable To recipient.")
     if over_daily_limit(session, counts, settings, now):
         raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
+    require_company_details(company)
     email = queue_email(
         session,
         kind="reminder",

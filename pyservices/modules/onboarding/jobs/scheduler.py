@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from pyservices.core import clock
 from pyservices.core.history import SYSTEM, ChangeRecorder
 from pyservices.core.jobs import JobContext
+from pyservices.modules.onboarding.context import missing_company_details
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAirportMailing,
@@ -307,6 +308,8 @@ def process_airport(
         recorder = _system_recorder(session, airport.id, None)
         apply_recipient_rules(session, airport, recorder, settings, now)  # §8.8 step 2 (none usable: no step 3)
         return counts
+    if missing_company_details(company):
+        return counts  # O19: nothing is queued (the send stays due) until the company details are set; logged by run
     if mailing.next_send_kind == "request":
         cycle = mailing_service.create_cycle(session, airport, None, now)
         first = cycle.cycle_number == 1 and settings["mailing.first_email"] == "immediately"
@@ -358,6 +361,9 @@ def run(ctx: JobContext, *, company: OnboardingSettings) -> None:
         .order_by(OnboardingAirportMailing.airport_id)
     ).all()
     session.commit()
+    missing = missing_company_details(company)
+    if missing:  # O19: once per run; process_airport queues nothing meanwhile
+        logger.warning("scheduler_company_details_missing", extra={"requestId": ctx.run_id, "missing": missing})
     summary = dict.fromkeys(SUMMARY_KEYS, 0)
     for airport_id in airport_ids:
         try:

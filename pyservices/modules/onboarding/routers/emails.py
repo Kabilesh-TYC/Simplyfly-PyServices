@@ -4,13 +4,14 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
 from pyservices.core.auth import require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
-from pyservices.core.http import ApiRoute, Page
+from pyservices.core.http import ApiRoute, HttpError, Page
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding.routers.airports import (
     Limit,
@@ -105,7 +106,15 @@ def preview_email(
 ) -> Response:
     """§10.3: re-rendered with ``••••`` placeholders for the form URL and the reply address; no history entry."""
     email = service.visible_email(session, str(email_id), can_see_deleted=_can_see_deleted(request, session, user))
-    rendered = service.render_stored(email, preview=True)
+    try:
+        rendered = service.render_stored(email, preview=True)
+    except ValidationError as exc:  # O19: a stored context without a value the template needs; names, never values
+        fields = sorted({str(error["loc"][0]) for error in exc.errors() if error["loc"]})
+        raise HttpError(
+            409,
+            "cannot_render",
+            f"This email cannot be shown: it was stored without {', '.join(fields) or 'a value it needs'}.",
+        ) from None
     if format == "text":
         return Response(content=rendered.text, media_type="text/plain; charset=utf-8")
     return Response(
