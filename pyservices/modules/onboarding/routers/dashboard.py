@@ -1,8 +1,9 @@
 """Group 2 — Dashboard (PRD API §6)."""
 
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from pyservices.core import clock
 from pyservices.core.auth import NodeAdmins, require
@@ -11,7 +12,8 @@ from pyservices.core.errors import Utf8JSONResponse
 from pyservices.core.http import ApiRoute
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding.routers.airports import has_permission
-from pyservices.modules.onboarding.schemas.dashboard import Dashboard
+from pyservices.modules.onboarding.schemas.common import LocalDate
+from pyservices.modules.onboarding.schemas.dashboard import Dashboard, DashboardWeek
 from pyservices.modules.onboarding.services import dashboard as service
 from pyservices.modules.onboarding.services.mailing import load_settings
 
@@ -35,3 +37,14 @@ def get_dashboard(
         with_ai_spend=has_permission(request, session, user, "ai_spend.view"),
         with_bank_spend=has_permission(request, session, user, "bank.validate"),
     )
+
+
+@router.get("/dashboard/week", response_model=DashboardWeek)
+def get_dashboard_week(
+    session: DbSession,
+    user: Annotated[AuthUser, Depends(require("view"))],
+    from_: Annotated[LocalDate | None, Query(alias="from")] = None,
+) -> DashboardWeek:
+    """§6.2: the local week holding ``from`` (any day; snapped to its Monday), else the current week."""
+    start: date | None = from_  # type: ignore[assignment]  # LocalDate validates to a date
+    return service.week(session, load_settings(session), clock.utcnow(), start)

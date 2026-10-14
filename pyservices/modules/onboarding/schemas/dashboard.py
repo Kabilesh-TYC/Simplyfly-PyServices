@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import model_serializer
+from pydantic import Field, model_serializer
 
 from pyservices.core.http import CamelModel
 from pyservices.modules.onboarding.schemas.common import DateTimeZ
@@ -106,3 +106,20 @@ class Dashboard(CamelModel):
             if key in data and data[key] is None:
                 del data[key]
         return data
+
+
+class WeekRow(CamelModel):
+    key: str
+    counts: list[int]  # one per day of ``days``
+    total: int
+
+
+class DashboardWeek(CamelModel):
+    """§6.2: one local week (Monday to Sunday in ``mailing.timezone``), one row per activity."""
+
+    from_: str = Field(alias="from")  # Date, the Monday
+    to: str  # Date, the Sunday
+    today: str  # Date, the local today
+    timezone: str
+    days: list[str]  # Date x 7
+    rows: list[WeekRow]

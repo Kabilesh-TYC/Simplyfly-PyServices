@@ -2,7 +2,7 @@
 jobs only for a confirmed superadmin, the spend blocks only with their permissions. Invented values only."""
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -268,3 +268,154 @@ def test_spend_blocks_need_their_permissions(
     grant(admin, "onboarding.bank.validate")
     body = get(client, admin)
     assert body["bankValidationSpend"] == {"month": "2026-10", "spentInr": 12.5, "budgetInr": 0}
+
+
+# --- §6.2 the weekly grid ------------------------------------------------------------------------------------------
+
+WEEK_URL = f"{URL}/week"
+ROW_KEYS = ["requestsSent", "remindersSent", "emailsFailed", "repliesReceived", "answersSubmitted", "answersConfirmed"]
+THIS_WEEK = ["2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09", "2026-10-10", "2026-10-11"]
+MONDAY = datetime(2026, 10, 5, tzinfo=UTC) - timedelta(hours=5, minutes=30)  # Monday 00:00 in Asia/Kolkata
+
+
+def get_week(client: TestClient, user: str, start: str | None = None) -> dict:
+    response = client.get(WEEK_URL, params={} if start is None else {"from": start}, headers=bearer(user))
+    assert response.status_code == 200, response.text
+    assert_headers(response)
+    body = response.json()
+    assert [row["key"] for row in body["rows"]] == ROW_KEYS
+    for row in body["rows"]:
+        assert len(row["counts"]) == 7 and row["total"] == sum(row["counts"])
+    return body
+
+
+def rows(body: dict) -> dict[str, list[int]]:
+    return {row["key"]: row["counts"] for row in body["rows"]}
+
+
+def at(day: int, hours: float = 12) -> datetime:
+    """``hours`` after local midnight of day ``day`` of this week (0 = Monday), in UTC."""
+    return MONDAY + timedelta(days=day, hours=hours)
+
+
+def test_week_shape_and_default_week(client: TestClient, admin: str) -> None:
+    body = get_week(client, admin)
+    assert body == {
+        "from": "2026-10-05",
+        "to": "2026-10-11",
+        "today": "2026-10-07",
+        "timezone": "Asia/Kolkata",
+        "days": THIS_WEEK,
+        "rows": [{"key": key, "counts": [0] * 7, "total": 0} for key in ROW_KEYS],
+    }
+
+
+def test_week_from_any_day_snaps_to_its_monday(client: TestClient, admin: str) -> None:
+    assert get_week(client, admin, "2026-10-07")["days"] == THIS_WEEK  # a Wednesday
+    assert get_week(client, admin, "2026-10-11")["days"] == THIS_WEEK  # the Sunday
+    previous = get_week(client, admin, "2026-10-04")
+    assert (previous["from"], previous["to"], previous["today"]) == ("2026-09-28", "2026-10-04", "2026-10-07")
+
+
+def test_week_invalid_date_is_422(client: TestClient, admin: str) -> None:
+    for value in ("2026-13-01", "07-10-2026", "2026-10-7", "yesterday"):
+        response = client.get(WEEK_URL, params={"from": value}, headers=bearer(admin))
+        assert response.status_code == 422, value
+
+
+def test_week_needs_view(client: TestClient, admin: str, grant: Callable[..., None]) -> None:
+    grant(admin, "onboarding.view", False)
+    assert_error(client.get(WEEK_URL, headers=bearer(admin)), 403, "forbidden")
+    assert_error(client.get(WEEK_URL), 403, "forbidden")
+
+
+def test_week_day_boundaries_are_local(client: TestClient, admin: str, data: Data) -> None:
+    airport = data.airport()
+    cycle = data.cycle(airport)
+    monday_late, tuesday_early = at(0, 23.5), at(1, 1 / 6)
+    assert monday_late == datetime(2026, 10, 5, 18, 0, tzinfo=UTC)  # Monday 23:30 IST
+    assert tuesday_early == datetime(2026, 10, 5, 18, 40, tzinfo=UTC)  # Tuesday 00:10 IST, still Monday in UTC
+    data.email(airport, cycle, status="sent", sent_at=monday_late)
+    data.email(airport, cycle, status="sent", sent_at=tuesday_early, sequence_in_cycle=2)
+    data.email(airport, cycle, status="sent", sent_at=at(0, -0.5), sequence_in_cycle=3)  # the Sunday before
+    data.email(airport, cycle, status="sent", sent_at=at(7), sequence_in_cycle=4)  # the Monday after
+    data.commit()
+    assert rows(get_week(client, admin))["requestsSent"] == [1, 1, 0, 0, 0, 0, 0]
+    assert rows(get_week(client, admin, "2026-10-12"))["requestsSent"] == [1, 0, 0, 0, 0, 0, 0]
+    assert rows(get_week(client, admin, "2026-10-04"))["requestsSent"] == [0, 0, 0, 0, 0, 0, 1]
+
+
+def test_week_each_row_counts_only_its_own(client: TestClient, admin: str, data: Data) -> None:
+    airport = data.airport()
+    cycle = data.cycle(airport)
+    # Emails: only sent requests / reminders, failures of any kind.
+    data.email(airport, cycle, status="sent", sent_at=at(0))
+    data.email(airport, cycle, kind="reminder", sequence_in_cycle=None, status="sent", sent_at=at(1))
+    data.email(airport, cycle, kind="reminder", sequence_in_cycle=None, status="sent", sent_at=at(1, 3))
+    data.email(
+        airport,
+        cycle,
+        kind="forward",
+        sequence_in_cycle=None,
+        status="sent",
+        sent_at=at(0),
+        forward_recipient_id=data.recipient(airport).id,
+        forward_inbound_email_id=inbound(data, airport, kind="forward_request", received_at=at(-1)).id,
+    )
+    data.email(airport, cycle, status="unknown", sending_started_at=at(0))
+    data.email(airport, cycle, status="failed", failed_at=at(2))
+    data.email(airport, cycle, kind="reminder", sequence_in_cycle=None, status="failed", failed_at=at(2))
+    # Failed on Wednesday, queued again and sent on Thursday: once in each row, each on its own day.
+    data.email(airport, cycle, status="sent", failed_at=at(2), sent_at=at(3))
+    data.commit()
+    # Replies: auto replies, bounces and others are not replies; unmatched ones count.
+    for kind in ("reply", "forward_request", "auto_reply", "bounce", "other"):
+        inbound(data, airport, kind=kind, received_at=at(4))
+    inbound(data, received_at=at(4))
+    inbound(data, match_status="ambiguous", received_at=at(4))
+    # Answer sets: the form and a parsed reply are submissions, an admin edit is not; every confirmation counts.
+    data.answer_set(airport, channel="hosted_form", parse_method="form", submitted_at=at(5))
+    data.answer_set(airport, submitted_at=at(5), status="rejected", reviewed_at=at(6))
+    data.answer_set(airport, submitted_at=at(5), status="confirmed", version_number=1, reviewed_at=at(6))
+    data.answer_set(
+        airport,
+        channel="admin_edit",
+        parse_method="manual",
+        submitted_at=at(6),
+        status="confirmed",
+        version_number=2,
+        reviewed_at=at(6),
+    )
+    data.answer_set(airport, submitted_at=at(-1), status="confirmed", version_number=3, reviewed_at=at(0))
+    data.commit()
+    assert rows(get_week(client, admin)) == {
+        "requestsSent": [1, 0, 0, 1, 0, 0, 0],
+        "remindersSent": [0, 2, 0, 0, 0, 0, 0],
+        "emailsFailed": [0, 0, 3, 0, 0, 0, 0],
+        "repliesReceived": [0, 0, 0, 0, 4, 0, 0],
+        "answersSubmitted": [0, 0, 0, 0, 0, 3, 0],
+        "answersConfirmed": [1, 0, 0, 0, 0, 0, 2],
+    }
+
+
+def test_week_leaves_out_deleted_airports(client: TestClient, admin: str, data: Data) -> None:
+    gone = data.airport(deleted_at=NOW)
+    cycle = data.cycle(gone)
+    data.email(gone, cycle, status="sent", sent_at=at(0))
+    data.email(gone, cycle, kind="reminder", sequence_in_cycle=None, status="failed", failed_at=at(0))
+    data.answer_set(gone, submitted_at=at(0), status="confirmed", reviewed_at=at(0))
+    data.commit()
+    inbound(data, gone, received_at=at(0))
+    inbound(data, received_at=at(0))  # matched to no airport: counted
+    counts = rows(get_week(client, admin))
+    assert counts.pop("repliesReceived") == [1, 0, 0, 0, 0, 0, 0]
+    assert counts == {key: [0] * 7 for key in counts}
+
+
+def test_week_in_the_future_is_empty(client: TestClient, admin: str, data: Data) -> None:
+    airport = data.airport()
+    data.email(airport, data.cycle(airport), status="sent", sent_at=at(0))
+    data.commit()
+    body = get_week(client, admin, "2026-12-30")
+    assert (body["from"], body["to"], body["today"]) == ("2026-12-28", "2027-01-03", "2026-10-07")
+    assert all(row == {"key": row["key"], "counts": [0] * 7, "total": 0} for row in body["rows"])

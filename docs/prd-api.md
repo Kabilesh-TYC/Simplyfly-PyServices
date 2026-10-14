@@ -2,11 +2,16 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.35 (2026-10-14, decision B71; new endpoint, no schema change)
+
+- §6.2 (new): `GET /dashboard/week?from=YYYY-MM-DD` — one local week (Monday to Sunday in `mailing.timezone`), six
+  activity rows with a count per day and a total, for the dashboard's weekly grid.
 
 ### Changes in v2.3.34 (2026-10-14, decision B70; no schema change)
 
@@ -1025,6 +1030,51 @@ whose `sending_started_at` is in today (local); `windowOpen` per §23.3 window r
 `pausedAirports` = live airports paused; `airports.total` = live airports; `bankWarnings` = accounts with warnings in
 `needs_review` sets; `spentUsd` = sum of `estimated_cost_usd` this local month; `spentInr` = `spentUsd × ai.usd_to_inr`;
 bank spend = sum of `cost_inr` of validations requested this local month.
+
+### 6.2 `GET /dashboard/week` (B71)
+
+`view`. Computed live; separate from §6.1 so moving between weeks does not reload the dashboard. Query: `from` = Date
+(optional; any day, snapped to the Monday of its week; without it the current local week; a future week is allowed and
+gives zeros); not a `YYYY-MM-DD` date → 422. **200**:
+
+```
+DashboardWeek {
+  from: Date,                 # the Monday
+  to: Date,                   # the Sunday
+  today: Date,                # the local today (the client marks it and stops its "next" arrow)
+  timezone: string,           # mailing.timezone
+  days: [Date × 7],           # Monday to Sunday
+  rows: [{ key: string, counts: [int × 7], total: int }]   # counts[i] is days[i]; total = sum of counts
+}
+```
+
+Days are local days in `mailing.timezone` (`clock.day_bounds_utc`), so an email sent at 23:30 IST on a Monday
+(18:00 UTC) counts on Monday and one sent at 00:10 IST on Tuesday (Monday 18:40 UTC) on Tuesday. Rows, always all six
+in this order:
+
+| key | counts | on the local day of |
+|---|---|---|
+| `requestsSent` | `onboarding_emails` kind `request`, status `sent` | `sent_at` |
+| `remindersSent` | kind `reminder`, status `sent` | `sent_at` |
+| `emailsFailed` | emails of any kind with `failed_at` set, whatever their status now | `failed_at` |
+| `repliesReceived` | `onboarding_inbound_emails` kind `reply` or `forward_request` (not `auto_reply`, `bounce`, `other`), any match status | `received_at` |
+| `answersSubmitted` | answer sets with channel `hosted_form` or `email_reply` (from the airport; not `admin_edit`), any status | `submitted_at` |
+| `answersConfirmed` | answer sets with status `confirmed` (review confirm, admin edit, restore) | `reviewed_at` |
+
+Data of deleted airports (`deleted_at` set) is left out of every row; inbound emails matched to no airport still
+count. `emailsFailed` counts a failure on the day it happened even when the email was queued again (§10.5, which keeps
+`failed_at`) and later sent, so that email is in `emailsFailed` on its failure day and in its sent row on its sending
+day; an email that failed again counts once, on its latest failure (`failed_at` is overwritten), as in
+`failedLast7Days` (§6.1). For a parsed reply `submitted_at` is the reply's `received_at` (§23.5). Every confirmation
+sets `reviewed_at` (`answers._confirm`, §11.5; an admin edit or restore is confirmed at once) and a confirmed set never
+changes status, so each confirmed version counts once. The retention job (§23.8) only blanks contents and never deletes
+these rows, so old weeks keep their counts.
+
+One grouped query per row over the week's UTC range, the local day found in SQL from the eight day bounds. Indexes:
+`ix_onboarding_emails_sent` (both sent rows), `ix_onboarding_inbound_emails_match` (every `match_status` listed,
+`received_at` range), `ix_onboarding_answer_sets_status_submitted` (every status listed, `submitted_at` range; for
+`answersConfirmed` the `confirmed` rows, then `reviewed_at`). `failed_at` has no index, so `emailsFailed` reads the
+whole `onboarding_emails` table, as `failedLast7Days` already does (B71).
 
 ---
 

@@ -1,11 +1,12 @@
-"""Dashboard (PRD API §6.1), computed live. Local days and months use setting ``mailing.timezone``."""
+"""Dashboard (PRD API §6.1) and its weekly grid (§6.2), computed live. Local days and months use setting
+``mailing.timezone``."""
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
@@ -23,12 +24,14 @@ from pyservices.modules.onboarding.models import (
     OnboardingInboxState,
     OnboardingRecipient,
 )
+from pyservices.modules.onboarding.options import ANSWER_SET_STATUSES, MATCH_STATUSES
 from pyservices.modules.onboarding.schemas.dashboard import (
     AirportsSummary,
     AiSpend,
     BankValidationSpend,
     ByAnswerStatus,
     Dashboard,
+    DashboardWeek,
     InboxSummary,
     JobSummary,
     MailingSummary,
@@ -36,6 +39,7 @@ from pyservices.modules.onboarding.schemas.dashboard import (
     ReviewSummary,
     SuperadminsSummary,
     Today,
+    WeekRow,
 )
 from pyservices.modules.onboarding.services import mailing as mailing_rules
 from pyservices.modules.onboarding.services import status
@@ -250,4 +254,90 @@ def dashboard(
         superadmins=None if live_admins is None else _superadmins(session, live_admins),
         ai_spend=_ai_spend(session, settings, now) if with_ai_spend else None,
         bank_validation_spend=_bank_spend(session, settings, now) if with_bank_spend else None,
+    )
+
+
+# --- §6.2 the weekly activity grid ---------------------------------------------------------------------------------
+
+AIRPORT_CHANNELS = ("hosted_form", "email_reply")  # answers from the airport; admin_edit sets are not submissions
+REPLY_KINDS = ("reply", "forward_request")  # not auto_reply, bounce, other
+
+
+def _per_day(
+    session: Session, column: Any, bounds: Sequence[datetime], query: Any, *conditions: ColumnElement[bool]
+) -> list[int]:
+    """Counts of ``query``'s rows by the local day of ``column``: one grouped query over the week's UTC range, the day
+    found in SQL from the 8 day bounds (exact across a DST change)."""
+    day = case(*((column < bound, index) for index, bound in enumerate(bounds[1:-1])), else_=len(bounds) - 2)
+    rows = session.execute(
+        query.add_columns(day.label("day"), func.count())
+        .where(column >= bounds[0], column < bounds[-1], *conditions)
+        .group_by("day")
+    ).all()
+    counts = [0] * (len(bounds) - 1)
+    for index, count in rows:
+        counts[index] = count
+    return counts
+
+
+def week(session: Session, settings: Mapping[str, Any], now: datetime, start: date | None) -> DashboardWeek:
+    """§6.2: the local week (Monday to Sunday in ``mailing.timezone``) holding ``start``, else today. Data of deleted
+    airports is left out; replies matched to no airport count."""
+    tz = settings["mailing.timezone"]
+    today = clock.local_date(now, tz)
+    monday = (start or today) - timedelta(days=(start or today).weekday())
+    days = [monday + timedelta(days=offset) for offset in range(7)]
+    bounds = [clock.day_bounds_utc(day, tz)[0] for day in days] + [clock.day_bounds_utc(days[-1], tz)[1]]
+    live = OnboardingAirport.deleted_at.is_(None)
+    email = OnboardingEmail
+    emails = select().select_from(email).join(OnboardingAirport, OnboardingAirport.id == email.airport_id)
+    inbound = OnboardingInboundEmail
+    replies = (
+        select().select_from(inbound).outerjoin(OnboardingAirport, OnboardingAirport.id == inbound.matched_airport_id)
+    )
+    answer_set = OnboardingAnswerSet
+    answer_sets = (
+        select().select_from(answer_set).join(OnboardingAirport, OnboardingAirport.id == answer_set.airport_id)
+    )
+    counts = {
+        "requestsSent": _per_day(
+            session, email.sent_at, bounds, emails, live, email.kind == "request", email.status == "sent"
+        ),
+        "remindersSent": _per_day(
+            session, email.sent_at, bounds, emails, live, email.kind == "reminder", email.status == "sent"
+        ),
+        # Every failure on its day, whatever the email's status now: a failed email queued again keeps ``failed_at``,
+        # so one that failed and was later sent counts here and in its sent row (as failedLast7Days, §6.1).
+        "emailsFailed": _per_day(session, email.failed_at, bounds, emails, live),
+        "repliesReceived": _per_day(
+            session,
+            inbound.received_at,
+            bounds,
+            replies,
+            inbound.kind.in_(REPLY_KINDS),
+            or_(inbound.matched_airport_id.is_(None), live),
+            inbound.match_status.in_(MATCH_STATUSES),  # every status: lets ix_onboarding_inbound_emails_match range
+        ),
+        "answersSubmitted": _per_day(
+            session,
+            answer_set.submitted_at,
+            bounds,
+            answer_sets,
+            live,
+            answer_set.channel.in_(AIRPORT_CHANNELS),
+            answer_set.status.in_(ANSWER_SET_STATUSES),  # every status: ix_onboarding_answer_sets_status_submitted
+        ),
+        # A set is confirmed once (review confirm or admin edit / restore, both through answers._confirm, which sets
+        # reviewed_at); a confirmed set never changes status again.
+        "answersConfirmed": _per_day(
+            session, answer_set.reviewed_at, bounds, answer_sets, live, answer_set.status == "confirmed"
+        ),
+    }
+    return DashboardWeek(
+        from_=days[0].isoformat(),
+        to=days[-1].isoformat(),
+        today=today.isoformat(),
+        timezone=tz,
+        days=[day.isoformat() for day in days],
+        rows=[WeekRow(key=key, counts=values, total=sum(values)) for key, values in counts.items()],
     )
