@@ -259,7 +259,7 @@ def dashboard(
 
 # --- §6.2 the weekly activity grid ---------------------------------------------------------------------------------
 
-AIRPORT_CHANNELS = ("hosted_form", "email_reply")  # answers from the airport; admin_edit sets are not submissions
+AIRPORT_CHANNELS = ("hosted_form", "email_reply", "zoho_form")  # from the airport (B73); admin_edit is not
 REPLY_KINDS = ("reply", "forward_request")  # not auto_reply, bounce, other
 
 

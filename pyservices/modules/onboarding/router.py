@@ -22,6 +22,7 @@ from pyservices.modules.onboarding.routers import (
     replies,
     settings,
     usage,
+    zoho_forms,
 )
 
 # Mounted at /api/v1/onboarding; includes the group routers (PRD API §2).
@@ -48,8 +49,10 @@ gated.include_router(permissions.router)
 gated.include_router(settings.router)
 gated.include_router(usage.router)
 gated.include_router(exports.router)
+gated.include_router(zoho_forms.router)  # §21a.2-§21a.4 (B73)
 
 router.include_router(platform.router)  # §5.3 /my-permissions is not gated; /meta has its own require("view")
 router.include_router(gated)
 router.include_router(bank.webhook_router)  # §12.10: no login dependency (B40)
 router.include_router(public_form.router)  # §21: no login; the token in the path is the key
+router.include_router(zoho_forms.webhook_router)  # §21a.1: no login; the shared secret is the check (B73)

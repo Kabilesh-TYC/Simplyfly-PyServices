@@ -503,7 +503,11 @@ def start_cycle_now(
     (admin, ``ignoreWindow``), clears ``next_send_*``."""
     from pyservices.modules.onboarding.services import status
     from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
-    from pyservices.modules.onboarding.services.emails import queue_email, require_company_details
+    from pyservices.modules.onboarding.services.emails import (
+        queue_email,
+        require_company_details,
+        require_template_ready,
+    )
 
     airport = lock_airport(session, airport_id)
     if not airport.is_active or not airport.email_contactable:
@@ -521,6 +525,7 @@ def start_cycle_now(
     if over_daily_limit(session, counts, settings, now):
         raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
     require_company_details(company)
+    require_template_ready(settings)  # B74
     cycle = create_cycle(session, airport, user_id, now)
     email = queue_email(
         session,
@@ -557,7 +562,12 @@ def send_reminder(
     from pyservices.modules.onboarding.jobs.scheduler import reminder_limit_applies
     from pyservices.modules.onboarding.services import status
     from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
-    from pyservices.modules.onboarding.services.emails import CYCLE_EMAIL_KINDS, queue_email, require_company_details
+    from pyservices.modules.onboarding.services.emails import (
+        CYCLE_EMAIL_KINDS,
+        queue_email,
+        require_company_details,
+        require_template_ready,
+    )
 
     airport = lock_airport(session, airport_id)
     cycle = open_cycle_of(session, airport.id, for_update=True)
@@ -585,6 +595,7 @@ def send_reminder(
     if over_daily_limit(session, counts, settings, now):
         raise HttpError(409, "daily_limit", "Today's sending limit would be exceeded.")
     require_company_details(company)
+    require_template_ready(settings)  # B74
     email = queue_email(
         session,
         kind="reminder",

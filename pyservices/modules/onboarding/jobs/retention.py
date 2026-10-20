@@ -6,6 +6,8 @@ Batches of 500, one commit per batch, in this order:
 2. ``core_files`` past ``delete_after`` that still have content: ``FileService.delete_content`` (unused attachments,
    form uploads after 1 day, raw emails);
 3. answer sets past ``raw_payload_delete_after``: ``raw_payload_enc = NULL``, ``raw_payload_deleted_at``;
+   3a. Zoho Forms deliveries past ``payload_delete_after`` (B73; never assigned, the others have no payload left):
+   ``payload_enc = NULL``, ``payload_deleted_at``;
 4. ``core_change_set_ips`` past ``delete_after``: deleted;
 5. ``core_job_runs`` older than 180 days: deleted.
 
@@ -26,12 +28,19 @@ from pyservices.core.config import Settings
 from pyservices.core.jobs import JobContext
 from pyservices.core.models.core import CoreChangeSetIp, CoreFile, CoreJobRun
 from pyservices.core.storage import FileService, get_blob_store
-from pyservices.modules.onboarding.models import OnboardingAnswerSet, OnboardingInboundEmail
+from pyservices.modules.onboarding.models import OnboardingAnswerSet, OnboardingInboundEmail, OnboardingZohoSubmission
 
 MODULE = "onboarding"
 BATCH = 500
 JOB_RUN_RETENTION = timedelta(days=180)
-SUMMARY_KEYS = ("replyContentsDeleted", "filesDeleted", "rawPayloadsDeleted", "ipAddressesDeleted", "jobRunsDeleted")
+SUMMARY_KEYS = (
+    "replyContentsDeleted",
+    "filesDeleted",
+    "rawPayloadsDeleted",
+    "zohoPayloadsDeleted",
+    "ipAddressesDeleted",
+    "jobRunsDeleted",
+)
 
 
 def _newest_set_not_in_review() -> ColumnElement[bool]:
@@ -71,6 +80,7 @@ class Retention:
             "replyContentsDeleted": _batches(session, self.reply_contents),
             "filesDeleted": _batches(session, self.file_contents),
             "rawPayloadsDeleted": _batches(session, self.raw_payloads),
+            "zohoPayloadsDeleted": _batches(session, self.zoho_payloads),
             "ipAddressesDeleted": _batches(session, self.ip_addresses),
             "jobRunsDeleted": _batches(session, self.job_runs),
         }
@@ -141,6 +151,26 @@ class Retention:
         for row in rows:
             row.raw_payload_enc = None
             row.raw_payload_deleted_at = self.now
+        self.session.flush()
+        return len(rows)
+
+    def zoho_payloads(self) -> int:
+        """Step 3a (B73)."""
+        rows = self.session.scalars(
+            select(OnboardingZohoSubmission)
+            .where(
+                OnboardingZohoSubmission.payload_delete_after <= self.now,
+                OnboardingZohoSubmission.payload_enc.is_not(None),
+            )
+            .order_by(OnboardingZohoSubmission.id)
+            .limit(BATCH)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+        for row in rows:
+            row.payload_enc = None
+            row.enc_key_id = None
+            row.payload_deleted_at = self.now
         self.session.flush()
         return len(rows)
 

@@ -1,0 +1,5 @@
+{#- B73: the link to the Zoho Forms questionnaire (with this email's reference), when `zoho_form_url` is set.
+    Expects the `.zoho-hint` style in the template's `extra_styles`. -#}
+{% if zoho_form_url %}
+            <p class="zoho-hint">Prefer a web form? <a class="zoho-link" href="{{ zoho_form_url }}" target="_blank">Fill in the Online Form</a> instead &mdash; it asks the same questions.</p>
+{% endif %}

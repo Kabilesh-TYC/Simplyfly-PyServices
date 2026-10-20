@@ -370,3 +370,19 @@ def test_step4_queues_nothing_without_company_details(
     assert db_session.scalar(select(func.count()).where(OnboardingCycle.airport_id == airport.id)) == 0
     assert any(record.message == "scheduler_company_details_missing" for record in caplog.records)
     summary(_run(db_session, "scheduler", partial(scheduler.run, company=COMPANY)), airportsChecked=1, cyclesStarted=1)
+
+
+def test_step4_queues_nothing_with_the_zoho_template_and_no_link(
+    data: Data, db_session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    """B74: as O19 — with template.active = zoho the send stays due until zoho_forms.form_url is set."""
+    airport = ready(data)
+    data.setting("template.active", "zoho")
+    with caplog.at_level(logging.WARNING):
+        summary(_run(db_session, "scheduler", partial(scheduler.run, company=COMPANY)), airportsChecked=1)
+    assert emails_of(db_session, airport) == []
+    assert any(record.message == "scheduler_zoho_form_url_missing" for record in caplog.records)
+    data.setting("zoho_forms.form_url", "https://forms.zohopublic.in/example/form/Test/formperma/abc")
+    summary(_run(db_session, "scheduler", partial(scheduler.run, company=COMPANY)), airportsChecked=1, cyclesStarted=1)
+    [email] = emails_of(db_session, airport)
+    assert email.template_key == "zoho" and "zohoFormUrl" in email.render_context

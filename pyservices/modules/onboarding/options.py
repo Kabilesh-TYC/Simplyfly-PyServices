@@ -71,7 +71,7 @@ EMAIL_STATUSES = (  # ck_oe_status
 CYCLE_PURPOSES = ("first_request", "revalidation")  # ck_ocy_purpose
 CYCLE_STATUSES = ("awaiting_answer", "answer_received", "closed", "no_response", "cancelled")  # ck_ocy_status
 ANSWER_SET_STATUSES = ("needs_review", "confirmed", "rejected")  # ck_oas_status
-CHANNELS = ("hosted_form", "email_reply", "admin_edit")  # ck_oas_channel
+CHANNELS = ("hosted_form", "email_reply", "admin_edit", "zoho_form")  # ck_oas_channel (zoho_form: B73)
 PARSE_METHODS = ("form", "rules", "rules_ai", "manual")  # ck_oas_parse_method
 VALIDATION_STATUSES = (  # ck_oba_validation_status
     "not_validated",
@@ -137,6 +137,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "designations": {"apd": "Airport Director (APD)", "terminal_manager": "Terminal Manager", "other": "Other"},
     "mailRoles": {"to": "To", "cc": "CC", "none": "Not included"},
+    "channels": {"zoho_form": "Zoho Forms"},  # B73
 }
 
 # Meta key -> values, in the order of the Meta schema.

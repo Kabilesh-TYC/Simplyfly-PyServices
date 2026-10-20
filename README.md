@@ -72,7 +72,7 @@ With `LOG_FORMAT=json` both are JSON lines with UTC times.
 
 PyServices uses MySQL 8.0.16 or later, its own database `pyservices`, and reads six columns of Node's `Admins` table
 for logins (nothing else of Node). The databases and users are created once, by hand, with the SQL below. The tables
-are not created by hand: `uv run alembic upgrade head` creates them (27 tables and 6 history triggers) from the
+are not created by hand: `uv run alembic upgrade head` creates them (28 tables and 6 history triggers) from the
 migrations.
 
 | Database | What it is |
@@ -400,6 +400,34 @@ The token is the only credential for the capture URL, because an email form can'
 exist only when dev routes are mounted (`ENVIRONMENT=development` and `DEV_API_KEY` set). Otherwise they
 return 404, and there is no database behind them. The real submission endpoint comes later, with the data
 model.
+
+## Zoho Forms (B73)
+
+Airports can also answer on a Zoho Forms questionnaire (India data centre). Zoho posts each new entry to
+`POST /api/v1/onboarding/webhooks/zoho-forms`; PyServices stores it, matches it to the email by its reference and
+creates an answer set (channel `zoho_form`) for review. Entries that match nothing are listed at
+`GET /api/v1/onboarding/zoho-submissions` and assigned with `POST .../zoho-submissions/{id}/assign`. Full rules:
+`docs/prd-api.md` §21a.
+
+Set-up:
+
+1. `.env`: `ZOHO_FORMS_WEBHOOK_SECRET=` a random value of at least 32 characters
+   (`python -c "import secrets; print(secrets.token_urlsafe(32))"`). Without it the webhook answers 404.
+2. In the Zoho form: a hidden field with the field alias `ref`; every other field's webhook parameter name is the
+   hosted form's field name (the table in "Form field names" below, extra numbered slots such as `gha_3_email`
+   allowed); file uploads `<question key>_file` (`slot_format_file`, `bank_aai_ans_file`,
+   `bank_landing_parking_housing_file`, `other_agency_fees_file`); the respondent's email `submitted_by_email`;
+   Zoho's "Added Time" `zoho_added_time` (optional). Leave out IP address and similar system fields.
+3. Zoho → Integrations → Webhooks: URL `https://<host>/api/v1/onboarding/webhooks/zoho-forms`, content type
+   `multipart/form-data` (the only type that carries the files), header `X-Zoho-Secret` = the secret.
+4. Settings: `zoho_forms.form_url` = the form's public link (`https://forms.zohopublic.in/…`), and "How airports
+   answer" (`template.active`) = `zoho`. New requests and reminders then use the Zoho Forms email, whose buttons
+   open the form with `?ref=<the email's reference>`. The other two choices (`reply`, `link`) never link to Zoho.
+5. nginx: allow bodies up to 26 MB on this path. Zoho does not sign deliveries and its sending addresses are not
+   always the published ones, so the secret is the check.
+
+Local test: run the API on the forwarded port (for example a VS Code public port forward of 8090, with the extra
+header `X-Tunnel-Skip-AntiPhishing-Page: true` in Zoho) and submit a test entry with invented data only.
 
 ## Add a module
 

@@ -2,11 +2,28 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.38 (2026-10-20, decision B74; no schema change)
+
+- §24.1-§24.3: template `zoho` v1 — `template.active` chooses `reply`, `link` or `zoho`; only `zoho` emails get
+  `render_context.zohoFormUrl` and link to Zoho (B73's extra line is no longer used).
+- §9.6 / §9.8: 409 `zoho_form_url_missing` with `template.active = zoho` and no usable `zoho_forms.form_url`.
+  §23.2 step 4: nothing queued meanwhile, one WARNING `scheduler_zoho_form_url_missing` per run.
+
+### Changes in v2.3.37 (2026-10-16, decision B73; DB PRD v2.3.9, migration `0004`)
+
+- §21a (new): Zoho Forms — `POST /webhooks/zoho-forms` (secret header, multipart, stored first, matched by the email's
+  reply token in `ref`, answer set `zoho_form` / `form`) and `GET /zoho-submissions`, `GET /zoho-submissions/{id}`,
+  `POST /zoho-submissions/{id}/assign`.
+- §24.1-§24.3: template versions reply 3, forward 2, link 2 with the Zoho Forms link (setting `zoho_forms.form_url`);
+  `render_context.zohoFormUrl`.
+- §5.4: channel `zoho_form` labelled "Zoho Forms". §6.2: `answersSubmitted` counts `zoho_form` too. §23.8: retention
+  step 3a. §23.9: re-encryption of the Zoho payloads. §2: `ZOHO_FORMS_WEBHOOK_SECRET`.
 
 ### Changes in v2.3.36 (2026-10-14, decision B72; Frontend only, no endpoint or schema change)
 
@@ -403,10 +420,10 @@ pyservices/modules/onboarding/
   router.py                            # includes the group routers below
   routers/platform.py, dashboard.py, airports.py, recipients.py, mailing.py, emails.py, answers.py, bank.py,
           files.py, replies.py, history.py, permissions.py, settings.py, usage.py, imports.py, exports.py,
-          public_form.py, jobs.py
+          public_form.py, jobs.py, zoho_forms.py (B73, §21a)
   schemas/  (pydantic request/response models, one file per router)
   services/ airports.py, recipients.py, mailing.py, status.py, emails.py, answers.py, bank.py, replies.py,
-            history_views.py, restore.py, imports.py, exports.py, public_form.py, dashboard.py
+            history_views.py, restore.py, imports.py, exports.py, public_form.py, dashboard.py, zoho_forms.py
   jobs/     scheduler.py, sender.py, inbox_reader.py, parsing.py, matching.py, bank_validation.py,
             retention.py, reencryption.py
   bank/     base.py (BankVerifier, VerificationResult), manual.py, fake.py, ifsc.py (IfscLookup)
@@ -422,7 +439,8 @@ Configuration (`core/config.py` + `.env.example`, values never logged). **Alread
 `MAIL_FILE_DIR`, `ONBOARDING_*` (company details, class `OnboardingSettings` in `modules/onboarding/settings.py`).
 **Add:** the DB PRD §3 keys and `IMAP_HOST` (default `imap.gmail.com`), `IMAP_PORT` (993), `IMAP_USERNAME`,
 `IMAP_PASSWORD` (both default to the SMTP values), `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `IFSC_DATA_FILE` (optional
-path). Every new key is optional in `Settings` and checked where it is used (`ConfigMissing`, DB §3, B16), so existing
+path), `ZOHO_FORMS_WEBHOOK_SECRET` (B73, §21a.1: `SecretStr`, at least 32 printable ASCII characters without
+spaces, checked by `check_settings`; not set = the Zoho webhook answers 404). Every new key is optional in `Settings` and checked where it is used (`ConfigMissing`, DB §3, B16), so existing
 code and tests that build `Settings(_env_file=None, …)` without them keep working.
 
 Questionnaire versions (D13 as refined by B8): one module per version under `questions/` (`v3.py` today); a wording
@@ -861,7 +879,7 @@ BankValidation {
 ```
 Attachment {
   id: Id, originalFilename: string, contentType: string, sizeBytes: int, scanStatus: string,
-  source: "form_upload"|"email_attachment", questionKey: string?, answerSetId: Id?, inboundEmailId: Id?,
+  source: "form_upload"|"email_attachment"|"zoho_upload", questionKey: string?, answerSetId: Id?, inboundEmailId: Id?,
   deleteAfter: DateTime?, contentDeleted: bool, createdAt: DateTime, lockVersion: int
 }
 ReplyListItem {
@@ -998,6 +1016,7 @@ the section's intro text in that module, used verbatim by the form page §21.1) 
   charges", "Other agency fees".
 - operatorTypes: AAI, Private, State government, Public sector, Defence, Civil–defence joint, Other. designations:
   "Airport Director (APD)", "Terminal Manager", "Other". mailRoles: To, CC, "Not included".
+- channels: `zoho_form` "Zoho Forms" (B73; the others use the rule below).
 - All other labels: the value with `_` replaced by a space and the first letter capitalised (`awaiting_answer` →
   "Awaiting answer").
 
@@ -1063,7 +1082,7 @@ in this order:
 | `remindersSent` | kind `reminder`, status `sent` | `sent_at` |
 | `emailsFailed` | emails of any kind with `failed_at` set, whatever their status now | `failed_at` |
 | `repliesReceived` | `onboarding_inbound_emails` kind `reply` or `forward_request` (not `auto_reply`, `bounce`, `other`), any match status | `received_at` |
-| `answersSubmitted` | answer sets with channel `hosted_form` or `email_reply` (from the airport; not `admin_edit`), any status | `submitted_at` |
+| `answersSubmitted` | answer sets with channel `hosted_form`, `email_reply` or `zoho_form` (from the airport, B73; not `admin_edit`), any status | `submitted_at` |
 | `answersConfirmed` | answer sets with status `confirmed` (review confirm, admin edit, restore) | `reviewed_at` |
 
 Data of deleted airports (`deleted_at` set) is left out of every row; inbound emails matched to no airport still
@@ -2171,6 +2190,99 @@ questionKey: string }] (≤ 20), submittedByEmail?: Email }` (rules of §11.1; `
 
 ---
 
+## 21a. Group 17a — Zoho Forms (B73)
+
+The airport may answer on a Zoho Forms questionnaire instead (India data centre). Zoho posts every **new** entry once
+(never edits; a failed delivery is re-pushed by hand at most twice, so delivery is idempotent). Code:
+`routers/zoho_forms.py`, `schemas/zoho_forms.py`, `services/zoho_forms.py`; table DB §8.17.
+
+**Zoho set-up (by hand, documented in the README):** each field's webhook parameter name is the hosted form's field
+name of `questions/v3.py` (`slot_format`, `slot_request_email_<n>`, `slot_followup_phone_<n>`, `aocc_<n>_email|phone`,
+`landing_parking_restrictions`, `atc_email|phone`, `satco_email|phone`, `security_team_required`,
+`security_<n>_name|email|phone`, `gha|catering|mro_<n>_name|email|phone`, `bank_aai_ans_<field>`,
+`bank_landing_parking_housing_<field>`, `other_agency_fees_<n>_<field>` with field `account_name`, `bank_name`,
+`account_number`, `ifsc`, `billing_email`, `fee_description` (4.3 only), files `<question key>_file`); a hidden field
+with alias `ref`; `submitted_by_email`; Zoho's "Added Time" as `zoho_added_time` (kept in the payload only). Content
+type `multipart/form-data`; header `X-Zoho-Secret: <ZOHO_FORMS_WEBHOOK_SECRET>`. nginx: `client_max_body_size 26m`
+on this path (A9's 6 MB elsewhere); an allow-list, if any, uses Zoho's address ranges (B73).
+
+### 21a.1 `POST /webhooks/zoho-forms` — no login
+
+Checks before anything is read or written: `ZOHO_FORMS_WEBHOOK_SECRET` not set → 404; header `X-Zoho-Secret` missing
+or different (`hmac.compare_digest`) → 403 (WARNING `zoho_webhook_forbidden`, no value); declared body > 26 MiB → 413;
+not `multipart/form-data` or unreadable → 422 `validation_failed` (field `body`). At most 20 files and 500 fields; a
+repeated text name is joined with `", "`. **Effects (one transaction; the caller commits):**
+
+1. `entry_hash` = SHA-256 of the sorted text fields and each file's (field, filename, SHA-256 of the bytes); a row
+   with it exists → **200** `{status: "duplicate"}`, nothing written.
+2. Files: empty parts skipped; > 5 MiB → warning `file_too_large`, not PDF / PNG / JPEG by content →
+   `file_type_refused` (not stored); others `FileService.save(purpose='attachment', key_folder=
+   f"zoho-submissions/{id}", delete_after=now + 180 d)`; question = `<question key>_file[_<n>]` of a question with
+   attachments, else NULL + warning `file_question_unknown`.
+3. The row (`onboarding_zoho_submissions`): `received_at = now`, status `unmatched`, `submitted_by_email` (if a valid
+   address), `files` `[{fileId, questionKey}]`, `unknown_fields` (names), `warnings` (codes, sorted, distinct),
+   `payload_enc` = `{"fields": {...}, "files": [{field, filename, sizeBytes}]}` encrypted, `payload_delete_after =
+   now + 180 d`.
+4. Matching: `ref` trimmed and lowercased; empty → `error = 'ref_missing'`; not `^[0-9a-f]{20}$` or no email with
+   `reply_token_hash = token_hash(ref)`, kind `request` / `reminder` / `forward`, status `sent` / `unknown` →
+   `ref_unknown`; the airport deleted → `airport_deleted`. Expired links are accepted (late answers, D14).
+5. Matched, in a **savepoint**: lock order (§3.6) airport, the email's cycle (else the open cycle), the email; the
+   answer set as §21a.5 with recorder `airport_submission`, actor `Actor(type="airport")` (B3), timeline airport,
+   related the new set; `matched_by = 'ref'`, `airport_id`, `email_id`. Any exception → the savepoint is rolled back,
+   status `failed`, `error` = the exception class name (logged with the row id only).
+6. **200** `{status: "answer_set_created" | "unmatched" | "no_answers" | "failed"}` — always 200 once stored, so Zoho
+   does not report it as failed; a person assigns it (§21a.4). INFO `zoho_submission_received` (id, status, error,
+   file and unknown-field counts; never values).
+
+**Mapping** (`map_fields`, pure; the Zoho form is not pre-filled, so values are taken as a reply's, §23.5 step 6):
+empty values are no answer; yes / no answer keys: `yes`/`y`/`true`, `no`/`n`/`false` (any case), else empty + `low` +
+`yes_no_unrecognised`; text answer over its §4.6 length → empty + `low` + `text_too_long`; contacts per (category,
+slot) in slot order, positions 1…n: email / phone checked with the §3.1 rules (invalid → dropped, `email_dropped` /
+`phone_dropped`), organisation ≤ 200 and person ≤ 150 characters, a contact failing `contact_rule_error` dropped
+(`contact_dropped`), beyond 10 per category dropped (`contact_limit`), each affected category `low`; bank accounts per
+purpose in slot order, positions 1…n, beyond the §4.6 limit dropped (`account_limit`, the kept ones `low`); holder,
+branch and fee description ≤ 800 bytes, account number and IFSC via the §11.1 normalisers, billing email §3.1 (invalid
+→ empty, `bank_value_dropped` / `email_dropped`, account `low`). `field_meta` `form` / `high` (or `low`) for every
+answer key, `contacts.<category>` and `bank.<purpose>.<position>` with a value. Any other non-empty name →
+`unknown_fields` (+ `unknown_fields` warning); never `extra_answers`.
+
+### 21a.2 `GET /zoho-submissions` — `view`
+
+Query `status` (comma list of `answer_set_created`, `unmatched`, `no_answers`, `failed`; default `unmatched,failed`),
+`airportId`, `sort` `-receivedAt` (default) | `receivedAt`, `page`, `limit`; rows of deleted airports only with
+`records.delete`. **200** `Page<ZohoSubmissionItem>`:
+
+```
+ZohoSubmissionItem { id, receivedAt, status, error: string?, matchedBy: "ref"|"admin"?, matchedByUser: UserRef?,
+  airport: AirportRef?, emailId: Id?, answerSetId: Id?, submittedByEmail: string?, files: [{ fileId, questionKey? }],
+  unknownFields: string[], warnings: string[], payloadDeleted: bool, lockVersion: int }
+```
+
+### 21a.3 `GET /zoho-submissions/{id}` — `view`
+
+**200** `ZohoSubmissionItem`; unknown or hidden (deleted airport) → 404.
+
+### 21a.4 `POST /zoho-submissions/{id}/assign` — `replies.match`
+
+Body `{ airportId: Id, reason: string, lockVersion: int }`. Lock order: the airport (live, else 404), its open cycle,
+the row; stale `lockVersion` → 409 `stale`; status not `unmatched` / `failed` → 409 `wrong_state`; payload deleted →
+410 `content_deleted`; nothing to create (no answer and no file) → 409 `wrong_state`. Then the answer set as §21a.5 for
+that airport (open cycle, no email), `matched_by = 'admin'`, `matched_by_user_id`, one `admin_edit` change set with the
+reason (related the new set) that also records the row's `status`, `matched_by`, `airport_id`, `answer_set_id`,
+`error`. **200** `ZohoSubmissionItem`.
+
+### 21a.5 The answer set of a delivery
+
+Nothing found (no question with a value, `found_questions`) and no file → status `no_answers`, no set. Else: earlier
+`needs_review` sets of the airport with channel `zoho_form` → rejected `replaced by a newer submission` (as §21.4);
+carry-over (B13, §23.5) from the current set; `create_answer_set` with `channel='zoho_form'`, `parse_method='form'`,
+`submitted_at = received_at`, `submitted_by_email`, `raw_payload` = the payload text; each stored file → an
+`onboarding_attachments` row (`zoho_upload`, its `questionKey`), `core_files.delete_after = NULL`; the row gets status
+`answer_set_created`, `answer_set_id`, and its own payload removed (`payload_enc = NULL`, `payload_deleted_at = now`:
+the answer set keeps it). `carried_questions` (B37) treats `zoho_form` like `email_reply`.
+
+---
+
 ## 22. Group 18 — Dev, and jobs
 
 **Dev (existing, unchanged; mounted only when `ENVIRONMENT=development`, each needs header `X-Dev-Key` =
@@ -2646,7 +2758,9 @@ Batches of 500, commit per batch. **Evidence under review is kept (B17):** steps
 confirmed or rejected. (1) inbound emails past `content_delete_after`: bodies NULL, raw file content deleted,
 `content_deleted_at`; (2) `core_files` past `delete_after` with content: `delete_content` (unused attachments, form
 uploads after 1 day, raw emails); (3) answer sets past `raw_payload_delete_after`: `raw_payload_enc = NULL`,
-`raw_payload_deleted_at`; (4) `DELETE` `core_change_set_ips` past `delete_after`; (5) `DELETE` `core_job_runs` older than
+`raw_payload_deleted_at`; (3a, B73) Zoho deliveries past `payload_delete_after` with a payload: `payload_enc =
+NULL`, `enc_key_id = NULL`, `payload_deleted_at` (summary `zohoPayloadsDeleted`); (4) `DELETE` `core_change_set_ips`
+past `delete_after`; (5) `DELETE` `core_job_runs` older than
 180 days. Counts go to the run summary; no history entries (operational deletions; the rows' timestamps show them).
 
 Attachment file lifecycle: arrival → `delete_after = +180 d`; linked to a `needs_review` set → NULL; set rejected →
@@ -2654,8 +2768,8 @@ Attachment file lifecycle: arrival → `delete_after = +180 d`; linked to a `nee
 
 ### 23.9 Re-encryption (manual)
 
-For bank accounts, bank validations, answer sets (raw payload), inbound emails (bodies), `core_field_change_secrets`
-and `core_files`: rows whose `enc_key_id` ≠ the current key → decrypt and re-encrypt every encrypted column (files via
+For bank accounts, bank validations, answer sets (raw payload), inbound emails (bodies), Zoho deliveries (payload,
+B73; summary `zohoSubmissions`), `core_field_change_secrets` and `core_files`: rows whose `enc_key_id` ≠ the current key → decrypt and re-encrypt every encrypted column (files via
 `FileService.reencrypt`), set `enc_key_id`. Bank accounts whose `hmac_key_id` ≠ the current HMAC key → recompute the
 HMAC from the decrypted values. Batches of 200, commit per batch; counts in the summary; no `lock_version`, no history.
 
@@ -2673,8 +2787,10 @@ link_validity_days` (provisional; the sender resets it at every attempt); `messa
 f"<{uuid4().hex}@pyservices.simplyfly>"` (once, never changed); `status` `queued` (`queued_at=now`) or `awaiting_approval` for notices;
 `settings_snapshot` = all `mailing.*`, `reminders.*`, `template.active` values + `ignoreWindow`.
 
-`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2"}, "link": {"1": "email/onboarding_link.html.j2"},
-"bank_notice": {"1": "email/bank_notice.html.j2"}}` — a released version's file is never edited (copy to a new file
+`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2", "3": "email/onboarding_reply_3.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2"}, "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},
+"zoho": {"1": "email/onboarding_zoho.html.j2"}, "bank_notice": {"1": "email/bank_notice.html.j2"}}` (B73: reply 3,
+forward 2, link 2 = the previous version plus an optional Zoho line, shown only when `zohoFormUrl` is in the
+context, which B74 sets for `zoho` emails only; B74: `zoho` 1 = the link email with its buttons on Zoho, §24.3) — a released version's file is never edited (copy to a new file
 and add a version).
 
 `template_key`/`template_version` are **recorded only** (E3): no business logic branches on them — the scheduler,
@@ -2690,6 +2806,10 @@ file to render).
   `accounts: [{ bankAccountId, purpose, purposeLabel, position, problem: "invalid"|"name_mismatch"|"error",
   accountEnding: "4321", ifscMasked: "SBIN0••••••" }]`.
 `questionnaireVersion` = `questions.CURRENT.QUESTIONNAIRE_VERSION` at queue time (both kinds).
+B74: a request or reminder with `template_key = zoho` also gets `zohoFormUrl` = setting `zoho_forms.form_url`
+(an `https://` URL without spaces; checked before queueing, §9.6 / §9.8 / §23.2 → `zoho_form_url_missing`; a
+malformed value is logged as WARNING `zoho_form_url_invalid`, key only); it holds no token. Other templates never
+get it.
 Never tokens, URLs with tokens, or the `+onb-` address.
 
 ### 24.3 Rendering and sending
@@ -2704,6 +2824,13 @@ adds `forwardedBy` (the forward request's sender, `Name (address)` or the addres
 the greeting: "You are receiving this email because <forwardedBy> asked us to send our request to you as the
 right person to answer it. We are writing to you at their request."
 
+- **B73 / B74 (v2.3.38):** when `render_context.zohoFormUrl` is set (`zoho` emails), `zoho_form_url` = that URL
+  with `ref=<reply_token>` added to its query (an existing `ref` replaced; the sender passes the reply token, a
+  render without it raises). The `zoho` template (`email/onboarding_zoho.html.j2`) = the link template with both
+  "Submit Airport Details" buttons on `zoho_form_url` (the variant refuses to render without it). B73's line,
+  now only in the two test emails of 2026-10-17 — reply 3, forward 2 and link 2 show under their buttons: "Prefer a web form? **Fill in the Online Form**
+  instead — it asks the same questions." (`partials/zoho_link.html.j2`; draft wording, client approval needed).
+  The preview puts `https://••••` in its place.
 - `form_url = f"{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}"`;
   `reply_to = plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, f"onb-{reply_token}")` (existing `core.addressing`).
 - request/reminder: existing `render_onboarding_email(variant=template_key, OnboardingEmailContext(...))` with the
@@ -2791,6 +2918,16 @@ Message-ID across folders, auto-reply never creates a set, bounce marks recipien
 quoted text cut, HTML-only reply, "none available" flags, nothing found); AI (masking round trip, budget skip, cost
 maths, nothing stored); bank (carry-over same/other airport, IFSC found/not found/unavailable, provider valid /
 name mismatch / pending + webhook, budget skip, notice drafted once per set); retention; re-encryption with two keys.
+
+**Zoho Forms (B73, `tests/api/test_zoho_forms.py`):** the mapping of the configured field names, extra numbered
+slots, invalid values left empty and `low` (codes only), limits and unknown names; the webhook's 404 without the
+secret, 403 for a missing or wrong header (nothing written), 422 for a body that is not multipart; a matched delivery
+(set `zoho_form` / `form`, cycle `answer_received`, `zoho_upload` attachments with their question, refused file type,
+payload moved to the set, one `airport_submission` change set without personal data); a re-push → `duplicate`; a newer
+entry replaces the pending Zoho set only; carry-over; `unmatched` for each `ref` error (files kept +180 days);
+`no_answers`; an exception → `failed`; list, detail and assign (409 `stale` / `wrong_state`, 404, 422, 403, 410
+after retention, the history rows); the Zoho link in a queued email (rendered with `ref`, preview placeholder, no
+link without or with a malformed setting); retention step 3a; re-encryption of the payload.
 
 **v2.1 rules (each its own test):**
 - B2: restore preview and restore of a `core_settings`, `core_admin_permissions` or `core_permission_defaults` field

@@ -1,0 +1,22 @@
+{#- Link variant, version 2 (B73): version 1 (letter + question list + links to the hosted form) plus the Zoho
+    Forms link of partials/zoho_link.html.j2 under the first button when `zoho_form_url` is set. -#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block preheader %}Showcase {{ airport_name }} to the world's premium business aviation operators — a one-time data submission for the Simplyfly Global Portal.{% endblock %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block extra_styles %}
+.zoho-hint { margin: 12px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.zoho-link { color: {{ colors.saffron }}; font-weight: bold; }
+{% endblock %}
+{% block content %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% call ui.row() %}
+{{ ui.button(form_url, "Submit Airport Details") }}
+{% include "email/partials/zoho_link.html.j2" %}
+{% endcall %}
+{% include "email/partials/questions_list.html.j2" %}
+{% with cta_label = "Submit Airport Details" %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

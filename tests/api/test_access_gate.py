@@ -53,6 +53,7 @@ UNGATED = {
     ("GET", "/my-permissions"),
     ("GET", "/meta"),
     ("POST", "/webhooks/bank-validation/{provider}"),
+    ("POST", "/webhooks/zoho-forms"),  # B73: the shared secret is the check
     ("GET", "/public/forms/{token}"),
     ("GET", "/public/forms/{token}/data"),
     ("POST", "/public/forms/{token}/files"),

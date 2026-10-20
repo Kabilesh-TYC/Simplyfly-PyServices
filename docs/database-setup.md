@@ -85,7 +85,7 @@ HMAC_KEYS=<see below>
 uv run alembic upgrade head
 ```
 
-This creates 27 tables and 6 history triggers in `pyservices`, using `MIGRATION_DATABASE_URL` (root). Run it:
+This creates 28 tables and 6 history triggers in `pyservices`, using `MIGRATION_DATABASE_URL` (root). Run it:
 
 - once on a fresh instance;
 - again whenever you pull code that adds a file under `migrations/versions/`. Running it when nothing is new is

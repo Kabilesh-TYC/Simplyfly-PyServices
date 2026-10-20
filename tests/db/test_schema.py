@@ -1,4 +1,4 @@
-"""Schema tests (PRD database §14.2 ``test_schema.py``): the 27 tables of §7–§9, the migration, refusals and UTC."""
+"""Schema tests (PRD database §14.2 ``test_schema.py``): the 28 tables of §7–§9, the migration, refusals and UTC."""
 
 import os
 import re
@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
+from pyservices.core.config import PROJECT_ROOT
 from pyservices.core.db import SQL_MODE, VERSION_TABLE
 from pyservices.core.ids import new_id
 from pyservices.core.models import Base
@@ -38,7 +39,8 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0003"  # 0003_forwarding (B66)
+HEAD = "0004"  # 0004_zoho_forms (B73)
+PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
 # Every constraint and index name of §7, per table (PRIMARY KEY excluded).
@@ -309,6 +311,25 @@ ONBOARDING_CONSTRAINTS = {
         "ck_oir_action",
         "ck_oir_skip_reason",
     },
+    "onboarding_zoho_submissions": {  # 0004 (B73)
+        "uq_onboarding_zoho_submissions_entry",
+        "ix_onboarding_zoho_submissions_status",
+        "ix_onboarding_zoho_submissions_airport",
+        "ix_onboarding_zoho_submissions_email",
+        "ix_onboarding_zoho_submissions_answer_set",
+        "ix_onboarding_zoho_submissions_retention",
+        "fk_ozs_airport",
+        "fk_ozs_email",
+        "fk_ozs_answer_set",
+        "ck_ozs_status",
+        "ck_ozs_answer_set_iff_created",
+        "ck_ozs_matched_by",
+        "ck_ozs_matched_needs_airport",
+        "ck_ozs_admin_user",
+        "ck_ozs_email_needs_airport",
+        "ck_ozs_set_needs_airport",
+        "ck_ozs_payload_key",
+    },
 }
 CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS
 TABLES = set(CONSTRAINTS)
@@ -411,7 +432,7 @@ def _model_foreign_keys() -> set[tuple[str, str]]:
 
 
 def _assert_full_schema(connection, *extra_tables: str) -> None:
-    """All 27 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
+    """All 28 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
     assert _db_tables(connection) == TABLES | {VERSION_TABLE, *extra_tables}
     assert _db_foreign_keys(connection) == _model_foreign_keys()  # includes the four §9 keys
     assert _db_trigger_count(connection) == 6
@@ -421,8 +442,8 @@ def _assert_full_schema(connection, *extra_tables: str) -> None:
 # --- Tables, columns, constraints ----------------------------------------------------------------
 
 
-def test_27_tables_exist(test_engine: Engine):
-    assert len(TABLES) == 27
+def test_28_tables_exist(test_engine: Engine):
+    assert len(TABLES) == 28
     with test_engine.connect() as connection:
         _assert_full_schema(connection)
     assert set(Base.metadata.tables) == TABLES
@@ -637,6 +658,46 @@ def test_view_grantable_upgrade_downgrade_upgrade(test_engine: Engine, alembic_c
         with test_engine.begin() as connection:
             for table in VIEW_CHECKS:
                 connection.execute(text(f"DELETE FROM {table}"))
+        command.upgrade(alembic_config, "head")
+
+
+def test_zoho_forms_checks_are_the_ones_of_0001(alembic_config: Config):
+    """0004's downgrade adds back the exact CHECK text of 0001_initial (B73)."""
+    scripts = ScriptDirectory.from_config(alembic_config)
+    initial, zoho = scripts.get_revision("0001").module, scripts.get_revision("0004").module
+    assert zoho.down_revision == "0003"
+    created = "\n".join(initial.ONBOARDING_TABLES)
+    for _, constraint, old, new in zoho.CHECKS:
+        assert f"CONSTRAINT {constraint} {old}" in created
+        assert new != old
+    assert zoho.SUBMISSIONS_TABLE in PRD_DATABASE.read_text(encoding="utf-8")  # the DDL of DB §8.17, verbatim
+
+
+def test_zoho_forms_downgrade_refuses_while_used_then_round_trips(test_engine: Engine, alembic_config: Config):
+    try:
+        with test_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_zoho_submissions (id, received_at, entry_hash, status) "
+                    "VALUES (:id, UTC_TIMESTAMP(6), :hash, 'unmatched')"
+                ),
+                {"id": new_id(), "hash": b"h" * 32},
+            )
+        with pytest.raises(RuntimeError, match="Zoho Forms"):
+            command.downgrade(alembic_config, "0003")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_zoho_submissions"))
+        command.downgrade(alembic_config, "0003")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0003"
+            assert "onboarding_zoho_submissions" not in _db_tables(connection)
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection)
+    finally:
+        with test_engine.begin() as connection:
+            if "onboarding_zoho_submissions" in _db_tables(connection):
+                connection.execute(text("DELETE FROM onboarding_zoho_submissions"))
         command.upgrade(alembic_config, "head")
 
 

@@ -1,4 +1,4 @@
-"""The 16 ``onboarding_*`` models (PRD database §8, §9), mirroring the DDL column for column, constraint for constraint.
+"""The 17 ``onboarding_*`` models (PRD database §8, §9), mirroring the DDL column for column, constraint for constraint.
 
 ``created_at`` / ``updated_at`` come from ``clock.utcnow()`` (§6, B16); the DDL defaults are only a fallback.
 Generated columns are never written by the application. The four circular foreign keys of §9 are declared with
@@ -474,11 +474,12 @@ class OnboardingAnswerSet(StandardColumns, Base):
             ["onboarding_answer_sets.id", "onboarding_answer_sets.airport_id"],
             name="fk_oas_based_on",
         ),
-        Check("channel IN ('hosted_form','email_reply','admin_edit')", "ck_oas_channel"),
+        Check("channel IN ('hosted_form','email_reply','admin_edit','zoho_form')", "ck_oas_channel"),
         Check("parse_method IN ('form','rules','rules_ai','manual')", "ck_oas_parse_method"),
         Check(
             "(channel = 'hosted_form' AND parse_method = 'form') OR (channel = 'email_reply' AND parse_method IN "
-            "('rules','rules_ai')) OR (channel = 'admin_edit' AND parse_method = 'manual')",
+            "('rules','rules_ai')) OR (channel = 'admin_edit' AND parse_method = 'manual') OR "
+            "(channel = 'zoho_form' AND parse_method = 'form')",
             "ck_oas_channel_method",
         ),
         Check("status IN ('needs_review','confirmed','rejected')", "ck_oas_status"),
@@ -673,7 +674,7 @@ class OnboardingAttachment(StandardColumns, Base):
         ForeignKeyConstraint(["answer_set_id"], ["onboarding_answer_sets.id"], name="fk_oat_answer_set"),
         ForeignKeyConstraint(["inbound_email_id"], ["onboarding_inbound_emails.id"], name="fk_oat_inbound"),
         Check("answer_set_id IS NOT NULL OR inbound_email_id IS NOT NULL", "ck_oat_owner"),
-        Check("source IN ('form_upload','email_attachment')", "ck_oat_source"),
+        Check("source IN ('form_upload','email_attachment','zoho_upload')", "ck_oat_source"),
         Check("source <> 'email_attachment' OR inbound_email_id IS NOT NULL", "ck_oat_source_owner"),
     )
 
@@ -708,3 +709,54 @@ class OnboardingImportRow(Base):
     raw_values: Mapped[Any] = mapped_column(JSON, nullable=False)
     airport_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
     created_at: Mapped[datetime] = created_at_column()
+
+
+class OnboardingZohoSubmission(StandardColumns, Base):
+    """One Zoho Forms webhook delivery (B73, migration ``0004``): the payload as received (encrypted), how it was
+    matched to an airport and the answer set made from it."""
+
+    __tablename__ = "onboarding_zoho_submissions"
+    __table_args__ = (
+        UniqueConstraint("entry_hash", name="uq_onboarding_zoho_submissions_entry"),
+        Index("ix_onboarding_zoho_submissions_status", "status", "received_at"),
+        Index("ix_onboarding_zoho_submissions_airport", "airport_id", "received_at"),
+        Index("ix_onboarding_zoho_submissions_email", "email_id", "airport_id"),
+        Index("ix_onboarding_zoho_submissions_answer_set", "answer_set_id", "airport_id"),
+        Index("ix_onboarding_zoho_submissions_retention", "payload_delete_after"),
+        ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_ozs_airport"),
+        ForeignKeyConstraint(
+            ["email_id", "airport_id"], ["onboarding_emails.id", "onboarding_emails.airport_id"], name="fk_ozs_email"
+        ),
+        ForeignKeyConstraint(
+            ["answer_set_id", "airport_id"],
+            ["onboarding_answer_sets.id", "onboarding_answer_sets.airport_id"],
+            name="fk_ozs_answer_set",
+        ),
+        Check("status IN ('answer_set_created','unmatched','no_answers','failed')", "ck_ozs_status"),
+        Check("(status = 'answer_set_created') = (answer_set_id IS NOT NULL)", "ck_ozs_answer_set_iff_created"),
+        Check("matched_by IS NULL OR matched_by IN ('ref','admin')", "ck_ozs_matched_by"),
+        Check("matched_by IS NULL OR airport_id IS NOT NULL", "ck_ozs_matched_needs_airport"),
+        Check("matched_by IS NULL OR matched_by <> 'admin' OR matched_by_user_id IS NOT NULL", "ck_ozs_admin_user"),
+        Check("email_id IS NULL OR airport_id IS NOT NULL", "ck_ozs_email_needs_airport"),
+        Check("answer_set_id IS NULL OR airport_id IS NOT NULL", "ck_ozs_set_needs_airport"),
+        Check("payload_enc IS NULL OR enc_key_id IS NOT NULL", "ck_ozs_payload_key"),
+    )
+
+    id: Mapped[str] = mapped_column(Id(), primary_key=True)
+    received_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    entry_hash: Mapped[bytes] = mapped_column(mysql.BINARY(32), nullable=False)
+    status: Mapped[str] = mapped_column(Code(20), nullable=False)
+    error: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    matched_by: Mapped[str | None] = mapped_column(Code(10), nullable=True)
+    matched_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    airport_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    submitted_by_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    files: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    unknown_fields: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    warnings: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    payload_enc: Mapped[bytes | None] = mapped_column(mysql.MEDIUMBLOB, nullable=True)
+    payload_delete_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    payload_deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    enc_key_id: Mapped[str | None] = mapped_column(Ascii(20), nullable=True)

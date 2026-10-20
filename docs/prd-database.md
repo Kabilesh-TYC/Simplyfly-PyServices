@@ -4,9 +4,17 @@
 |---|---|
 | Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003` |
 | Status | Approved design — **build exactly as written** |
-| Scope | MySQL database `pyservices` (27 tables), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
+| Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.10** (decision B74; no DDL change, no migration): §11 `template.active` gets the choice `zoho`;
+`zoho_forms.form_url` is the link of that template.
+
+**Changes in v2.3.9** (decision B73; migration `0004_zoho_forms`): §8.10 `onboarding_answer_sets.channel` `zoho_form`
+(parse method `form`); §8.15 `onboarding_attachments.source` `zoho_upload`; §8.17 new table
+`onboarding_zoho_submissions` (one row per Zoho Forms delivery, API §21a); §11 setting `zoho_forms.form_url`;
+§3 `ZOHO_FORMS_WEBHOOK_SECRET`. `0004` downgrade refuses while any row uses them.
 
 **Changes in v2.3.8** (decision B66; migration `0003_forwarding`): §8.4 `onboarding_recipients.source` `forwarded` with `source_inbound_email_id` (the forward request; required for `forwarded`); §8.6 `onboarding_emails.kind` `forward` with `forward_recipient_id` and `forward_inbound_email_id` (both set exactly for `forward`); §8.8 `onboarding_inbound_emails.kind` `forward_request` with `forward_result` JSON; §9 the two foreign keys to `onboarding_inbound_emails`; §11 `mailing.max_forwards_per_cycle`.
 
@@ -234,6 +242,7 @@ values** (comments as shown). Never log any of them.
 | `S3_BUCKET` | string | s3 | |
 | `S3_PREFIX` | string | s3 | Default `pyservices` |
 | `AWS_REGION` | string | s3 | Credentials come from the standard AWS environment / instance role: PyServices' **own** IAM user (or role), allowed only on `S3_BUCKET` / `S3_PREFIX` (`pyservices/…`), never Node's credentials or its `uploads/` prefix. Objects are stored with S3 server-side encryption (SSE-S3, `ServerSideEncryption="AES256"`, §10.11) on top of the application encryption |
+| `ZOHO_FORMS_WEBHOOK_SECRET` | ≥ 32 printable ASCII characters, no spaces | Zoho Forms | The `X-Zoho-Secret` header of the Zoho webhook (B73, API §21a.1); not set = the webhook answers 404 |
 | `TZ` | must be `UTC` in deployment | — | Documented in `.env.example` as a comment only |
 
 All keys are **optional in `Settings`** (default `None`, or the default shown), so code and tests that do not use
@@ -395,7 +404,7 @@ The convention is a fallback only; every constraint in this PRD has an explicit 
 explicit name (`ck_<table>_ck_…`), so CHECK names go through `conv()`: helper `Check(sql, name)` in
 `core/models/__init__.py` (B19). Import
 `pyservices.core.models.core` and `pyservices.modules.onboarding.models` in `migrations/env.py` so
-`target_metadata = Base.metadata` sees all 27 tables.
+`target_metadata = Base.metadata` sees all 28 tables (27 of `0001`, one of `0004`).
 
 **Models mirror the DDL exactly** (same columns, types, nullability, server defaults, generated columns via
 `Computed("…", persisted=True)`). Generated columns are never written by the application.
@@ -1182,9 +1191,9 @@ CREATE TABLE onboarding_answer_sets (
   CONSTRAINT fk_oas_email FOREIGN KEY (email_id, airport_id) REFERENCES onboarding_emails (id, airport_id),
   CONSTRAINT fk_oas_inbound FOREIGN KEY (inbound_email_id) REFERENCES onboarding_inbound_emails (id),
   CONSTRAINT fk_oas_based_on FOREIGN KEY (based_on_answer_set_id, airport_id) REFERENCES onboarding_answer_sets (id, airport_id),
-  CONSTRAINT ck_oas_channel CHECK (channel IN ('hosted_form','email_reply','admin_edit')),
+  CONSTRAINT ck_oas_channel CHECK (channel IN ('hosted_form','email_reply','admin_edit','zoho_form')),
   CONSTRAINT ck_oas_parse_method CHECK (parse_method IN ('form','rules','rules_ai','manual')),
-  CONSTRAINT ck_oas_channel_method CHECK ((channel = 'hosted_form' AND parse_method = 'form') OR (channel = 'email_reply' AND parse_method IN ('rules','rules_ai')) OR (channel = 'admin_edit' AND parse_method = 'manual')),
+  CONSTRAINT ck_oas_channel_method CHECK ((channel = 'hosted_form' AND parse_method = 'form') OR (channel = 'email_reply' AND parse_method IN ('rules','rules_ai')) OR (channel = 'admin_edit' AND parse_method = 'manual') OR (channel = 'zoho_form' AND parse_method = 'form')),
   CONSTRAINT ck_oas_status CHECK (status IN ('needs_review','confirmed','rejected')),
   CONSTRAINT ck_oas_version_iff_confirmed CHECK ((status = 'confirmed') = (version_number IS NOT NULL)),
   CONSTRAINT ck_oas_reject_note CHECK (status <> 'rejected' OR review_note IS NOT NULL),
@@ -1200,6 +1209,8 @@ CREATE TABLE onboarding_answer_sets (
 - **History of confirmations (B5):** confirming (`review_confirmed`) and saving an `admin_edit` set also record field-level differences between the confirmed set and the airport's previous current set (`changed` rows, §10.6 rule 7 paths; `added` rows when there was none), so the airport timeline reads field, old → new, who, when. The `added` rows written at submission stay as they are.
 - `questionnaire_version` = `questions.CURRENT.QUESTIONNAIRE_VERSION` (`v3`) when the set is created. Questionnaires live one module per version (`questions/v<N>.py`); a released version is never edited or removed.
 - `raw_payload_enc` = exactly what was received (form JSON, or the reply text used for parsing), encrypted; `raw_payload_delete_after = submitted_at + 180 days` for every channel. The retention job then sets `raw_payload_enc = NULL` and `raw_payload_deleted_at = now` (the set and its parsed answers stay). `field_meta` = `{"<questionKey or contacts.<category> or bank.<purpose>.<position>>": {"source": "form|rules|ai|admin|carried", "confidence": "high|low"}}`. `carried` (B13) = an email reply did not answer this part, so the value was copied from the airport's current set when the set was created (API §23.5); the reviewer sees which parts came from the reply. `extra_answers` never contains bank data.
+- B73 (`0004`): channel `zoho_form` (parse method `form`) = an answer from the Zoho Forms questionnaire (API §21a);
+  `0001` created the two CHECKs without it. Its `raw_payload_enc` is the delivery's payload JSON.
 
 ### 8.11 `onboarding_answers`
 
@@ -1379,7 +1390,7 @@ CREATE TABLE onboarding_attachments (
   CONSTRAINT fk_oat_answer_set FOREIGN KEY (answer_set_id) REFERENCES onboarding_answer_sets (id),
   CONSTRAINT fk_oat_inbound FOREIGN KEY (inbound_email_id) REFERENCES onboarding_inbound_emails (id),
   CONSTRAINT ck_oat_owner CHECK (answer_set_id IS NOT NULL OR inbound_email_id IS NOT NULL),
-  CONSTRAINT ck_oat_source CHECK (source IN ('form_upload','email_attachment')),
+  CONSTRAINT ck_oat_source CHECK (source IN ('form_upload','email_attachment','zoho_upload')),
   CONSTRAINT ck_oat_source_owner CHECK (source <> 'email_attachment' OR inbound_email_id IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
@@ -1387,6 +1398,8 @@ CREATE TABLE onboarding_attachments (
 - Files attached to replies (`email_attachment`) or uploaded through the form (`form_upload`). `question_key` is a question key of the questionnaire (`questions/`, e.g. `slot_format`, `bank_aai_ans`) or NULL.
 - Same airport (B17, checked by the application — the table has no `airport_id`): an `email_attachment` gets `answer_set_id` only for a set created from **its own** reply (`answer_set.inbound_email_id = inbound_email_id`); a `form_upload` only for the set of the form submission that referenced it (API §13.3, §21.4).
 - Retention of the file (`core_files.delete_after`): +180 days when it arrives → cleared (NULL) when its answer set enters `needs_review` (a slow review never loses evidence) → +180 days again if the set is rejected → stays NULL once the set is confirmed. Form uploads never used by a submission: `delete_after` = upload + 1 day. The retention job then deletes the content (§7.8).
+- B73 (`0004`): `zoho_upload` = a file of a Zoho Forms delivery (API §21a), linked only to the set made from that
+  delivery; until then the file is listed in `onboarding_zoho_submissions.files` (`delete_after` = arrival + 180 days).
 
 ### 8.16 `onboarding_import_rows`
 
@@ -1421,6 +1434,65 @@ CREATE TABLE onboarding_import_rows (
 - "Changes" sheet: imported **once** (`onboarding_imports.changes_sheet_imported`), one change set per row, dated at import (`occurred_at` = apply time) with the fixed reason `From Excel change log (original date unknown)` (no free text). The row's `Description / Reason` and, for `All Fields (New Entry)` rows, the `New Value` are recorded as **sensitive** field values `excel_description` / `excel_new_value` on `onboarding_airports` (B3, §10.6 registry), so they stay overwritable for erasure. A `Field / Column Changed` value outside the import's field mapping (API §19.5 step 4) writes **no** field change on a real column: the row is recorded only as `excel_description` (field, previous → new value and description in one text) and the preview lists it with a warning.
 
 ---
+
+### 8.17 `onboarding_zoho_submissions` (migration `0004`, B73)
+
+```sql
+CREATE TABLE onboarding_zoho_submissions (
+  id                    CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NOT NULL,
+  received_at           DATETIME(6)    NOT NULL,
+  entry_hash            BINARY(32)     NOT NULL,
+  status                VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin    NOT NULL,
+  error                 VARCHAR(100)   NULL,
+  matched_by            VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin    NULL,
+  matched_by_user_id    VARCHAR(255)   NULL,
+  airport_id            CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  email_id              CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  answer_set_id         CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  submitted_by_email    VARCHAR(254)   NULL,
+  files                 JSON           NULL,
+  unknown_fields        JSON           NULL,
+  warnings              JSON           NULL,
+  payload_enc           MEDIUMBLOB     NULL,
+  payload_delete_after  DATETIME(6)    NULL,
+  payload_deleted_at    DATETIME(6)    NULL,
+  enc_key_id            VARCHAR(20) CHARACTER SET ascii      NULL,
+  created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  created_by   VARCHAR(255) NULL,
+  updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  updated_by   VARCHAR(255) NULL,
+  lock_version INT          NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_onboarding_zoho_submissions_entry (entry_hash),
+  KEY ix_onboarding_zoho_submissions_status (status, received_at),
+  KEY ix_onboarding_zoho_submissions_airport (airport_id, received_at),
+  KEY ix_onboarding_zoho_submissions_email (email_id, airport_id),
+  KEY ix_onboarding_zoho_submissions_answer_set (answer_set_id, airport_id),
+  KEY ix_onboarding_zoho_submissions_retention (payload_delete_after),
+  CONSTRAINT fk_ozs_airport FOREIGN KEY (airport_id) REFERENCES onboarding_airports (id),
+  CONSTRAINT fk_ozs_email FOREIGN KEY (email_id, airport_id) REFERENCES onboarding_emails (id, airport_id),
+  CONSTRAINT fk_ozs_answer_set FOREIGN KEY (answer_set_id, airport_id) REFERENCES onboarding_answer_sets (id, airport_id),
+  CONSTRAINT ck_ozs_status CHECK (status IN ('answer_set_created','unmatched','no_answers','failed')),
+  CONSTRAINT ck_ozs_answer_set_iff_created CHECK ((status = 'answer_set_created') = (answer_set_id IS NOT NULL)),
+  CONSTRAINT ck_ozs_matched_by CHECK (matched_by IS NULL OR matched_by IN ('ref','admin')),
+  CONSTRAINT ck_ozs_matched_needs_airport CHECK (matched_by IS NULL OR airport_id IS NOT NULL),
+  CONSTRAINT ck_ozs_admin_user CHECK (matched_by IS NULL OR matched_by <> 'admin' OR matched_by_user_id IS NOT NULL),
+  CONSTRAINT ck_ozs_email_needs_airport CHECK (email_id IS NULL OR airport_id IS NOT NULL),
+  CONSTRAINT ck_ozs_set_needs_airport CHECK (answer_set_id IS NULL OR airport_id IS NOT NULL),
+  CONSTRAINT ck_ozs_payload_key CHECK (payload_enc IS NULL OR enc_key_id IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+```
+
+- One Zoho Forms webhook delivery (API §21a), stored before it is matched so nothing is lost. `entry_hash` = SHA-256
+  of its fields and files (a re-push is the same entry). `error` = a code (`ref_missing`, `ref_unknown`,
+  `airport_deleted`) or an exception class name; `warnings` = codes and `unknown_fields` = field names, never values.
+  `files` = `[{"fileId", "questionKey"}]` of the stored files (no foreign key: JSON; each file keeps its own retention).
+- `airport_id` is set when matched (`matched_by` `ref` = the email's reply token, `admin` = assigned by a person);
+  the composite keys keep the email and the answer set on that airport (D10); the CHECKs make the airport required
+  for them, because MySQL does not check a composite key with a NULL part.
+- `payload_enc` = the delivery's fields and file list, encrypted; removed when its answer set is created (the set's
+  `raw_payload_enc` keeps it), else deleted by the retention job after `payload_delete_after` (+180 days, H4).
+- A person's assign moves `lock_version` (D15); the webhook's own writes do not. Not soft-deleted (D9).
 
 ## 9. DDL — circular foreign keys (after all tables)
 
@@ -2070,7 +2142,8 @@ superadmins only; an admin with none of the three sees no settings.
 | `reminders.after_max` | enum | `"no_response"` | `no_response`, `pause_airport`, `keep_reminding` | mailing | After the last reminder's interval: close the cycle as `no_response`; also pause the airport; or keep sending reminders. |
 | `mailing.max_forwards_per_cycle` | int | `3` | 0–10 | mailing | Maximum colleagues an airport can forward the request to per cycle (0 = forwarding off). |
 | `bounce.no_to_action` | enum | `"pause_airport"` | `pause_airport`, `use_cc` | mailing | When no usable To address remains: pause the airport, or send to the CC addresses as To. |
-| `template.active` | enum | `"reply"` | `reply`, `link` | mailing | Template for new requests and reminders; recorded on each email and never drives logic (E3). |
+| `template.active` | enum | `"reply"` | `reply`, `link`, `zoho` | mailing | Template for new requests and reminders: `reply` (answer by replying), `link` (our hosted form) or `zoho` (the Zoho Forms link of `zoho_forms.form_url`, B74); recorded on each email and never drives logic (E3). |
+| `zoho_forms.form_url` | string, nullable | `null` | ≤ 500 characters (`max_length=500`) | mailing | Public link of the Zoho Forms questionnaire (B73, B74), e.g. `https://forms.zohopublic.in/…/formperma/…`. The `zoho` template's buttons open it with the email's reference in `?ref=`; required while `template.active` is `zoho`. Must start with `https://`. |
 | `inbox.check_interval_minutes` | int | `60` | 5–1440 | mailing | Minutes between two mailbox checks. |
 | `inbox.folders` | string_list | `["[Gmail]/All Mail","[Gmail]/Spam"]` | | mailing | IMAP folders read for replies and bounces. |
 | `ai.fallback_enabled` | bool | `true` | | ai | Use AI when the rules parser reads too few answers. |
@@ -2192,7 +2265,7 @@ applied anywhere but the test database until phase 3 is done.
 
 | File | Cases |
 |---|---|
-| `test_schema.py` | 27 tables exist; for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 4 (positions 2 and 3 allowed, B20), a second live account at the same purpose and position (allowed once the first has `removed_at`), `removed_at` without `removed_by_user_id`, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
+| `test_schema.py` | 28 tables exist (27 + `0004`, B73); for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 4 (positions 2 and 3 allowed, B20), a second live account at the same purpose and position (allowed once the first has `removed_at`), `removed_at` without `removed_by_user_id`, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
 | `test_triggers.py` | UPDATE / DELETE on `core_change_sets` and `core_field_changes` fail with SQLSTATE 45000; secrets: update of values + key id works, update of `field_change_id` fails, delete fails |
 | `test_crypto.py` | round trip text/bytes; limit 31 accepts 31 bytes and rejects 32; `LIMIT_NAME` accepts a 200-character Devanagari name (600 bytes) and rejects 201 four-byte emoji (804 bytes); token sizes fit their columns at each limit (31→≤128, 319→≤512, 800→≤1200, 1024→≤1536 bytes); old key decrypts after rotation; `reencrypt` uses the new key; HMAC equal for `0012 3456`/`00123456` and `sbin…`/`SBIN…`, different for another IFSC, different with another key; `normalize_ifsc("SBIN000123")` raises; **B9:** `email_token` is the same for the same email id, purpose and key, differs per purpose, email id and key; form token is 43 URL-safe characters, reply token 20 lowercase hex characters |
 | `test_history.py` | lazy change set; `added`/`changed`/`removed` rows; no row when old == new; sensitive recipient email → secrets row, no plaintext in `core_field_changes`; actor snapshot; IP row only when `privacy.record_ip` true; restore recorder requires reason + restore_of; **B3:** `Actor(type="airport", email=…)` (or `name` / `user_id`) → `ValueError` and nothing written, `Actor(type="airport")` → `actor_user_id`/`actor_name`/`actor_email` NULL; `excel_description` / `excel_new_value` on `onboarding_airports` → sensitive (secrets row); **B5:** `diff()` of two answer-set snapshots (rule 7 paths) writes `changed` rows only for differing paths, `contacts.*` and `bank.*` sensitive, `answers.*` plain; **B12:** contacts recorded per field (`contacts.gha.2.email`); a 300-character Devanagari value is stored as UTF-8 (no `\u` escapes, ≤ 1024 bytes); a longer string is stored as `{"__truncated__": …}`; a 2000-byte list raises `ValueError`; `bank_status.bank_aai_ans.1` is **not** sensitive while `bank.bank_aai_ans.1.ifsc` is |
@@ -2217,7 +2290,7 @@ the first set); **B7** only carry-over results and results that draft a bank not
 The layer is accepted when, on a fresh local MySQL 8 (the `mysql:8.4` test container, B15; a local 8.0.16 or later
 is accepted for development):
 
-1. `uv run alembic upgrade head` (migrator user) creates exactly the 27 tables, 4 circular keys and 6 triggers of
+1. `uv run alembic upgrade head` (migrator user) creates exactly the 28 tables (27 + `0004`), 4 circular keys and 6 triggers of
    §7–§9.1; `uv run alembic downgrade base` removes all of them.
 2. Every test of §14 passes; `uv run pytest` passes without `TEST_DATABASE_URL` too (db tests skipped).
 3. `uv run ruff check .` and `uv run ruff format --check .` pass.

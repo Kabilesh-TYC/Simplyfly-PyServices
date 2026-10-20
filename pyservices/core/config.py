@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     ifsc_data_file: str | None = None
 
+    # --- Zoho Forms webhook (B73) ---
+    # The value Zoho sends in the X-Zoho-Secret header; at least 32 characters. Not set = the webhook answers 404.
+    zoho_forms_webhook_secret: SecretStr | None = None
+
     @field_validator(
         "dev_api_key",
         "smtp_username",
@@ -118,6 +122,7 @@ class Settings(BaseSettings):
         "anthropic_api_key",
         "openai_api_key",
         "ifsc_data_file",
+        "zoho_forms_webhook_secret",
         mode="before",
     )
     @classmethod
@@ -167,6 +172,7 @@ class Settings(BaseSettings):
 _KEY_ID_RE = re.compile(r"^[a-z0-9]{1,20}$")
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _HMAC_MIN_BYTES = 32
+ZOHO_SECRET_MIN_LENGTH = 32  # B73
 
 
 def _decoded_fernet_key(key: str) -> bytes | None:
@@ -233,6 +239,14 @@ def check_settings(settings: Settings) -> None:
             read_key_list(settings, key_name)
     if settings.node_db_name is not None and not _DB_NAME_RE.fullmatch(settings.node_db_name):
         raise ValueError("NODE_DB_NAME is malformed")
+    secret = settings.zoho_forms_webhook_secret
+    if secret is not None and not _zoho_secret_ok(secret.get_secret_value()):
+        raise ValueError("ZOHO_FORMS_WEBHOOK_SECRET is malformed")
+
+
+def _zoho_secret_ok(value: str) -> bool:
+    """At least 32 printable ASCII characters without spaces (it travels in an HTTP header)."""
+    return len(value) >= ZOHO_SECRET_MIN_LENGTH and value.isascii() and value.isprintable() and " " not in value
 
 
 @lru_cache

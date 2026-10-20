@@ -11,16 +11,17 @@ from pyservices.modules.onboarding.context import OnboardingEmailContext
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 Variant = Literal["link", "form", "reply"]
-TemplateKind = Literal["link", "form", "reply", "forward"]  # B67: "forward" is rendered for forward emails only
+TemplateKind = Literal["link", "form", "reply", "forward", "zoho"]  # B67: "forward" for forward emails; B74: "zoho"
 VARIANTS: tuple[Variant, ...] = ("link", "form", "reply")
 
 SUBJECT = "Partnering in India’s Aviation Boom: Showcasing Your Airport on the Simplyfly Global Portal"
 
 _TEMPLATES: dict[TemplateKind, str] = {
-    "link": "email/onboarding_link.html.j2",
+    "link": "email/onboarding_link_2.html.j2",  # B73: the newest versions (services.emails.TEMPLATES)
     "form": "email/onboarding_form.html.j2",
-    "reply": "email/onboarding_reply_2.html.j2",  # B66: the newest version (services.emails.TEMPLATES)
-    "forward": "email/onboarding_forward.html.j2",  # B67
+    "reply": "email/onboarding_reply_3.html.j2",  # B73 (version 2: B66)
+    "forward": "email/onboarding_forward_2.html.j2",  # B73 (version 1: B67)
+    "zoho": "email/onboarding_zoho.html.j2",  # B74: buttons open the Zoho Forms questionnaire
 }
 
 # Longer mailto: links can be truncated (e.g. by Outlook on Windows) or rejected by some clients.
@@ -118,6 +119,8 @@ def render_onboarding_email(
         raise ValueError("the 'form' variant requires form_action_url")
     if variant in ("reply", "forward") and context.reply_to_address is None:
         raise ValueError(f"the {variant!r} variant requires reply_to_address")
+    if variant == "zoho" and context.zoho_form_url is None:
+        raise ValueError("the 'zoho' variant requires zoho_form_url")
 
     extra = {}
     if variant in ("reply", "forward"):

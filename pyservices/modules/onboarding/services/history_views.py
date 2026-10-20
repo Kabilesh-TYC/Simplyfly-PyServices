@@ -49,7 +49,11 @@ FIELD_CHANGE_ACTIONS = ("added", "changed", "removed", "viewed", "exported")  # 
 MASK = "••••"
 MISSING = "—"
 TRUNCATED_KEY = "__truncated__"  # DB §10.6 rule 4
-AIRPORT_ACTOR_NAMES = {"email_reply": "Airport reply", "hosted_form": "Airport web form"}  # B3
+AIRPORT_ACTOR_NAMES = {  # B3; zoho_form: B73
+    "email_reply": "Airport reply",
+    "hosted_form": "Airport web form",
+    "zoho_form": "Airport Zoho form",
+}
 
 # §4.8: the last path segment (or the field) decides how a sensitive value is shown.
 _MASKS = {

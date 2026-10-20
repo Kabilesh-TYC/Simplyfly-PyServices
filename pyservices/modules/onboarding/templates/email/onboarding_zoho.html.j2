@@ -1,0 +1,17 @@
+{#- Zoho Forms variant, version 1 (B74): the link variant's letter and question list, with every button opening the
+    Zoho Forms questionnaire (`zoho_form_url`: the setting zoho_forms.form_url plus this email's ?ref=). -#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block preheader %}Showcase {{ airport_name }} to the world's premium business aviation operators — a one-time data submission for the Simplyfly Global Portal.{% endblock %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block content %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% call ui.row() %}
+{{ ui.button(zoho_form_url, "Submit Airport Details") }}
+{% endcall %}
+{% include "email/partials/questions_list.html.j2" %}
+{% with cta_label = "Submit Airport Details", cta_href = zoho_form_url %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

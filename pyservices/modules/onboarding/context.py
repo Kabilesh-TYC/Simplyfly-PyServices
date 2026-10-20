@@ -67,6 +67,8 @@ class OnboardingEmailContext(BaseModel):
     reply_to_address: EmailAddress | None = None
     # B67: who asked us to send this request on (forward emails only); shown right after the greeting.
     forwarded_by: Text | None = None
+    # B73 / B74: the Zoho Forms questionnaire with this email's reference in ?ref= (the buttons of the zoho template).
+    zoho_form_url: Url | None = None
     cin: Text
     gstin: Text
     sender_name: Text

@@ -13,7 +13,7 @@ class Attachment(CamelModel):
     content_type: str
     size_bytes: int
     scan_status: str
-    source: Literal["form_upload", "email_attachment"]
+    source: Literal["form_upload", "email_attachment", "zoho_upload"]
     question_key: str | None
     answer_set_id: str | None
     inbound_email_id: str | None

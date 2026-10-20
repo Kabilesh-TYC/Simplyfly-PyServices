@@ -131,7 +131,7 @@ def test_a_forward_request_adds_cc_recipients_and_queues_a_forward_to_each(
         ("queued", request_email.cycle_id, None, "system")
     }
     assert emails[0].render_context["recipientName"] == "Sir/Madam"
-    assert (emails[0].template_key, emails[0].template_version) == ("forward", "1")  # B67
+    assert (emails[0].template_key, emails[0].template_version) == ("forward", "2")  # B73 (1: B67)
     assert emails[0].render_context["forwardedBy"] == "Ms Director (director@example.org)"
     assert emails[0].settings_snapshot["ignoreWindow"] is False
     assert (run.summary["forwardRequests"], run.summary["forwardRequestsForwarded"]) == (1, 1)

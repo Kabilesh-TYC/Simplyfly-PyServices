@@ -1,0 +1,49 @@
+{#-
+  Forward template, version 2 (B73): version 1 plus the Zoho Forms link of partials/zoho_link.html.j2 under the
+  reply hints when `zoho_form_url` is set. Version 1 (B67): the request sent to a colleague named in a forward request (B66). As reply
+  version 2 (the reply and forward buttons, the answer boxes), and right after the greeting a note saying who asked
+  us to write to them (`forwarded_by`, from the email's render_context `forwardedBy`).
+-#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block preheader %}Showcase {{ airport_name }} to the world's premium business aviation operators — a one-time data submission for the Simplyfly Global Portal.{% endblock %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block extra_styles %}
+.reply-hint { margin: 12px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.btn-pair { padding: 4px 6px; }
+.forward-note { margin: 0 0 16px 0; }
+.zoho-hint { margin: 12px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.zoho-link { color: {{ colors.saffron }}; font-weight: bold; }
+.btn-cell-alt { border: 2px solid {{ colors.saffron }}; border-radius: 6px; background: {{ colors.white }}; }
+.btn-alt { display: inline-block; padding: 12px 30px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.saffron }}; text-decoration: none; border-radius: 6px; font-family: Arial, Helvetica, sans-serif; }
+.answer { margin-top: 6px; }
+.answer-box { padding: 9px 10px; height: 36px; min-height: 36px; box-sizing: border-box; border: 1px solid #b8c2d1; border-radius: 5px; background: {{ colors.white }}; font-family: Arial, Helvetica, sans-serif; }
+.answer-hint { font-size: 13px; line-height: 18px; font-style: italic; color: #8a94a6; }
+{% endblock %}
+{% block content %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% call ui.row() %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-pair stack" align="center">{{ ui.button(reply_mailto, "Reply with Your Answers") }}</td>
+    <td class="btn-pair stack" align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-cell-alt" align="center" bgcolor="{{ colors.white }}">
+      <a class="btn-alt" href="{{ forward_mailto }}" target="_blank">Forward to a Colleague</a>
+    </td>
+  </tr>
+</table>
+    </td>
+  </tr>
+</table>
+            <p class="reply-hint">Or simply press <strong>Reply</strong> and type your answers in the boxes below each question.</p>
+            <p class="reply-hint">Not the right person? Press <strong>Forward to a Colleague</strong>, type their email address and send it. We will email them this request directly.</p>
+{% include "email/partials/zoho_link.html.j2" %}
+{% endcall %}
+{% include "email/partials/questions_reply.html.j2" %}
+{% with cta_label = "Reply with Your Answers", cta_href = reply_mailto %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

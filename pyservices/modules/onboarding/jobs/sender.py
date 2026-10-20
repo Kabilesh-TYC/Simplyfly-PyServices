@@ -356,7 +356,10 @@ class Sender:
         render_error = None
         try:
             rendered = email_service.render_stored(
-                email, form_url=email_service.form_url(self.app_settings, form_token), reply_to=reply_to
+                email,
+                form_url=email_service.form_url(self.app_settings, form_token),
+                reply_to=reply_to,
+                zoho_ref=reply_token,  # B73: the Zoho Forms link's ?ref=
             )
             if html_size_bytes(rendered.html) > EMAIL_SIZE_BUDGET_BYTES:
                 raise EmailTooLarge

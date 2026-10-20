@@ -13,12 +13,15 @@
 file to render.
 """
 
+import logging
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from sqlalchemy import case, exists, func, select
@@ -53,14 +56,21 @@ from pyservices.modules.onboarding.services import mailing as mailing_service
 from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
+logger = logging.getLogger(__name__)
+
 EMAILS = "onboarding_emails"
 
 # §24.1: template key -> version -> file. A released version's file is never edited (copy to a new file and add a
 # version).
 TEMPLATES: dict[str, dict[str, str]] = {
-    "reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2"},  # 2: B66
-    "forward": {"1": "email/onboarding_forward.html.j2"},  # B67: forward emails
-    "link": {"1": "email/onboarding_link.html.j2"},
+    "reply": {  # 2: B66; 3: B73 (the Zoho Forms link)
+        "1": "email/onboarding_reply.html.j2",
+        "2": "email/onboarding_reply_2.html.j2",
+        "3": "email/onboarding_reply_3.html.j2",
+    },
+    "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2"},  # B67; 2: B73
+    "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},  # 2: B73
+    "zoho": {"1": "email/onboarding_zoho.html.j2"},  # B74: the Zoho Forms email
     "bank_notice": {"1": "email/bank_notice.html.j2"},
 }
 
@@ -93,6 +103,12 @@ PREVIEW_FORM_URL = "https://••••"
 PREVIEW_REPLY_TO = "••••@••••"
 STAND_IN_FORM_URL = "https://example.invalid/f"
 STAND_IN_REPLY_TO = "r@example.invalid"
+STAND_IN_ZOHO_URL = "https://example.invalid/z"
+
+ZOHO_FORM_URL_SETTING = "zoho_forms.form_url"  # B73
+ZOHO_TEMPLATE = "zoho"  # B74
+ZOHO_REF_PARAM = "ref"  # the Zoho field alias of the hidden "Reference" field
+_ZOHO_URL_RE = re.compile(r"^https://\S+$")
 
 SORT_COLUMNS = {"createdAt": OnboardingEmail.created_at, "sentAt": OnboardingEmail.sent_at}
 SORTS = ("-createdAt", "createdAt", "sentAt", "-sentAt")
@@ -147,6 +163,17 @@ def require_company_details(company: OnboardingSettings) -> None:
         )
 
 
+def require_template_ready(settings: Mapping[str, Any]) -> None:
+    """B74: with ``template.active = zoho`` a request or reminder is refused before anything is created while
+    ``zoho_forms.form_url`` is not a usable ``https://`` link → 409 ``zoho_form_url_missing`` (no value shown)."""
+    if settings.get("template.active") == ZOHO_TEMPLATE and zoho_form_base(settings) is None:
+        raise HttpError(
+            409,
+            "zoho_form_url_missing",
+            "Emails cannot be sent with the Zoho Forms template until zoho_forms.form_url is set to an https:// link.",
+        )
+
+
 def build_render_context(session: Session, airport: OnboardingAirport, company: OnboardingSettings) -> dict[str, Any]:
     """§24.2 for a request / reminder: never tokens, URLs with tokens or the ``+onb-`` address."""
     to = usable_recipients(session, airport.id, "to")
@@ -163,6 +190,26 @@ def build_render_context(session: Session, airport: OnboardingAirport, company: 
         "contactPhone": company.contact_phone,
         "websiteUrl": company.website_url,
     }
+
+
+def zoho_form_base(settings: Mapping[str, Any]) -> str | None:
+    """B73: ``zoho_forms.form_url`` when it is an ``https://`` URL without spaces, else None (a malformed value is
+    logged by key only, never its value)."""
+    value = settings.get(ZOHO_FORM_URL_SETTING)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _ZOHO_URL_RE.fullmatch(value):
+        logger.warning("zoho_form_url_invalid", extra={"setting": ZOHO_FORM_URL_SETTING})
+        return None
+    return value
+
+
+def zoho_form_link(base: str, ref: str) -> str:
+    """``base`` with ``ref=<the email's reply token>`` added to its query (B73); an existing ``ref`` is replaced."""
+    parts = urlsplit(base)
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != ZOHO_REF_PARAM]
+    query.append((ZOHO_REF_PARAM, ref))
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def subject_for(kind: str) -> str:
@@ -247,6 +294,11 @@ def queue_email(
         subject = subject_for("request")
     else:
         raise ValueError("a request, reminder or forward belongs to a cycle (a forward also to a recipient)")
+    if template_key == ZOHO_TEMPLATE:  # B74: only the Zoho Forms email links to Zoho
+        zoho = zoho_form_base(settings)
+        if zoho is None:
+            raise ValueError("the zoho template needs zoho_forms.form_url (checked by require_template_ready)")
+        render_context["zohoFormUrl"] = zoho  # the link without the reference (no token in render_context)
     hmac = crypto.get_hmac()
     email_id = new_id()  # first: the tokens are derived from it (DB F3)
     email = OnboardingEmail(
@@ -330,9 +382,12 @@ class RenderedEmail:
     text: str
 
 
-def _context(render_context: Mapping[str, Any], url: str, reply_to: str) -> OnboardingEmailContext:
+def _context(
+    render_context: Mapping[str, Any], url: str, reply_to: str, zoho_url: str | None = None
+) -> OnboardingEmailContext:
     """A missing key is a missing value (O19): the model's validation error names it, never a KeyError."""
     return OnboardingEmailContext(
+        zoho_form_url=zoho_url,
         recipient_name=render_context.get("recipientName"),
         airport_name=render_context.get("airportName"),
         icao_code=render_context.get("icaoCode"),
@@ -391,7 +446,12 @@ def _render_notice(email: OnboardingEmail, template: str) -> RenderedEmail:
 
 
 def render_stored(
-    email: OnboardingEmail, *, form_url: str | None = None, reply_to: str | None = None, preview: bool = False
+    email: OnboardingEmail,
+    *,
+    form_url: str | None = None,
+    reply_to: str | None = None,
+    zoho_ref: str | None = None,
+    preview: bool = False,
 ) -> RenderedEmail:
     """Renders a stored email: ``TEMPLATES[template_key][template_version]`` with ``render_context`` and
     ``questions.get(render_context.questionnaireVersion)``. Request / reminder: the text part is the converted HTML
@@ -399,17 +459,28 @@ def render_stored(
     holds masked values only, so the preview renders it the same way.
 
     ``preview=True`` (§10.3, B30): the context is validated with valid stand-ins, then the placeholders
-    ``https://••••`` / ``••••@••••`` are put in with ``model_copy`` — no real token or address is computed."""
+    ``https://••••`` / ``••••@••••`` are put in with ``model_copy`` — no real token or address is computed.
+
+    B73: an email whose ``render_context`` has ``zohoFormUrl`` gets ``zoho_form_url`` = that link with ``?ref=`` +
+    ``zoho_ref`` (the reply token; the sender passes it), ``https://••••`` in a preview."""
     template = TEMPLATES[email.template_key][email.template_version]
     if email.kind == NOTICE_KIND:
         return _render_notice(email, template)
     questionnaire = questions.get(email.render_context["questionnaireVersion"])
+    zoho_base = email.render_context.get("zohoFormUrl")
     if preview:
-        context = _context(email.render_context, STAND_IN_FORM_URL, STAND_IN_REPLY_TO).model_copy(
-            update={"form_url": PREVIEW_FORM_URL, "reply_to_address": PREVIEW_REPLY_TO}
+        update = {"form_url": PREVIEW_FORM_URL, "reply_to_address": PREVIEW_REPLY_TO}
+        if zoho_base:
+            update["zoho_form_url"] = PREVIEW_FORM_URL
+        stand_in_zoho = STAND_IN_ZOHO_URL if zoho_base else None
+        context = _context(email.render_context, STAND_IN_FORM_URL, STAND_IN_REPLY_TO, stand_in_zoho).model_copy(
+            update=update
         )
     else:
-        context = _context(email.render_context, form_url, reply_to)
+        if zoho_base and zoho_ref is None:
+            raise ValueError("an email with a Zoho Forms link needs its reference")
+        zoho_url = zoho_form_link(zoho_base, zoho_ref) if zoho_base else None
+        context = _context(email.render_context, form_url, reply_to, zoho_url)
     _, html = onboarding_emails.render_onboarding_email(email.template_key, context, questionnaire, template=template)
     return RenderedEmail(subject=email.subject, html=html, text=html_to_text(html))
 

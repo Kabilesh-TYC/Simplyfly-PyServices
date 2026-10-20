@@ -25,6 +25,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswerSet,
     OnboardingBankValidation,
     OnboardingInboundEmail,
+    OnboardingZohoSubmission,
 )
 from pyservices.modules.onboarding.services.answers import Submission
 from pyservices.worker import RegisteredJob, Worker, manual_only
@@ -93,7 +94,15 @@ def test_every_table_moves_to_the_new_keys(
     file = FileService(db_session, store, old, "local", "").save(
         module="onboarding", purpose="attachment", filename="slots.pdf", data=b"%PDF-1.4 test"
     )
-    db_session.add_all([validation, reply])
+    zoho = OnboardingZohoSubmission(  # B73
+        id=new_id(),
+        received_at=NOW,
+        entry_hash=b"z" * 32,
+        status="unmatched",
+        payload_enc=old.encrypt_text('{"fields": {}, "files": []}', 1000),
+        enc_key_id="old",
+    )
+    db_session.add_all([validation, reply, zoho])
     db_session.commit()
     secrets = db_session.scalars(select(CoreFieldChangeSecret)).all()
     assert secrets and {secret.enc_key_id for secret in secrets} == {"old"}
@@ -112,6 +121,7 @@ def test_every_table_moves_to_the_new_keys(
         "bankValidations": 1,
         "answerSets": 1,
         "inboundEmails": 1,
+        "zohoSubmissions": 1,
         "historySecrets": len(secrets),
         "files": 1,
     }
@@ -129,6 +139,8 @@ def test_every_table_moves_to_the_new_keys(
     assert answer_set.enc_key_id == "new" and only_new.decrypt_text(answer_set.raw_payload_enc) == "the reply text"
     reply = db_session.get(OnboardingInboundEmail, reply.id)
     assert reply.enc_key_id == "new" and only_new.decrypt_text(reply.html_body_enc) == "<p>the reply</p>"
+    zoho = db_session.get(OnboardingZohoSubmission, zoho.id)
+    assert zoho.enc_key_id == "new" and only_new.decrypt_text(zoho.payload_enc) == '{"fields": {}, "files": []}'
     for secret in db_session.scalars(select(CoreFieldChangeSecret)):
         assert secret.enc_key_id == "new"
         for token in (secret.old_value_enc, secret.new_value_enc):

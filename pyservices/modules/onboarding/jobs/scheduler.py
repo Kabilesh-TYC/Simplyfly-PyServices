@@ -26,6 +26,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingCycle,
     OnboardingEmail,
 )
+from pyservices.modules.onboarding.services.emails import ZOHO_TEMPLATE, zoho_form_base
 from pyservices.modules.onboarding.services.mailing import load_settings
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
@@ -310,6 +311,8 @@ def process_airport(
         return counts
     if missing_company_details(company):
         return counts  # O19: nothing is queued (the send stays due) until the company details are set; logged by run
+    if settings["template.active"] == ZOHO_TEMPLATE and zoho_form_base(settings) is None:
+        return counts  # B74: as O19, until zoho_forms.form_url is set; logged by run
     if mailing.next_send_kind == "request":
         cycle = mailing_service.create_cycle(session, airport, None, now)
         first = cycle.cycle_number == 1 and settings["mailing.first_email"] == "immediately"
@@ -364,6 +367,8 @@ def run(ctx: JobContext, *, company: OnboardingSettings) -> None:
     missing = missing_company_details(company)
     if missing:  # O19: once per run; process_airport queues nothing meanwhile
         logger.warning("scheduler_company_details_missing", extra={"requestId": ctx.run_id, "missing": missing})
+    if settings["template.active"] == ZOHO_TEMPLATE and zoho_form_base(settings) is None:  # B74: once per run
+        logger.warning("scheduler_zoho_form_url_missing", extra={"requestId": ctx.run_id})
     summary = dict.fromkeys(SUMMARY_KEYS, 0)
     for airport_id in airport_ids:
         try:

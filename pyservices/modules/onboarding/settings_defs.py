@@ -183,8 +183,20 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         "enum",
         "reply",
         "mailing",
-        "Template for new requests and reminders; recorded on each email and never drives logic (E3).",
-        choices=("reply", "link"),
+        "Template for new requests and reminders: `reply` (answer by replying), `link` (our hosted form) or `zoho` "
+        "(the Zoho Forms link of `zoho_forms.form_url`, B74); recorded on each email and never drives logic (E3).",
+        choices=("reply", "link", "zoho"),
+    ),
+    SettingDef(
+        "zoho_forms.form_url",
+        "string",
+        None,
+        "mailing",
+        "Public link of the Zoho Forms questionnaire (B73, B74), e.g. `https://forms.zohopublic.in/…/formperma/…`. "
+        "The `zoho` template's buttons open it with the email's reference in `?ref=`; required while "
+        "`template.active` is `zoho`. Must start with `https://`.",
+        nullable=True,
+        max_length=500,
     ),
     SettingDef(
         "inbox.check_interval_minutes",

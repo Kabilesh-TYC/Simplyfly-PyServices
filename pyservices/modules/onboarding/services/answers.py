@@ -325,7 +325,9 @@ def create_answer_set(
         raise ValueError("the reply is matched to another airport")
     cipher = crypto.get_crypto()
     field_meta = {key: dict(meta) for key, meta in submission.field_meta.items()}
-    source = {"email_reply": "rules", "hosted_form": "form", "admin_edit": "admin"}.get(channel, "rules")
+    source = {"email_reply": "rules", "hosted_form": "form", "admin_edit": "admin", "zoho_form": "form"}.get(
+        channel, "rules"
+    )
     based_on = airport.current_answer_set_id
     answer_set = OnboardingAnswerSet(
         id=answer_set_id,
@@ -479,7 +481,7 @@ def reject_answer_set(
 
 AIRPORTS = "onboarding_airports"
 STATUSES = ("needs_review", "confirmed", "rejected")  # ck_oas_status
-CHANNELS = ("hosted_form", "email_reply", "admin_edit")  # ck_oas_channel
+CHANNELS = ("hosted_form", "email_reply", "admin_edit", "zoho_form")  # ck_oas_channel (zoho_form: B73)
 PARSE_METHODS = ("form", "rules", "rules_ai", "manual")  # ck_oas_parse_method
 SORTS = ("submittedAt", "-submittedAt", "createdAt", "-createdAt")
 WARNING_STATUSES = ("invalid", "name_mismatch", "error")  # §4.5 bankWarnings
@@ -1347,6 +1349,7 @@ def confirm_answer_set(
 # --- B36 Carried parts refreshed on confirm --------------------------------------------------------------------------
 
 CARRIED_META = {"source": "carried", "confidence": "high"}
+NOT_PREFILLED_CHANNELS = ("email_reply", "zoho_form")  # carry-over applies (B13, B73)
 
 
 def _question_meta_keys(storage: Any, field_meta: Mapping[str, Any]) -> list[str]:
@@ -1359,14 +1362,17 @@ def _question_meta_keys(storage: Any, field_meta: Mapping[str, Any]) -> list[str
 
 def carried_questions(field_meta: Mapping[str, Any] | None, channel: str) -> list[str]:
     """The questions (§4.6 rows, the B33 unit) the airport did not answer: every ``field_meta`` entry ``carried``, or,
-    for ``channel='email_reply'``, no entry at all (B37: empty in the reply and in the old set; a reviewer's
-    correction or clearing leaves an ``admin`` entry). A form set's empty question is the airport's answer (B36)."""
+    for ``channel='email_reply'`` or ``'zoho_form'`` (not pre-filled either, B73), no entry at all (B37: empty in the
+    reply and in the old set; a reviewer's correction or clearing leaves an ``admin`` entry). A hosted form set's
+    empty question is the airport's answer (B36)."""
     meta = field_meta or {}
     found = []
     for question_key, storage in questions.CURRENT.QUESTION_STORAGE.items():
         keys = _question_meta_keys(storage, meta)
         unanswered = (
-            all(_meta(meta, key).get("source") == "carried" for key in keys) if keys else channel == "email_reply"
+            all(_meta(meta, key).get("source") == "carried" for key in keys)
+            if keys
+            else channel in NOT_PREFILLED_CHANNELS
         )
         if unanswered:
             found.append(question_key)
