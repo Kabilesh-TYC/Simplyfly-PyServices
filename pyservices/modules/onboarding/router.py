@@ -11,6 +11,7 @@ from pyservices.modules.onboarding.routers import (
     emails,
     exports,
     files,
+    followups,
     history,
     imports,
     jobs,
@@ -41,6 +42,7 @@ gated.include_router(history.router)
 gated.include_router(imports.router)
 gated.include_router(emails.router)
 gated.include_router(answers.router)
+gated.include_router(followups.router)  # §11.10-§11.13 (B75)
 gated.include_router(bank.router)
 gated.include_router(files.router)
 gated.include_router(replies.router)

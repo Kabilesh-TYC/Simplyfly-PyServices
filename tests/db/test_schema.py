@@ -39,7 +39,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0004"  # 0004_zoho_forms (B73)
+HEAD = "0005"  # 0005_answers_followup (B75)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -698,6 +698,75 @@ def test_zoho_forms_downgrade_refuses_while_used_then_round_trips(test_engine: E
         with test_engine.begin() as connection:
             if "onboarding_zoho_submissions" in _db_tables(connection):
                 connection.execute(text("DELETE FROM onboarding_zoho_submissions"))
+        command.upgrade(alembic_config, "head")
+
+
+def test_answers_followup_checks_are_the_ones_before(alembic_config: Config):
+    """0005's downgrade adds back the exact CHECK text it replaced: ck_oe_kind as 0003 made it, the others as
+    0001_initial (B75); the new text is the DDL of DB §8.6."""
+    scripts = ScriptDirectory.from_config(alembic_config)
+    initial = scripts.get_revision("0001").module
+    forwarding, followup = scripts.get_revision("0003").module, scripts.get_revision("0005").module
+    assert followup.down_revision == "0004"
+    created = "\n".join(initial.ONBOARDING_TABLES)
+    prd = PRD_DATABASE.read_text(encoding="utf-8")
+    kinds = {constraint: new for _, constraint, _, new in forwarding.CHECKS}
+    for constraint, old, new in followup.CHECKS:
+        before = kinds[constraint] == old if constraint == "ck_oe_kind" else f"CONSTRAINT {constraint} {old}" in created
+        assert before
+        assert f"CONSTRAINT {constraint} {new}" in prd and new != old
+
+
+def test_answers_followup_downgrade_refuses_while_used_then_round_trips(test_engine: Engine, alembic_config: Config):
+    airport_id, answer_set_id, email_id = new_id(), new_id(), new_id()
+    try:
+        with test_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_airports (id, icao_code, name, operator_name, operator_type, state, city, "
+                    "atc_satco_applicable, email_contactable, is_active, source) VALUES (:id, 'VZZF', 'Test Airport', "
+                    "'Test Operator', 'private', 'Test State', 'Test City', FALSE, TRUE, TRUE, 'manual')"
+                ),
+                {"id": airport_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_answer_sets (id, airport_id, questionnaire_version, channel, parse_method, "
+                    "status) VALUES (:id, :airport, 'v3', 'email_reply', 'rules', 'needs_review')"
+                ),
+                {"id": answer_set_id, "airport": airport_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_emails (id, airport_id, answer_set_id, kind, triggered_by, "
+                    "triggered_by_user_id, template_key, template_version, render_context, subject, form_token_hash, "
+                    "reply_token_hash, link_expires_at, message_id, status, settings_snapshot) VALUES (:id, :airport, "
+                    ":answer_set, 'answers_followup', 'admin', '7', 'answers_followup', '1', '{}', 'Test', :form, "
+                    ":reply, UTC_TIMESTAMP(6), '<f@pyservices.test>', 'awaiting_approval', '{}')"
+                ),
+                {
+                    "id": email_id,
+                    "airport": airport_id,
+                    "answer_set": answer_set_id,
+                    "form": b"f" * 32,
+                    "reply": b"r" * 32,
+                },
+            )
+        with pytest.raises(RuntimeError, match="follow-up"):
+            command.downgrade(alembic_config, "0004")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_emails WHERE id = :id"), {"id": email_id})
+        command.downgrade(alembic_config, "0004")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0004"
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection)
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_emails WHERE id = :id"), {"id": email_id})
+            connection.execute(text("DELETE FROM onboarding_answer_sets WHERE id = :id"), {"id": answer_set_id})
+            connection.execute(text("DELETE FROM onboarding_airports WHERE id = :id"), {"id": airport_id})
         command.upgrade(alembic_config, "head")
 
 

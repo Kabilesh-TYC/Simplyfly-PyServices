@@ -33,9 +33,18 @@ uv lock --upgrade-package <package>
 
 ```sh
 uv run uvicorn pyservices.main:create_app --factory --reload   # http://localhost:8000/api/v1/health
+uv run pyservices-worker                                         # the worker (jobs: sending, inbox, ...)
+uv run pyservices dev                                            # development: both, in one terminal (port 8080)
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
+
+**`pyservices dev`** (development only, `ENVIRONMENT=development`; B76) starts the API with reload on
+`127.0.0.1:8080` (`--port` to change; set `PUBLIC_BASE_URL` to match) and the worker as a second process, and restarts
+the worker when a `.py` or `.j2` file under `pyservices/` changes, so there is no need to restart it by hand after a
+code change. A restart lets the worker finish its current job first (killed after 60 s). Ctrl+C stops both. Stop a
+worker started separately first (a second one only skips its runs, but its logs are confusing). On a server the API
+and the worker run as two services (P9), never with this command.
 
 ### Settings
 
@@ -428,6 +437,19 @@ Set-up:
 
 Local test: run the API on the forwarded port (for example a VS Code public port forward of 8090, with the extra
 header `X-Tunnel-Skip-AntiPhishing-Page: true` in Zoho) and submit a test entry with invented data only.
+
+## Follow-ups on answers (B75)
+
+After confirming an airport's answers, a reviewer (`answers.review`) can ask the airport about questions that were
+wrong, unclear or missing: `POST /api/v1/onboarding/answer-sets/{id}/followups` with the questions, a problem for each
+(`not_answered`, `invalid_format`, `unclear`, `file_missing`) and an optional note. It works only on the airport's
+current confirmed answers. The follow-up (email kind `answers_followup`) waits for approval like a bank notice:
+`POST .../followups/{emailId}/approve` queues it, `.../discard` drops it with a reason. The sender emails the person
+who answered (the set's submitter address, only when it is one of the airport's recipients) with the airport's To
+recipients in CC; otherwise the airport's own addresses, as a request. The email names the questions and
+the problems, never a value, and ends with the way to answer of "How airports answer" at drafting (reply, our form or
+the Zoho link). The answer comes back as a new answer set for review. Full rules: `docs/prd-api.md` §11.10-§11.13,
+wording §24.5 (draft: client approval needed before go-live).
 
 ## Add a module
 

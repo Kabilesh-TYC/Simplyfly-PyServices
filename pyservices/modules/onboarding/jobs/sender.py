@@ -50,8 +50,8 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 from pyservices.modules.onboarding.services import emails as email_service
+from pyservices.modules.onboarding.services import followups, status
 from pyservices.modules.onboarding.services import mailing as mailing_service
-from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.services.recipients import apply_recipient_rules, is_usable
 
 logger = logging.getLogger(__name__)
@@ -76,9 +76,9 @@ SUMMARY_KEYS = (
     "limitReached",
     "lockFailed",
 )
-_KIND_ORDER = {
-    "requests_first": {"request": 0, "forward": 1, "reminder": 2, "bank_validation_notice": 3},
-    "reminders_first": {"reminder": 0, "request": 1, "forward": 2, "bank_validation_notice": 3},
+_KIND_ORDER = {  # B75: an answers follow-up ranks with the notices
+    "requests_first": {"request": 0, "forward": 1, "reminder": 2, "bank_validation_notice": 3, "answers_followup": 3},
+    "reminders_first": {"reminder": 0, "request": 1, "forward": 2, "bank_validation_notice": 3, "answers_followup": 3},
 }
 
 
@@ -171,7 +171,7 @@ def limit_reached(session: Session, count: int, settings: Mapping[str, Any], now
 
 def resolve_addresses(
     session: Session, airport_id: str, settings: Mapping[str, Any]
-) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+) -> tuple[list[tuple[str | None, str, str]], list[tuple[str | None, str, str]]]:
     """``(to, cc)`` as ``(recipient id, address, role)``: usable ``to`` → To, usable ``cc`` → CC; no To and
     ``use_cc`` → the CC become To. Deduplicated by the normalised address (To first)."""
     seen: set[str] = set()
@@ -201,7 +201,7 @@ def forward_addresses(session: Session, email: OnboardingEmail) -> list[tuple[st
     return [(recipient.id, recipient.email.strip(), "to")]
 
 
-def _write_recipients(session: Session, email: OnboardingEmail, addresses: list[tuple[str, str, str]]) -> None:
+def _write_recipients(session: Session, email: OnboardingEmail, addresses: list[tuple[str | None, str, str]]) -> None:
     """Insert-only; an address already written for the email is skipped (DB §8.7)."""
     existing = {
         address.strip().lower()
@@ -306,6 +306,17 @@ class Sender:
             session.commit()
             self.summary["failed"] += 1
             return
+        if email.kind == email_service.FOLLOWUP_KIND:  # B75: newer answers, or the greeting's person changed
+            withdrawn = None
+            if not followups.is_current(airport, email):
+                withdrawn = followups.WITHDRAWN_REPLACED
+            elif not followups.recipients_unchanged(session, email):
+                withdrawn = followups.WITHDRAWN_RECIPIENTS
+            if withdrawn is not None:
+                _fail(email, now, withdrawn)
+                session.commit()
+                self.summary["failed"] += 1
+                return
         mailing = mailing_service.lock_mailing(session, airport.id)
         if status.is_paused(mailing, now):
             session.commit()
@@ -316,8 +327,11 @@ class Sender:
             session.commit()
             self.summary["skippedWindow"] += 1
             return
-        # c. Addresses (B66: a forward goes to its recipient only; withdrawn when that one is not usable).
-        if email.kind == email_service.FORWARD_KIND:
+        # c. Addresses (B66: a forward goes to its recipient only; withdrawn when that one is not usable. B75: a
+        # follow-up goes to the person who answered, the airport's To recipients in CC).
+        if email.kind == email_service.FOLLOWUP_KIND:
+            to, cc = followups.addresses(session, email, settings)
+        elif email.kind == email_service.FORWARD_KIND:
             to, cc = forward_addresses(session, email), []
             if not to:
                 _fail(email, now, "withdrawn: recipient not usable")

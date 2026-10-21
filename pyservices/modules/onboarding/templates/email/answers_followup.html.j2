@@ -1,0 +1,123 @@
+{#-
+  Answers follow-up, version 1 (PRD API §24.5, B75). A released version is never edited: a wording change is a new file
+  and a new TEMPLATES version. The wording is the v1 draft (client approval needed before go-live).
+
+  Context (from render_context, no answer values): subject, recipient_name, airport_name, icao_code, sender_name,
+  contact_email, contact_phone, answer_by ("reply" | "link" | "zoho"), action_url (the form or Zoho link; none for
+  reply), note (or none), items [{label, position, problem_text}]. Like bank_notice it does not extend base.html.j2.
+-#}
+<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<title>{{ subject }}</title>
+<style data-css-inline="keep">
+:root { color-scheme: light only; supported-color-schemes: light only; }
+</style>
+<style>
+body { margin: 0; padding: 0; background: {{ colors.page }}; font-family: Arial, Helvetica, sans-serif; -webkit-text-size-adjust: 100%; }
+table { border-collapse: collapse; }
+a { color: {{ colors.blue }}; }
+.page { background: {{ colors.page }}; }
+.page-cell { padding: 24px 12px; }
+.container { width: 640px; max-width: 640px; background: {{ colors.white }}; border-radius: 10px; overflow: hidden; }
+.strip { font-size: 0; line-height: 0; height: 5px; }
+.header { padding: 24px 40px; background: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.wordmark { font-size: 22px; line-height: 28px; font-weight: bold; color: {{ colors.white }}; letter-spacing: 0.5px; }
+.wordmark-accent { color: {{ colors.saffron }}; }
+.body-cell { padding: 32px 40px 8px 40px; }
+.p { margin: 0 0 16px 0; font-size: 15px; line-height: 24px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.accounts { margin: 0 0 16px 0; border: 1px solid {{ colors.border }}; background: {{ colors.panel }}; }
+.account { padding: 12px 16px; border-bottom: 1px solid {{ colors.border }}; font-size: 14px; line-height: 21px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.account-last { border-bottom: 0; }
+.account-label { font-weight: bold; color: {{ colors.navy }}; }
+.button-cell { padding: 0 0 16px 0; }
+.btn-cell { border-radius: 6px; background: {{ colors.saffron }}; }
+.btn { display: inline-block; padding: 14px 32px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.white }}; text-decoration: none; border-radius: 6px; font-family: Arial, Helvetica, sans-serif; }
+.note { padding: 14px 18px; background: {{ colors.notice_info }}; border: 1px solid #c9d8f5; border-radius: 6px; font-size: 13px; line-height: 20px; color: {{ colors.navy }}; font-family: Arial, Helvetica, sans-serif; }
+.signoff-cell { padding: 24px 40px 32px 40px; }
+.signoff { margin: 0 0 4px 0; font-size: 15px; line-height: 22px; color: {{ colors.text }}; font-family: Arial, Helvetica, sans-serif; }
+.signature-meta { margin: 2px 0 0 0; font-size: 13px; line-height: 20px; color: {{ colors.muted }}; font-family: Arial, Helvetica, sans-serif; }
+
+@media only screen and (max-width: 620px) {
+  .container { width: 100% !important; max-width: 100% !important; }
+  .page-cell { padding: 0 !important; }
+  .header, .body-cell, .signoff-cell { padding-left: 20px !important; padding-right: 20px !important; }
+}
+</style>
+</head>
+<body bgcolor="{{ colors.page }}">
+<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.page }}">
+  <tr>
+    <td class="page-cell" align="center">
+      <table role="presentation" class="container" width="640" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.white }}">
+        <tr>
+          <td>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td class="strip" width="33%" height="5" bgcolor="{{ colors.saffron }}">&nbsp;</td>
+                <td class="strip" width="34%" height="5" bgcolor="{{ colors.white }}">&nbsp;</td>
+                <td class="strip" width="33%" height="5" bgcolor="{{ colors.green }}">&nbsp;</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td class="header" bgcolor="{{ colors.navy }}">
+            <div class="wordmark">Simply<span class="wordmark-accent">fly</span></div>
+          </td>
+        </tr>
+        <tr>
+          <td class="body-cell">
+            <p class="p">Dear {{ recipient_name }},</p>
+            <p class="p">Thank you for sharing the details of {{ airport_name }} ({{ icao_code }}). Some of the answers we received need your attention:</p>
+            <table role="presentation" class="accounts" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ colors.panel }}">
+{% for item in items %}
+              <tr>
+                <td class="account{% if loop.last %} account-last{% endif %}"><span class="account-label">{{ item.label }}{% if item.position %}, account {{ item.position }}{% endif %}</span> — {{ item.problem_text }}</td>
+              </tr>
+{% endfor %}
+            </table>
+{% if note %}
+            <p class="p">A note from our team: {{ note }}</p>
+{% endif %}
+{% if answer_by == "link" %}
+            <p class="p">Please open the form below. It shows your current answers: correct these questions and submit it.</p>
+{% elif answer_by == "zoho" %}
+            <p class="p">Please fill in the online form below. You only need to answer these questions: your other answers stay as they are.</p>
+{% else %}
+            <p class="p">Please reply to this email with the answers to these questions only. Your other answers stay as they are.</p>
+{% endif %}
+{% if action_url %}
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td class="button-cell" align="center">
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+                    <tr>
+                      <td class="btn-cell" align="center" bgcolor="{{ colors.saffron }}">
+                        <a class="btn" href="{{ action_url }}" target="_blank">Update Airport Details</a>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <td class="signoff-cell">
+            <p class="signoff">Regards,</p>
+            <p class="signature-meta">{{ sender_name }} &middot; <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> &middot; {{ contact_phone }}</p>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

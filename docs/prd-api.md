@@ -2,11 +2,19 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.39 (2026-10-20, decision B75; DB PRD v2.3.11, migration `0005`)
+
+- §11.10-§11.13 (new): follow-ups on answers — `POST` / `GET /answer-sets/{id}/followups`,
+  `POST /followups/{emailId}/approve`, `POST /followups/{emailId}/discard`.
+- §4.4 / §10.1: email kind `answers_followup`. §21a.1 step 4: Zoho `ref` matches it too. §23.3: its addresses (step
+  4c) and its place in `send_order`. §24.1-§24.5: template `answers_followup` v1, its `render_context` and wording.
+- §25 tests, §26 the answer-set page's Follow-ups card.
 
 ### Changes in v2.3.38 (2026-10-20, decision B74; no schema change)
 
@@ -754,7 +762,8 @@ Cycle {
 }
 CycleDetail = Cycle + { emails: EmailListItem[] }          # oldest first
 EmailListItem {
-  id: Id, airport: AirportRef, cycleId: Id?, answerSetId: Id?, kind: "request"|"reminder"|"bank_validation_notice"|"forward",
+  id: Id, airport: AirportRef, cycleId: Id?, answerSetId: Id?,
+  kind: "request"|"reminder"|"bank_validation_notice"|"forward"|"answers_followup",   # answers_followup: B75
   sequenceInCycle: int?, status: string, subject: string, templateKey: string, templateVersion: string,
   triggeredBy: { type: "system"|"admin", user: UserRef? },
   queuedAt: DateTime?, sentAt: DateTime?, failedAt: DateTime?, attemptCount: int,
@@ -1361,6 +1370,8 @@ Effects: queue reminder (§24.1, `sequence_in_cycle` = count of the cycle's requ
 
 ### 10.1 `GET /emails`
 
+**B75 (v2.3.39):** `kind` also takes `answers_followup`; §10.5 requeue of one has no cycle check.
+
 **B66 (v2.3.32):** `kind` also takes `forward`. §10.5 requeue of a `forward`: its cycle must be `awaiting_answer`
 (409 `not_mailable`), without the `already_queued` check (a forward never blocks or is blocked by a request /
 reminder).
@@ -1523,6 +1534,50 @@ through one helper `reject_answer_set(set, note, reviewer_user_id | None, record
 to `awaiting_answer` when it was `answer_received` for this set **and no other `needs_review` set of that cycle remains**
 (B17 — otherwise reminders would restart while an answer still waits for review), attachments `delete_after = now + 180
 days`.
+
+### 11.10 `POST /answer-sets/{id}/followups` — draft a follow-up (B75, `answers.review`)
+
+Body `{ items: [{ questionKey: string, position?: int, problem: "not_answered"|"invalid_format"|"unclear"|"file_missing"
+}] (1–30), note?: string (≤ 500 characters, trimmed, empty → none), reason?: string }`.
+Rules (422 `validation_failed`, field named, input never echoed): `questionKey` a question of the set's questionnaire
+(`QUESTION_STORAGE` of `questions.get(set.questionnaire_version)`); `position` only for a bank question, 1 … its
+`max_accounts`; no item twice (same key and position); the note holds no bank details — an IFSC-like value
+(`[A-Za-z]{4}0[A-Za-z0-9]{6}`) or 9 or more digits in a row (spaces and dashes between them allowed) → 422 `note`
+(the note is stored in `render_context`, JSON, D1). The items are checked before the 409s below.
+**Errors (in this order):** 404 (unknown set, deleted airport, B26) · 409 `wrong_state` "Only the airport's current
+confirmed answers can be followed up." (set not `confirmed` or not the airport's `current_answer_set_id`) · 409
+`followup_pending` "A follow-up on these answers is waiting for approval." (an `answers_followup` of this set in
+`awaiting_approval`) · 409 `company_details_missing` (B70) · 409 `zoho_form_url_missing` (B74, `template.active = zoho`).
+**Effects (one transaction; lock order §3.6 the airport, then the set):** `queue_email(kind="answers_followup")`
+(§24.1: no cycle, `answer_set_id`, `awaiting_approval`, `triggered_by='admin'`, `ignoreWindow=false`); change set
+`admin_edit` (reason), timeline the airport, related the email: one `added_record` on the email,
+`"<ICAO>: answers_followup email"`, summary `{answerSetId, questions: [keys]}` (no note, no address).
+**201** `EmailDetail`.
+
+### 11.11 `GET /answer-sets/{id}/followups` — `view`
+
+**200** `{ items: (EmailListItem & { plannedAddresses: { to: string[], cc: string[] }? })[] }`: the set's
+`answers_followup` emails, newest first (all statuses). `plannedAddresses` = the addresses §23.3 step 4c would use
+now, for a follow-up `awaiting_approval` or `queued` (its addresses are written only when it is sent); else null.
+
+### 11.12 `POST /followups/{emailId}/approve` — `answers.review`
+
+Body `{ lockVersion: int }`. 404 unless the email is an `answers_followup`; 409 `wrong_state` unless
+`awaiting_approval`; 409 `wrong_state` "Newer answers of the airport were confirmed after this follow-up was drafted:
+discard it." (its set is no longer the airport's `current_answer_set_id`); 409 `wrong_state` "The person who answered can no longer
+be emailed (or now can): discard this follow-up and draft it again." (whether the submitter is usable, §23.3 step 4c,
+differs from `render_context.toSubmitter`: the greeting was written for the other case); 409 `not_mailable` "The airport cannot be
+emailed: it is deleted, inactive or not contactable, or there is no usable address." (airport deleted, inactive or not contactable; or no usable submitter (§23.3 step 4c) and
+no usable To — with `use_cc` a usable CC is enough). Effects as §12.8: `queued`, `queued_at=now`,
+`approved_by_user_id/at`, `ignoreWindow=false`; change set. **202** `{ emailId: Id }`.
+
+### 11.13 `POST /followups/{emailId}/discard` — `answers.review`
+
+Body `{ reason: string, lockVersion: int }`. Only `awaiting_approval`. Effects as §12.9. **200** `EmailDetail`.
+
+An answer to a follow-up arrives as a new answer set through the usual channel (reply token, form token, Zoho `ref`),
+`email_id` = the follow-up, no cycle from the email (a reply or Zoho entry takes the airport's open cycle, as for a
+notice; the form none); it is reviewed normally (D14, B13).
 
 ### 11.7 `GET /airports/{id}/answers` → **200** `AnswerSet` (the current set, no `comparison`) or 404 `no_current_answers`.
 
@@ -2224,7 +2279,8 @@ repeated text name is joined with `", "`. **Effects (one transaction; the caller
    `payload_enc` = `{"fields": {...}, "files": [{field, filename, sizeBytes}]}` encrypted, `payload_delete_after =
    now + 180 d`.
 4. Matching: `ref` trimmed and lowercased; empty → `error = 'ref_missing'`; not `^[0-9a-f]{20}$` or no email with
-   `reply_token_hash = token_hash(ref)`, kind `request` / `reminder` / `forward`, status `sent` / `unknown` →
+   `reply_token_hash = token_hash(ref)`, kind `request` / `reminder` / `forward` / `answers_followup` (B75), status
+   `sent` / `unknown` →
    `ref_unknown`; the airport deleted → `airport_deleted`. Expired links are accepted (late answers, D14).
 5. Matched, in a **savepoint**: lock order (§3.6) airport, the email's cycle (else the open cycle), the email; the
    answer set as §21a.5 with recorder `airport_submission`, actor `Actor(type="airport")` (B3), timeline airport,
@@ -2394,6 +2450,17 @@ pause, cycle started (step 4), cycle closed as `no_response` (step 2) and cycle 
 updates (`next_send_*`, `last_sent_at`, automatic reminders and their cycle counters).
 
 ### 23.3 Sender job
+
+**B75 (v2.3.39):** an `answers_followup` email (no cycle, never withdrawn by a cycle) ranks with the notices in
+`send_order`. Step 4a: when its answer set is no longer the airport's `current_answer_set_id` (newer answers were
+confirmed) → `failed`, `last_error = 'withdrawn: answers replaced'`; when whether the submitter is usable differs
+from `render_context.toSubmitter` → `failed`, `'withdrawn: recipients changed'`. Its addresses (step 4c): To =
+the live recipient of the airport whose normalised address is its answer set's `submitted_by_email`, when that
+recipient is not do-not-contact or bounced (its mail role does not matter: a forwarded colleague may have `none`;
+the recipient's own `email` and `recipient_id` are written). An address that is no recipient is never used (it is
+unverified: a typo would reach a stranger). CC = the airport's usable `to` recipients without that address. Without a
+usable submitter: the addresses of a request (usable `to` → To, `cc` → CC, `use_cc`). No To → as a request
+(skip, §8.8 step 2).
 
 **B66 (v2.3.32):** a `forward` email is withdrawn like a request when its cycle is not open; its addresses (step
 4c) are its `forward_recipient_id` only, as To, while that recipient is usable — otherwise `failed`, `last_error =
@@ -2788,7 +2855,8 @@ f"<{uuid4().hex}@pyservices.simplyfly>"` (once, never changed); `status` `queued
 `settings_snapshot` = all `mailing.*`, `reminders.*`, `template.active` values + `ignoreWindow`.
 
 `TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2", "3": "email/onboarding_reply_3.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2"}, "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},
-"zoho": {"1": "email/onboarding_zoho.html.j2"}, "bank_notice": {"1": "email/bank_notice.html.j2"}}` (B73: reply 3,
+"zoho": {"1": "email/onboarding_zoho.html.j2"}, "bank_notice": {"1": "email/bank_notice.html.j2"},
+"answers_followup": {"1": "email/answers_followup.html.j2"}}` (B75: the follow-up, §24.5; B73: reply 3,
 forward 2, link 2 = the previous version plus an optional Zoho line, shown only when `zohoFormUrl` is in the
 context, which B74 sets for `zoho` emails only; B74: `zoho` 1 = the link email with its buttons on Zoho, §24.3) — a released version's file is never edited (copy to a new file
 and add a version).
@@ -2806,6 +2874,13 @@ file to render).
   `accounts: [{ bankAccountId, purpose, purposeLabel, position, problem: "invalid"|"name_mismatch"|"error",
   accountEnding: "4321", ifscMasked: "SBIN0••••••" }]`.
 `questionnaireVersion` = `questions.CURRENT.QUESTIONNAIRE_VERSION` at queue time (both kinds).
+- answers follow-up (B75): `questionnaireVersion` (the set's), `airportName`, `icaoCode`, `recipientName` (the
+  name of the live recipient whose address is the set's `submitted_by_email`, else `Sir/Madam` when there is a
+  submitter, else the request rule), `toSubmitter` (bool: the submitter was usable at drafting, §23.3 step 4c),
+  `senderName`, `contactEmail`, `contactPhone`, `answerBy` (`template.active` at
+  drafting: `reply` | `link` | `zoho`; it only picks the wording and the link, E3), `zohoFormUrl` (only with
+  `answerBy = zoho`, as below), `items: [{ questionKey, label (the question's `short_label`), position, problem }]`,
+  `note` (string or null). No answer values.
 B74: a request or reminder with `template_key = zoho` also gets `zohoFormUrl` = setting `zoho_forms.form_url`
 (an `https://` URL without spaces; checked before queueing, §9.6 / §9.8 / §23.2 → `zoho_form_url_missing`; a
 malformed value is logged as WARNING `zoho_form_url_invalid`, key only); it holds no token. Other templates never
@@ -2865,6 +2940,10 @@ right person to answer it. We are writing to you at their request."
 - **Dev test-email route (B30):** with the mailer rework it builds `message_id` as §24.1 and passes it; a
   `MailSendError` keeps the route's existing 502 response, whose text is the error's stage, code and class only.
 
+- **`answers_followup` (B75):** `answers_followup.html.j2` / `.txt.j2` (§24.5); subject `"Some of your answers need
+  attention – {airportName}"`. `answerBy = link` → button on `form_url`; `zoho` → button on `zoho_form_url`
+  (`zohoFormUrl` + `?ref=<reply_token>`); `reply` → no button. The preview puts `https://••••` in the button.
+
 ### 24.4 `bank_notice` v1 wording (draft — client approval needed before go-live)
 
 > Dear {recipientName},
@@ -2887,6 +2966,29 @@ registered with the bank does not match the name you provided"; error → "the c
 banking sentence is `BANKING_NOTE` (verbatim) of `questions.get(render_context.questionnaireVersion)`. Template rules exactly as the existing templates (E6): Jinja2 with
 `undefined=StrictUndefined` and autoescape on; CSS inlined with `css-inline`; `color-scheme: light only` meta/CSS plus
 `bgcolor` attributes; table-based layout; HTML ≤ 90 000 bytes.
+
+### 24.5 `answers_followup` v1 wording (B75; draft — client approval needed before go-live)
+
+> Dear {recipientName},
+>
+> Thank you for sharing the details of {airportName} ({icaoCode}). Some of the answers we received need your attention:
+>
+> - {label}[, account {position}] — {problemText}
+>
+> [A note from our team: {note}]
+>
+> reply: Please reply to this email with the answers to these questions only. Your other answers stay as they are.
+> link: Please open the form below. It shows your current answers: correct these questions and submit it. [Update
+> Airport Details]
+> zoho: Please fill in the online form below. You only need to answer these questions: your other answers stay as they
+> are. [Update Airport Details]
+>
+> Regards,
+> {senderName} · {contactEmail} · {contactPhone}
+
+`problemText`: not_answered → "we did not receive an answer"; invalid_format → "the answer is not in the expected
+format"; unclear → "the answer was unclear, please confirm it"; file_missing → "the file was missing or not in an
+accepted format (PDF, PNG or JPEG)". Template rules as §24.4.
 
 ---
 
@@ -3028,6 +3130,19 @@ link without or with a malformed setting); retention step 3a; re-encryption of t
   bank spend still counts an earlier paid check of that account.
 - `GET /meta`: `maxAccounts` 3, 3, 10 for 4.1–4.3, null elsewhere.
 
+**B75 (follow-up on answers, each its own test):**
+- Draft: 201 with `awaiting_approval`, no cycle, the set, `render_context` items with labels and `answerBy`, no value;
+  a set that is `needs_review`, `rejected` or not the airport's current → 409 `wrong_state`; a second draft → 409
+  `followup_pending`; an unknown question, a position on a non-bank question or past `max_accounts`, a duplicate item →
+  422; missing company details → 409; `template.active = zoho` without a link → 409 `zoho_form_url_missing`.
+- Approve → `queued`, 202; a deleted / not contactable airport or no usable address → 409 `not_mailable`; discard needs
+  a reason; approve / discard of another kind → 404.
+- Sender: To = the submitter, CC = the airport's To recipients without it; a submitter who is a do-not-contact
+  recipient, an address that is no recipient or no submitter → the request's addresses; rendered with the problems, the right
+  link per `answerBy`, never a value.
+- A Zoho entry whose `ref` is a follow-up's reply token creates an answer set with `email_id` = the follow-up.
+- `0005` downgrade refuses while an `answers_followup` email exists.
+
 **End-to-end (one test per milestone demo, §27).**
 
 ---
@@ -3117,6 +3232,10 @@ Supersedes the MS10 sample pages. In the existing React app, behind the existing
   (default the current month, `month=YYYY-MM`); the month's summary from `GET /ai/usage` (provider and model, calls,
   succeeded, errors, skipped for budget, tokens, estimated cost in USD and ₹, budget and budget left, by day, by model);
   the month's calls from `GET /ai/calls` (filter by status; newest first; a link to the related record). Never content.
+- **Follow-ups (B75)**: on the answer-set page of the airport's current confirmed set, with `answers.review`, "Ask the airport" opens a form listing the
+  questions (low-confidence ones pre-ticked; a bank question with an account picker), a problem per question and a
+  note; it drafts the follow-up (§11.10). A Follow-ups card lists the set's follow-ups (§11.11) with status; a
+  draft shows its preview (§10.3) and recipients, with Approve (§11.12) and Discard (§11.13, reason).
 - Times with `Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata'})`. Bank values masked; with `bank.reveal`
   an eye button per value on the answer-set page reveals it (§12.2); a second click, `hideAfterSeconds` (silently,
   no countdown) or leaving the page masks it again (B53). Each reveal is recorded by the server (`viewed`).
@@ -3176,7 +3295,7 @@ Each milestone = one build prompt; done when its tests and its demo pass.
    - `privacy.record_ip` stays `false` until legal/compliance (DPDP Act 2023) approval (S7).
    - Gmail app password only in `.env` (`SMTP_PASSWORD`), never in logs or the repository (E1).
 6. First superadmin confirmed with the CLI; admin permissions reviewed.
-7. Airports imported; recipients checked; `bank_notice` wording approved; `mailing.enabled` switched on by a superadmin.
+7. Airports imported; recipients checked; `bank_notice` and `answers_followup` (B75) wording approved; `mailing.enabled` switched on by a superadmin.
 8. The client confirmed (or knowingly accepted) the scheduling rules (O5).
 9. Real company details in `ONBOARDING_*` (the e2e test used samples); `IFSC_DATA_FILE` set (O9) — without it every IFSC check ends `error` / `ifsc_lookup_unavailable`; `inbox.check_interval_minutes` chosen on purpose (default 60); `OPENAI_API_KEY` set (B51); O18 and O19 settled.
 

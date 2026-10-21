@@ -80,7 +80,7 @@ REF_FIELD = "ref"
 EMAIL_FIELD = "submitted_by_email"
 IGNORED_FIELDS = frozenset({REF_FIELD, EMAIL_FIELD, "zoho_added_time"})  # read separately, or kept in the payload only
 REF_RE = re.compile(r"^[0-9a-f]{20}$")  # the reply token (DB F3)
-MATCHABLE_KINDS = ("request", "reminder", "forward")
+MATCHABLE_KINDS = ("request", "reminder", "forward", "answers_followup")  # B75: also a follow-up
 LIVE_STATUSES = ("sent", "unknown")
 
 FORM_META = {"source": "form", "confidence": "high"}

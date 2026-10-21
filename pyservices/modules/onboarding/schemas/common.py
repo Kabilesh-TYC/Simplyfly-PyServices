@@ -80,7 +80,7 @@ class EmailListItem(CamelModel):
     airport: AirportRef
     cycle_id: str | None
     answer_set_id: str | None
-    kind: Literal["request", "reminder", "bank_validation_notice", "forward"]
+    kind: Literal["request", "reminder", "bank_validation_notice", "forward", "answers_followup"]
     sequence_in_cycle: int | None
     status: str
     subject: str

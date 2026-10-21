@@ -58,7 +58,7 @@ BLOCKER_CODES = (  # §4.2 blockers
     "daily_limit_reached",
     "max_reminders_reached",
 )
-EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward")  # ck_oe_kind
+EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward", "answers_followup")  # ck_oe_kind
 EMAIL_STATUSES = (  # ck_oe_status
     "awaiting_approval",
     "queued",

@@ -3,6 +3,7 @@
     pyservices superadmins list
     pyservices superadmins confirm <userId> --reason "<text>"
     pyservices superadmins revoke  <userId> --reason "<text>"
+    pyservices dev [--port 8080]      # development only: the API and the worker together (pyservices/dev.py)
 
 Exit codes: 0 success, 2 usage error, 1 refusal (message on stderr, no secrets). Uses ``DATABASE_URL`` (the app user)
 and the Node lookup (``NODE_DB_NAME``). Changes are recorded in the history (``source='superadmins'``, actor
@@ -62,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help_text)
         command.add_argument("user_id", metavar="userId")
         command.add_argument("--reason", required=True, type=_reason)
+    dev = groups.add_parser("dev", help="development only: run the API (with reload) and the worker together")
+    dev.add_argument("--port", type=int, default=8080)
     return parser
 
 
@@ -174,6 +177,14 @@ def main(
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
+    if args.group == "dev":
+        from pyservices import dev
+
+        try:
+            return dev.run(args.port)
+        except dev.Refused as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
     try:
         _run(args, session, directory)
     except Refused as exc:

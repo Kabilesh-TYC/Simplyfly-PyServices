@@ -2,11 +2,16 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003` |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005` |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.11** (decision B75; migration `0005_answers_followup`): §8.6 `onboarding_emails.kind`
+`answers_followup` — like a bank notice it has no cycle, needs its answer set and may be `awaiting_approval` /
+`discarded` (`ck_oe_kind`, `ck_oe_cycle_required`, `ck_oe_notice_answer_set`, `ck_oe_notice_only_status`). `0005`
+downgrade refuses while such an email exists.
 
 **Changes in v2.3.10** (decision B74; no DDL change, no migration): §11 `template.active` gets the choice `zoho`;
 `zoho_forms.form_url` is the link of that template.
@@ -999,14 +1004,14 @@ CREATE TABLE onboarding_emails (
   CONSTRAINT fk_oe_airport FOREIGN KEY (airport_id) REFERENCES onboarding_airports (id),
   CONSTRAINT fk_oe_cycle FOREIGN KEY (cycle_id, airport_id) REFERENCES onboarding_cycles (id, airport_id),
   CONSTRAINT fk_oe_forward_recipient FOREIGN KEY (forward_recipient_id) REFERENCES onboarding_recipients (id),
-  CONSTRAINT ck_oe_kind CHECK (kind IN ('request','reminder','bank_validation_notice','forward')),
+  CONSTRAINT ck_oe_kind CHECK (kind IN ('request','reminder','bank_validation_notice','forward','answers_followup')),
   CONSTRAINT ck_oe_forward CHECK ((kind = 'forward') = (forward_recipient_id IS NOT NULL AND forward_inbound_email_id IS NOT NULL)),
   CONSTRAINT ck_oe_status CHECK (status IN ('awaiting_approval','queued','sending','sent','failed','unknown','discarded')),
   CONSTRAINT ck_oe_triggered_by CHECK (triggered_by IN ('system','admin')),
   CONSTRAINT ck_oe_admin_has_user CHECK (triggered_by <> 'admin' OR triggered_by_user_id IS NOT NULL),
-  CONSTRAINT ck_oe_cycle_required CHECK (kind = 'bank_validation_notice' OR cycle_id IS NOT NULL),
-  CONSTRAINT ck_oe_notice_answer_set CHECK (kind <> 'bank_validation_notice' OR answer_set_id IS NOT NULL),
-  CONSTRAINT ck_oe_notice_only_status CHECK (status NOT IN ('awaiting_approval','discarded') OR kind = 'bank_validation_notice'),
+  CONSTRAINT ck_oe_cycle_required CHECK (kind IN ('bank_validation_notice','answers_followup') OR cycle_id IS NOT NULL),
+  CONSTRAINT ck_oe_notice_answer_set CHECK (kind NOT IN ('bank_validation_notice','answers_followup') OR answer_set_id IS NOT NULL),
+  CONSTRAINT ck_oe_notice_only_status CHECK (status NOT IN ('awaiting_approval','discarded') OR kind IN ('bank_validation_notice','answers_followup')),
   CONSTRAINT ck_oe_discard_reason CHECK (status <> 'discarded' OR discard_reason IS NOT NULL),
   CONSTRAINT ck_oe_attempts CHECK (attempt_count >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -1016,6 +1021,9 @@ CREATE TABLE onboarding_emails (
 - `link_expires_at`: the queue-time value is provisional (queue time + `mailing.link_validity_days`); the sender sets it again (send time + `mailing.link_validity_days`) at every send attempt, so the validity counts from the latest sending. The tokens themselves never change (F3).
 - Rules: the daily / hourly limits count the **addresses** (`onboarding_email_recipients` rows) of emails in `sending`, `sent` or `unknown`; an `unknown` email is **never resent automatically** (an admin marks it sent or requeues it); bank validation notices are drafted by the system for the results in `bank_validation.notice_on` (default `invalid`, `name_mismatch`), wait in `awaiting_approval` and are queued only by a person with `onboarding.bank_notices.approve` (discard needs a reason); the rendered HTML is **not stored** (it contains live tokens) — "view sent email" re-renders `template_key` + `template_version` + `render_context` with tokens shown as `••••`; released template versions and questionnaire versions are never edited (a change adds a version).
 - Status flow: `awaiting_approval` → (`queued` | `discarded`); `queued` → `sending` → (`sent` | `failed` | back to `queued` on a temporary error before the message data was sent | `unknown` when the message data may have been delivered — timeout or lost connection during or after it, B9); `queued` → `failed` (withdrawn); `sending` older than 10 minutes → `unknown`; `unknown` → `sent` (mark-sent) or `queued` (requeue); `failed` → `queued` (requeue); otherwise final.
+- B75: `answers_followup` = a reviewer's follow-up on an airport's current confirmed answer set (API §11.10): no
+  cycle, its answer set, drafted in `awaiting_approval` and queued by a person with `onboarding.answers.review`
+  (discard needs a reason); `render_context` keys: API §24.2 (question keys, labels and problems, never values).
 - B66: `forward` = the request sent to one colleague named in a forward request (API §23.4.4): a cycle email with `sequence_in_cycle` NULL (it is neither a request nor a reminder: it never counts toward reminders or blocks one), the request's template and subject, `recipientName` = the recipient's name or `Sir/Madam`; it goes to `forward_recipient_id` only.
 
 ### 8.7 `onboarding_email_recipients`

@@ -710,3 +710,29 @@ def test_change_sets_have_no_personal_data(zclient: TestClient, sent_email: Call
     deliver(zclient, fields())
     change_sets = db_session.scalars(select(CoreChangeSet).where(CoreChangeSet.timeline_id == email.airport_id)).all()
     assert all(c.actor_email is None and c.actor_name is None for c in change_sets)
+
+
+def test_a_followup_ref_creates_the_answer_set(zclient: TestClient, data: Data, db_session: Session) -> None:
+    """B75: a Zoho entry from a follow-up's link (its reply token in ``ref``) is matched to the follow-up; the
+    follow-up has no cycle and the airport no open one, so the set has none either (D14)."""
+    airport = data.airport()
+    current = make_set(db_session, airport)
+    current.status, current.version_number = "confirmed", 1
+    db_session.get(OnboardingAirport, airport.id).current_answer_set_id = current.id
+    data.commit()
+    followup = data.email(
+        airport,
+        None,
+        kind="answers_followup",
+        template_key="answers_followup",
+        answer_set_id=current.id,
+        status="sent",
+        sent_at=NOW,
+        reply_token_hash=token_hash(REF),
+    )
+    response = deliver(zclient, fields())
+    assert response.json() == {"status": "answer_set_created"}
+    [row] = rows(db_session)
+    answer_set = db_session.get(OnboardingAnswerSet, row.answer_set_id)
+    assert (row.email_id, answer_set.email_id, answer_set.cycle_id) == (followup.id, followup.id, None)
+    assert (answer_set.channel, answer_set.status) == ("zoho_form", "needs_review")

@@ -1,12 +1,12 @@
 """Email composition (PRD API §24) and the emails group (§10).
 
-- ``queue_email`` (§24.1, §24.2): inserts a ``queued`` request / reminder, or (MS7, B40) a bank notice in
-  ``awaiting_approval``, with its ``render_context``, settings snapshot, token hashes (derived from the email id, DB
-  F3, B9) and its one ``message_id``.
+- ``queue_email`` (§24.1, §24.2): inserts a ``queued`` request / reminder, or (MS7, B40) a bank notice or (B75) an
+  answers follow-up in ``awaiting_approval``, with its ``render_context``, settings snapshot, token hashes (derived
+  from the email id, DB F3, B9) and its one ``message_id``.
 - ``render_stored`` (§24.3): the one render function of the sender and the preview. A stored email is rendered from
   ``TEMPLATES[template_key][template_version]``, its ``render_context`` and the questionnaire it recorded
   (``questions.get``, never ``CURRENT``); the text part is the ``.txt.j2`` beside the template where it exists
-  (``bank_notice``), else ``html_to_text`` of the HTML (B30).
+  (``bank_notice``, ``answers_followup``), else ``html_to_text`` of the HTML (B30).
 - §10.1-§10.5: list, detail, preview, mark-sent, requeue.
 
 ``template_key`` / ``template_version`` are recorded only (E3): nothing here branches on them except the choice of the
@@ -72,9 +72,10 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},  # 2: B73
     "zoho": {"1": "email/onboarding_zoho.html.j2"},  # B74: the Zoho Forms email
     "bank_notice": {"1": "email/bank_notice.html.j2"},
+    "answers_followup": {"1": "email/answers_followup.html.j2"},  # B75
 }
 
-EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward")
+EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward", "answers_followup")
 EMAIL_STATUSES = ("awaiting_approval", "queued", "sending", "sent", "failed", "unknown", "discarded")
 TRIGGERS = ("system", "admin")
 CYCLE_EMAIL_KINDS = ("request", "reminder")
@@ -91,6 +92,17 @@ NOTICE_PROBLEM_TEXT = {
     "name_mismatch": "the account holder name registered with the bank does not match the name you provided",
     "error": "the check could not be completed",
 }
+FOLLOWUP_KIND = "answers_followup"  # B75: a reviewer's follow-up on an airport's current confirmed answers
+FOLLOWUP_TEMPLATE = "answers_followup"
+FOLLOWUP_SUBJECT = "Some of your answers need attention – {airportName}"  # §24.3
+# §24.5 problemText.
+FOLLOWUP_PROBLEM_TEXT = {
+    "not_answered": "we did not receive an answer",
+    "invalid_format": "the answer is not in the expected format",
+    "unclear": "the answer was unclear, please confirm it",
+    "file_missing": "the file was missing or not in an accepted format (PDF, PNG or JPEG)",
+}
+APPROVAL_KINDS = (NOTICE_KIND, FOLLOWUP_KIND)  # drafted in awaiting_approval, no cycle, an answer set (ck_oe_*)
 OPEN_CYCLE_STATUSES = status.OPEN_CYCLE_STATUSES
 REMINDER_PREFIX = "Reminder: "
 DEFAULT_RECIPIENT_NAME = "Airport Director"
@@ -252,11 +264,12 @@ def cycle_email_count(session: Session, cycle_id: str) -> int:
 def queue_email(
     session: Session,
     *,
-    kind: Literal["request", "reminder", "bank_validation_notice", "forward"],
+    kind: Literal["request", "reminder", "bank_validation_notice", "forward", "answers_followup"],
     airport: OnboardingAirport,
     cycle: OnboardingCycle | None = None,
     answer_set: OnboardingAnswerSet | None = None,
     accounts: list[dict[str, Any]] | None = None,
+    followup: Mapping[str, Any] | None = None,
     forward_recipient: OnboardingRecipient | None = None,
     forward_inbound_email_id: str | None = None,
     forwarded_by: str | None = None,
@@ -270,10 +283,17 @@ def queue_email(
     """§24.1: a ``queued`` request or reminder of ``cycle`` (``sequence_in_cycle`` = the cycle's request / reminder
     emails + 1); or (B40) a bank notice of ``answer_set`` in ``awaiting_approval`` (no cycle, template ``bank_notice``,
     ``render_context.accounts`` = ``accounts``); or (B66) a ``queued`` forward of ``cycle`` to ``forward_recipient``
-    only (the request's template and subject, no ``sequence_in_cycle``). The caller holds the locks and records the
-    change set."""
-    notice = kind == NOTICE_KIND
-    if notice:
+    only (the request's template and subject, no ``sequence_in_cycle``); or (B75) an answers follow-up of
+    ``answer_set`` in ``awaiting_approval`` (no cycle, template ``answers_followup``, ``render_context`` = ``followup``
+    built by ``services.followups``). The caller holds the locks and records the change set."""
+    notice = kind in APPROVAL_KINDS
+    if kind == FOLLOWUP_KIND:
+        if answer_set is None or not followup:
+            raise ValueError("an answers follow-up belongs to an answer set and has its render context")
+        template_key = FOLLOWUP_TEMPLATE
+        render_context = dict(followup)
+        subject = FOLLOWUP_SUBJECT.format(airportName=airport.name)
+    elif notice:
         if answer_set is None or not accounts:
             raise ValueError("a bank notice belongs to an answer set and names its accounts")
         template_key = NOTICE_TEMPLATE
@@ -445,6 +465,52 @@ def _render_notice(email: OnboardingEmail, template: str) -> RenderedEmail:
     return RenderedEmail(subject=email.subject, html=html, text=text)
 
 
+def _render_followup(
+    email: OnboardingEmail, template: str, form_url: str | None, zoho_ref: str | None, preview: bool
+) -> RenderedEmail:
+    """An answers follow-up (B75, §24.5): ``answers_followup.html.j2`` and its ``.txt.j2`` with the stored
+    ``render_context`` (question labels and problems, never a value). ``answerBy`` picks the button: ``link`` →
+    ``form_url``, ``zoho`` → the Zoho link with ``?ref=`` + ``zoho_ref``, ``reply`` → none; ``https://••••`` in a
+    preview."""
+    context = email.render_context
+    answer_by = context["answerBy"]
+    action_url = None
+    if answer_by in ("link", ZOHO_TEMPLATE):
+        if preview:
+            action_url = PREVIEW_FORM_URL
+        elif answer_by == "link":
+            if form_url is None:
+                raise ValueError("a follow-up answered by the form needs its form link")
+            action_url = form_url
+        else:
+            if zoho_ref is None:
+                raise ValueError("an email with a Zoho Forms link needs its reference")
+            action_url = zoho_form_link(context["zohoFormUrl"], zoho_ref)
+    values = {
+        "subject": email.subject,
+        "recipient_name": context["recipientName"],
+        "airport_name": context["airportName"],
+        "icao_code": context["icaoCode"],
+        "sender_name": context["senderName"],
+        "contact_email": context["contactEmail"],
+        "contact_phone": context["contactPhone"],
+        "answer_by": answer_by,
+        "action_url": action_url,
+        "note": context.get("note"),
+        "items": [
+            {
+                "label": item["label"],
+                "position": item.get("position"),
+                "problem_text": FOLLOWUP_PROBLEM_TEXT[item["problem"]],
+            }
+            for item in context["items"]
+        ],
+    }
+    html = render_email(template, values, template_dirs=[onboarding_emails.TEMPLATE_DIR])
+    text = _text_environment().get_template(template.removesuffix(".html.j2") + ".txt.j2").render(**values)
+    return RenderedEmail(subject=email.subject, html=html, text=text)
+
+
 def render_stored(
     email: OnboardingEmail,
     *,
@@ -466,6 +532,8 @@ def render_stored(
     template = TEMPLATES[email.template_key][email.template_version]
     if email.kind == NOTICE_KIND:
         return _render_notice(email, template)
+    if email.kind == FOLLOWUP_KIND:
+        return _render_followup(email, template, form_url, zoho_ref, preview)
     questionnaire = questions.get(email.render_context["questionnaireVersion"])
     zoho_base = email.render_context.get("zohoFormUrl")
     if preview:

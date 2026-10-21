@@ -270,7 +270,9 @@ class OnboardingEmail(StandardColumns, Base):
             name="fk_oe_answer_set",
             use_alter=True,
         ),
-        Check("kind IN ('request','reminder','bank_validation_notice','forward')", "ck_oe_kind"),
+        Check(
+            "kind IN ('request','reminder','bank_validation_notice','forward','answers_followup')", "ck_oe_kind"
+        ),  # B75
         Check(
             "(kind = 'forward') = (forward_recipient_id IS NOT NULL AND forward_inbound_email_id IS NOT NULL)",
             "ck_oe_forward",
@@ -281,10 +283,13 @@ class OnboardingEmail(StandardColumns, Base):
         ),
         Check("triggered_by IN ('system','admin')", "ck_oe_triggered_by"),
         Check("triggered_by <> 'admin' OR triggered_by_user_id IS NOT NULL", "ck_oe_admin_has_user"),
-        Check("kind = 'bank_validation_notice' OR cycle_id IS NOT NULL", "ck_oe_cycle_required"),
-        Check("kind <> 'bank_validation_notice' OR answer_set_id IS NOT NULL", "ck_oe_notice_answer_set"),
+        Check("kind IN ('bank_validation_notice','answers_followup') OR cycle_id IS NOT NULL", "ck_oe_cycle_required"),
         Check(
-            "status NOT IN ('awaiting_approval','discarded') OR kind = 'bank_validation_notice'",
+            "kind NOT IN ('bank_validation_notice','answers_followup') OR answer_set_id IS NOT NULL",
+            "ck_oe_notice_answer_set",
+        ),
+        Check(
+            "status NOT IN ('awaiting_approval','discarded') OR kind IN ('bank_validation_notice','answers_followup')",
             "ck_oe_notice_only_status",
         ),
         Check("status <> 'discarded' OR discard_reason IS NOT NULL", "ck_oe_discard_reason"),

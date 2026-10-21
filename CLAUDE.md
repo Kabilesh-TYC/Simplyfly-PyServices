@@ -34,6 +34,7 @@ uv run pytest
 uv run pytest tests/modules/onboarding/test_emails.py -k reply   # one file / one test
 uv run ruff check . && uv run ruff format --check .      # line length 120
 uv run uvicorn pyservices.main:create_app --factory --reload --port 8080
+uv run pyservices dev                                    # development: the API (8080) and the worker together (B76)
 uv run python -m pyservices.modules.onboarding.cli render --variant all --out ./out
 ```
 
