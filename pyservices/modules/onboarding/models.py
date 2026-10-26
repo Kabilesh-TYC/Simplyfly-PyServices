@@ -681,6 +681,12 @@ class OnboardingAttachment(StandardColumns, Base):
         Check("answer_set_id IS NOT NULL OR inbound_email_id IS NOT NULL", "ck_oat_owner"),
         Check("source IN ('form_upload','email_attachment','zoho_upload')", "ck_oat_source"),
         Check("source <> 'email_attachment' OR inbound_email_id IS NOT NULL", "ck_oat_source_owner"),
+        Check(  # 0006 (B78): the account of a bank question's attachment
+            "bank_position IS NULL OR (bank_position BETWEEN 1 AND 10 AND question_key IS NOT NULL AND "
+            "question_key IN ('bank_aai_ans','bank_landing_parking_housing','other_agency_fees') AND "
+            "(question_key = 'other_agency_fees' OR bank_position <= 3))",
+            "ck_oat_bank_position",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
@@ -689,6 +695,7 @@ class OnboardingAttachment(StandardColumns, Base):
     inbound_email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
     source: Mapped[str] = mapped_column(Code(20), nullable=False)
     question_key: Mapped[str | None] = mapped_column(Ascii(50), nullable=True)
+    bank_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)  # 0006 (B78)
 
 
 class OnboardingImportRow(Base):

@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change; **2.3.13** = a cheque per bank account (B78), migration `0006` |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.13** (decision B78; migration `0006_attachment_bank_position`): §8.15 `onboarding_attachments.bank_position SMALLINT NULL` — for an attachment of a bank question (4.1-4.3), the position of the account it belongs to (1-3, 1-10 for `other_agency_fees`), else NULL; `ck_oat_bank_position`. `0006` downgrade drops the CHECK and the column (the positions are lost; the attachments stay on their question).
 
 **Changes in v2.3.12** (decision B77): §11 `mailing.default_interval_days` default **60** (was 180). No DDL change; a value already stored in `core_settings` is kept.
 
@@ -1387,6 +1389,7 @@ CREATE TABLE onboarding_attachments (
   inbound_email_id  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
   source            VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin    NOT NULL,
   question_key      VARCHAR(50) CHARACTER SET ascii    NULL,
+  bank_position     SMALLINT                           NULL,  -- B78, migration 0006
   created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   created_by   VARCHAR(255) NULL,
   updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -1401,7 +1404,8 @@ CREATE TABLE onboarding_attachments (
   CONSTRAINT fk_oat_inbound FOREIGN KEY (inbound_email_id) REFERENCES onboarding_inbound_emails (id),
   CONSTRAINT ck_oat_owner CHECK (answer_set_id IS NOT NULL OR inbound_email_id IS NOT NULL),
   CONSTRAINT ck_oat_source CHECK (source IN ('form_upload','email_attachment','zoho_upload')),
-  CONSTRAINT ck_oat_source_owner CHECK (source <> 'email_attachment' OR inbound_email_id IS NOT NULL)
+  CONSTRAINT ck_oat_source_owner CHECK (source <> 'email_attachment' OR inbound_email_id IS NOT NULL),
+  CONSTRAINT ck_oat_bank_position CHECK (bank_position IS NULL OR (bank_position BETWEEN 1 AND 10 AND question_key IS NOT NULL AND question_key IN ('bank_aai_ans','bank_landing_parking_housing','other_agency_fees') AND (question_key = 'other_agency_fees' OR bank_position <= 3)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
@@ -1410,6 +1414,7 @@ CREATE TABLE onboarding_attachments (
 - Retention of the file (`core_files.delete_after`): +180 days when it arrives → cleared (NULL) when its answer set enters `needs_review` (a slow review never loses evidence) → +180 days again if the set is rejected → stays NULL once the set is confirmed. Form uploads never used by a submission: `delete_after` = upload + 1 day. The retention job then deletes the content (§7.8).
 - B73 (`0004`): `zoho_upload` = a file of a Zoho Forms delivery (API §21a), linked only to the set made from that
   delivery; until then the file is listed in `onboarding_zoho_submissions.files` (`delete_after` = arrival + 180 days).
+- B78 (`0006`): `bank_position` = the account of a bank question's attachment (a cheque per account): set by the hosted form (`files[].position`), by Zoho (`<question key>_file[_<n>]`: `<n>`, 1 without it) and by a reviewer (API §13.3); NULL for other questions, a reply's attachment until assigned, and files stored before `0006`. A file belongs to one set only (`uq_onboarding_attachments_file`), so an account kept or carried over keeps its cheque on the set it came with; the API shows it there (API §4.5 `earlierAttachments`).
 
 ### 8.16 `onboarding_import_rows`
 

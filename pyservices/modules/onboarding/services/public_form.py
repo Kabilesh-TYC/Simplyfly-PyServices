@@ -69,6 +69,15 @@ MSG_INVALID = "The request is invalid."
 MSG_EXPIRED = "This link has expired."
 AIRPORT = Actor(type="airport")  # B3: no name, email or user id
 STORAGE = questions.CURRENT.QUESTION_STORAGE
+ORGANIZATION_FIELDS = ("organizationName", "contactPerson", "email", "phone")
+# B78: the inputs the page shows per contact category (§11.1: slot requests need an email, follow-ups a phone).
+CONTACT_FIELDS = {
+    "slot_request": ("email",),
+    "slot_followup": ("phone",),
+    "aocc": ("email", "phone"),
+    "atc": ("email", "phone"),
+    "satco": ("email", "phone"),
+}
 
 
 @dataclass(frozen=True)
@@ -179,10 +188,21 @@ def form_data(session: Session, form: FormContext) -> PublicFormData:
     )
 
 
+def _answer_role(answer_key: str, question: Any) -> str:
+    """B78: how the page shows a yes/no answer of a question with contacts or files. ``reveal``: the question's own
+    yes/no (its key is the question key, e.g. ``security_team_required``) shows the contacts or files only on Yes;
+    ``none``: a flag of its own (``gha_none_available``, ``atc_satco_not_applicable``) is a checkbox that hides them;
+    ``plain`` otherwise."""
+    if not (question.contact_categories or question.attachments):
+        return "plain"
+    return "reveal" if answer_key == question.key else "none"
+
+
 def page_context(session: Session, form: FormContext) -> dict[str, Any]:
     """§21.1: what ``templates/public/form.html.j2`` renders — the airport, each section's intro, the questions of
     ``questions.CURRENT`` (labels verbatim) with their inputs (§4.6), the current answers and contacts, the current
-    accounts by ending only, and the file inputs."""
+    accounts by ending only, and the file inputs. B78: each yes/no's role (``_answer_role``), the inputs of each
+    contact category (``CONTACT_FIELDS``) and whether a question's files go per account."""
     prefill, accounts = _prefill(session, form.airport)
     meta = build_meta()
     answer_keys = {item.key: item for item in meta.answer_keys}
@@ -203,6 +223,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
                             "type": answer_keys[key].type,
                             "max_length": answer_keys[key].max_length,
                             "value": values.get(key),
+                            "role": _answer_role(key, question) if answer_keys[key].type == "yes_no" else "plain",
                         }
                         for key in question.answer_keys
                     ],
@@ -210,6 +231,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
                         {
                             "key": category,
                             "label": options.label("contact_categories", category),
+                            "fields": CONTACT_FIELDS.get(category, ORGANIZATION_FIELDS),
                             "contacts": [c for c in prefill.contacts if c.category == category],
                         }
                         for category in question.contact_categories
@@ -279,9 +301,12 @@ def save_upload(
 # --- §21.4 -----------------------------------------------------------------------------------------------------------
 
 
-def _checked_files(session: Session, form: FormContext, references: Sequence[Any]) -> list[tuple[CoreFile, str]]:
+def _checked_files(
+    session: Session, form: FormContext, references: Sequence[Any], accounts: set[tuple[str, int]]
+) -> list[tuple[CoreFile, str, int | None]]:
     """Each ``fileId`` under this email's ``form-uploads/<email_id>/`` prefix, still there and unused; each
-    ``questionKey`` a question that takes attachments (422 otherwise)."""
+    ``questionKey`` a question that takes attachments; ``position`` (B78) only for a bank question and only of an
+    account in this submission (``accounts``: its purposes and positions, kept ones included). 422 otherwise."""
     seen: set[str] = set()
     result = []
     for index, reference in enumerate(references):
@@ -299,8 +324,14 @@ def _checked_files(session: Session, form: FormContext, references: Sequence[Any
         storage = STORAGE.get(reference.question_key)
         if storage is None or not storage.attachments:
             raise _invalid(f"files.{index}.questionKey", "this question takes no attachments")
+        position = reference.position
+        if position is not None:
+            if storage.bank_purpose is None:
+                raise _invalid(f"files.{index}.position", "only for a bank question")
+            if (storage.bank_purpose, position) not in accounts:
+                raise _invalid(f"files.{index}.position", "no account at this position in the submission")
         seen.add(file_id)
-        result.append((file, reference.question_key))
+        result.append((file, reference.question_key, position))
     return result
 
 
@@ -353,7 +384,8 @@ def submit(
     email = session.get(OnboardingEmail, form.email.id, with_for_update=True, populate_existing=True)
     form = FormContext(email, airport)
     submission = _submission(session, body, airport.current_answer_set_id)
-    uploads = _checked_files(session, form, body.files or [])
+    accounts = {(value.purpose, value.position) for value in submission.bank_accounts}
+    uploads = _checked_files(session, form, body.files or [], accounts)
 
     answer_set_id = new_id()  # before the recorder (related)
     recorder = ChangeRecorder(
@@ -394,7 +426,7 @@ def submit(
         settings=settings,
         now=now,
     )
-    for file, question_key in uploads:
+    for file, question_key, position in uploads:
         session.add(
             OnboardingAttachment(
                 id=new_id(),
@@ -402,6 +434,7 @@ def submit(
                 answer_set_id=answer_set_id,
                 source="form_upload",
                 question_key=question_key,
+                bank_position=position,
             )
         )
         file.delete_after = None

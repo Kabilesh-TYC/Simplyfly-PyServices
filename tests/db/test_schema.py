@@ -33,13 +33,14 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswerBankAccount,
     OnboardingAnswerContact,
     OnboardingAnswerSet,
+    OnboardingAttachment,
     OnboardingCycle,
     OnboardingEmail,
     OnboardingImport,
     OnboardingRecipient,
 )
 
-HEAD = "0005"  # 0005_answers_followup (B75)
+HEAD = "0006"  # 0006_attachment_bank_position (B78)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -301,6 +302,7 @@ ONBOARDING_CONSTRAINTS = {
         "ck_oat_owner",
         "ck_oat_source",
         "ck_oat_source_owner",
+        "ck_oat_bank_position",  # 0006 (B78)
     },
     "onboarding_import_rows": {
         "uq_onboarding_import_rows_row",
@@ -1052,6 +1054,50 @@ def test_bank_account_removed_at_and_removed_by_must_go_together(db_session: Ses
 def test_attachment_over_5_mib_refused(db_session: Session):
     _assert_refused(db_session, _file(purpose="attachment", size_bytes=5 * 1024 * 1024 + 1), "ck_cf_size")
     _add(db_session, _file(purpose="attachment", size_bytes=5 * 1024 * 1024))
+
+
+@pytest.mark.parametrize(
+    ("question_key", "position", "allowed"),
+    [
+        ("bank_aai_ans", 1, True),
+        ("bank_aai_ans", 3, True),
+        ("bank_aai_ans", 4, False),
+        ("bank_landing_parking_housing", 4, False),
+        ("other_agency_fees", 10, True),
+        ("other_agency_fees", 11, False),
+        ("other_agency_fees", 0, False),
+        ("slot_format", 1, False),
+        (None, 1, False),
+        ("slot_format", None, True),
+    ],
+)
+def test_attachment_bank_position(db_session: Session, question_key: str | None, position: int | None, allowed: bool):
+    """0006 (B78): ``bank_position`` only for a bank question's attachment, within that question's accounts."""
+    airport = _airport("VZAP")
+    answer_set = _answer_set(airport)
+    file = _file(purpose="attachment")
+    _add(db_session, airport, answer_set, file)
+    row = OnboardingAttachment(
+        id=new_id(),
+        file_id=file.id,
+        answer_set_id=answer_set.id,
+        source="form_upload",
+        question_key=question_key,
+        bank_position=position,
+    )
+    if allowed:
+        _add(db_session, row)
+    else:
+        _assert_refused(db_session, row, "ck_oat_bank_position")
+
+
+def test_attachment_bank_position_check_is_the_prd_ddl(alembic_config: Config):
+    """0006's CHECK is the DDL of DB §8.15, verbatim; it follows 0005."""
+    module = ScriptDirectory.from_config(alembic_config).get_revision("0006").module
+    assert module.down_revision == "0005"
+    prd = PRD_DATABASE.read_text(encoding="utf-8")
+    assert f"CONSTRAINT ck_oat_bank_position {module.CHECK}" in prd
+    assert re.search(r"\n  bank_position +SMALLINT +NULL,", prd)
 
 
 def test_second_open_import_refused(db_session: Session):

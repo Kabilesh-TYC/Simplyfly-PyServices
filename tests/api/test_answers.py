@@ -70,6 +70,7 @@ SET_KEYS = ITEM_KEYS | {
     "bankAccounts",
     "extraAnswers",
     "attachments",
+    "earlierAttachments",  # B78
     "reviewNote",
     "updatedAt",
     "lockVersion",

@@ -1,24 +1,39 @@
-{#- The hosted form (PRD API §21.1). Autoescaped; no inline script or style (Content-Security-Policy). Question labels
-    and section intros come verbatim from questions.CURRENT. Bank values are never shown: an existing account is
-    "Account ending 4321 — keep / replace" at most. static/public/form.js uploads the files one by one, then posts
-    the answers as JSON and shows the reference. -#}
-{% macro contact_row(contact=None) -%}
-<div class="row contact">
-  <label class="field"><span>Organization name</span><input type="text" data-field="organizationName" maxlength="200" value="{{ contact.organization_name or '' if contact else '' }}"></label>
-  <label class="field"><span>Contact person</span><input type="text" data-field="contactPerson" maxlength="150" value="{{ contact.contact_person or '' if contact else '' }}"></label>
-  <label class="field"><span>Email ID</span><input type="email" data-field="email" maxlength="254" value="{{ contact.email or '' if contact else '' }}"></label>
-  <label class="field"><span>Phone number</span><input type="tel" data-field="phone" maxlength="20" value="{{ contact.phone or '' if contact else '' }}"></label>
+{#- The hosted form (PRD API §21.1, B78). Autoescaped; no inline script or style (Content-Security-Policy). Question
+    labels and section intros come verbatim from questions.CURRENT. Bank values are never shown: an existing account is
+    "Account ending 4321 — keep / replace" at most. static/public/form.js shows a question's contacts or files only on
+    Yes (data-reveal-of) or hides them behind a "none" checkbox (data-none-of), adds and removes rows, checks the
+    inputs, uploads the files one by one, then posts the answers as JSON and shows the reference. -#}
+{%- set FIELD = {
+  "organizationName": ("Organization name", "text", "organization_name", 200, ""),
+  "contactPerson": ("Contact person", "text", "contact_person", 150, ""),
+  "email": ("Email ID", "email", "email", 254, "name@example.com"),
+  "phone": ("Phone number", "tel", "phone", 20, "+91 98765 43210"),
+} -%}
+{% macro contact_row(fields, contact=None) -%}
+<div class="row contact cols-{{ fields | length }}">
+  {%- for name in fields %}
+  {%- set label, kind, attr, size, hint = FIELD[name] %}
+  <label class="field"><span class="field-label">{{ label }}</span><input type="{{ kind }}" data-field="{{ name }}" maxlength="{{ size }}"{% if hint %} placeholder="{{ hint }}"{% endif %} value="{{ (contact[attr] or '') if contact else '' }}"></label>
+  {%- endfor %}
+  {#- A saved value of a field this category does not show is sent back unchanged (B78). #}
+  {%- if contact %}{% for name, spec in FIELD.items() if name not in fields and contact[spec[2]] %}
+  <input type="hidden" data-field="{{ name }}" value="{{ contact[spec[2]] }}">
+  {%- endfor %}{% endif %}
+  <button type="button" class="remove" data-remove aria-label="Remove">&#x2715;</button>
 </div>
 {%- endmacro %}
-{% macro account_fields(fee_description, hidden=False) -%}
-<div class="account-fields{% if hidden %} hidden{% endif %}">
+{% macro account_fields(fee_description) -%}
+<div class="account-fields">
   <label class="field"><span>Account holder name</span><input type="text" data-field="accountHolder" maxlength="800"></label>
   <label class="field"><span>Bank name &amp; branch</span><input type="text" data-field="bankBranch" maxlength="800"></label>
-  <label class="field"><span>Account number</span><input type="text" data-field="accountNumber" maxlength="30" autocomplete="off"></label>
-  <label class="field"><span>IFSC</span><input type="text" data-field="ifsc" maxlength="11" autocomplete="off"></label>
+  <label class="field"><span>Account number</span><input type="text" data-field="accountNumber" maxlength="30" inputmode="numeric" autocomplete="off"></label>
+  <label class="field"><span>IFSC</span><input type="text" data-field="ifsc" maxlength="11" placeholder="11 characters, 5th is 0" autocomplete="off" data-ifsc></label>
   <label class="field"><span>Billing email ID</span><input type="email" data-field="billingEmail" maxlength="254"></label>
   {% if fee_description %}<label class="field"><span>Fee description</span><input type="text" data-field="feeDescription" maxlength="800"></label>{% endif %}
 </div>
+{%- endmacro %}
+{% macro cheque(question_key) -%}
+<label class="field wide file"><span>Cancelled cheque <em>PDF, PNG or JPEG · up to 5 MB</em></span><input type="file" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}" data-account-file></label>
 {%- endmacro %}
 <!doctype html>
 <html lang="en">
@@ -34,76 +49,107 @@
 <body>
 <main class="page">
 {% if state == "not_found" %}
-  <h1>Form not found</h1>
-  <p>This link is not valid. Please use the link in the most recent email from SIMPLYFLY.AERO.</p>
+  <section class="card message">
+    <h1>Form not found</h1>
+    <p>This link is not valid. Please use the link in the most recent email from SIMPLYFLY.AERO.</p>
+  </section>
 {% elif state == "expired" %}
-  <h1>This link has expired</h1>
-  <p>Please reply to the email, or ask SIMPLYFLY.AERO for a new link.</p>
+  <section class="card message">
+    <h1>This link has expired</h1>
+    <p>Please reply to the email, or ask SIMPLYFLY.AERO for a new link.</p>
+  </section>
 {% else %}
   <header class="header">
+    <p class="brand">SIMPLYFLY.AERO</p>
     <h1>{{ airport.name }} ({{ airport.icao_code }})</h1>
-    <p class="muted">Airport questionnaire</p>
+    <p class="muted">Airport questionnaire · every question is optional; leave out what does not apply</p>
   </header>
-  <form id="onboarding-form" novalidate data-max-contacts="{{ max_contacts }}">
+  <form id="onboarding-form" novalidate>
   {% for section in sections %}
-    <section class="section">
-      <h2>{{ section.number }}. {{ section.title }}</h2>
+    <section class="card">
+      <h2>{{ section.title }}</h2>
       {% if section.intro %}<p class="intro">{{ section.intro }}</p>{% endif %}
       {% for question in section.questions %}
-      <fieldset class="question" data-question="{{ question.key }}">
-        <legend>{{ question.number }} {{ question.label }}</legend>
-        {% for answer in question.answers %}
+      {%- set reveals = question.answers | selectattr("role", "equalto", "reveal") | list %}
+      {%- set flags = question.answers | selectattr("role", "equalto", "none") | list %}
+      {%- set flag = flags[0] if flags else none %}
+      {%- set part = reveals[0].key if reveals else "" %}
+      {%- set saved = question.categories | selectattr("contacts") | list %}
+      {%- set toggle = flag or (question.answers and question.answers[0].type == "yes_no") %}
+      <fieldset class="question{% if toggle %} has-toggle{% endif %}{% if flag %} has-flag{% endif %}" data-question="{{ question.key }}">
+        <legend>{{ question.label }}</legend>
+        {% for answer in question.answers if answer.role != "none" %}
           {% if answer.type == "text" %}
-          <label class="field wide"><span>{{ answer.label }}</span><textarea data-answer="{{ answer.key }}" maxlength="{{ answer.max_length or 500 }}" rows="3">{{ answer.value or "" }}</textarea></label>
+          <label class="field wide"><span class="sr-only">{{ answer.label }}</span><textarea data-answer="{{ answer.key }}" maxlength="{{ answer.max_length or 500 }}" rows="2">{{ answer.value or "" }}</textarea></label>
           {% else %}
-          <div class="yes-no" data-answer="{{ answer.key }}" data-type="yes_no">
-            <span>{{ answer.label }}</span>
-            <label><input type="radio" name="answer-{{ answer.key }}" value="yes"{% if answer.value is sameas true %} checked{% endif %}> Yes</label>
-            <label><input type="radio" name="answer-{{ answer.key }}" value="no"{% if answer.value is sameas false %} checked{% endif %}> No</label>
+          <div class="yes-no" data-answer="{{ answer.key }}" data-type="yes_no"{% if answer.role == "reveal" %} data-reveal="{{ answer.key }}"{% endif %} role="radiogroup" aria-label="{{ answer.label }}">
+            <label><input type="radio" name="answer-{{ answer.key }}" value="yes"{% if answer.value is sameas true %} checked{% endif %}><span>Yes</span></label>
+            <label><input type="radio" name="answer-{{ answer.key }}" value="no"{% if answer.value is sameas false %} checked{% endif %}><span>No</span></label>
           </div>
           {% endif %}
         {% endfor %}
-        {% for category in question.categories %}
-        <div class="list" data-category="{{ category.key }}" data-max="{{ max_contacts }}">
-          <h3>{{ category.label }}</h3>
-          <div class="rows">
-            {% for contact in category.contacts %}{{ contact_row(contact) }}{% endfor %}
-            {% if not category.contacts %}{{ contact_row() }}{% endif %}
+        {% if flag %}
+        <label class="none-option"><input type="checkbox" data-answer="{{ flag.key }}" data-type="flag"{% if flag.value is sameas true %} checked{% endif %}> {{ flag.label }}</label>
+        {% endif %}
+        {% if question.categories or (question.attachments and not question.bank_purpose) %}
+        <div class="part{% if question.categories | length > 1 %} multi{% endif %}"{% if part %} data-reveal-of="{{ part }}"{% if saved %} data-saved{% endif %}{% endif %}{% if flag %} data-none-of="{{ flag.key }}"{% endif %}>
+          {% for category in question.categories %}
+          <div class="list" data-category="{{ category.key }}" data-max="{{ max_contacts }}" data-fields="{{ category.fields | join(' ') }}">
+            {% if question.categories | length > 1 %}<h3>{{ category.label }}</h3>{% endif %}
+            <div class="list-head cols-{{ category.fields | length }}{% if category.fields | length == 1 %} hidden{% endif %}" aria-hidden="true">{% for name in category.fields %}<span>{{ FIELD[name][0] }}</span>{% endfor %}</div>
+            <div class="rows">
+              {% for contact in category.contacts %}{{ contact_row(category.fields, contact) }}{% endfor %}
+              {% if not category.contacts %}{{ contact_row(category.fields) }}{% endif %}
+            </div>
+            <template>{{ contact_row(category.fields) }}</template>
+            <button type="button" class="add" data-add>+ Add {{ "organization" if category.fields | length > 2 else "another" }}</button>
           </div>
-          <template>{{ contact_row() }}</template>
-          <button type="button" class="add" data-add>Add another</button>
+          {% endfor %}
+          {% if question.attachments and not question.bank_purpose %}
+          <label class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each</em></span><input type="file" multiple accept="application/pdf,image/png,image/jpeg" data-files="{{ question.key }}"></label>
+          {% endif %}
         </div>
-        {% endfor %}
+        {% endif %}
         {% if question.bank_purpose %}
-        <div class="list" data-purpose="{{ question.bank_purpose }}" data-max="{{ question.max_accounts }}">
+        <div class="list accounts" data-purpose="{{ question.bank_purpose }}" data-max="{{ question.max_accounts }}">
           <div class="rows">
             {% for account in question.accounts %}
             <div class="account" data-position="{{ account.position }}" data-existing>
               <p class="existing">{% if account.account_ending %}Account ending {{ account.account_ending }}{% else %}Existing account {{ account.position }}{% endif %} — keep / replace</p>
-              <label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="keep" data-keep checked> Keep</label>
-              <label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="replace" data-replace> Replace</label>
-              {{ account_fields(question.fee_description, hidden=True) }}
+              <div class="choices">
+                <label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="keep" data-keep checked> Keep</label>
+                <label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="replace" data-replace> Replace</label>
+                <label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="remove" data-drop> Remove</label>
+              </div>
+              <div class="account-body">
+                <div class="replace-only hidden">{{ account_fields(question.fee_description) }}</div>
+                {% if question.attachments %}{{ cheque(question.key) }}{% endif %}
+              </div>
             </div>
             {% endfor %}
             {% if not question.accounts %}
-            <div class="account" data-position="1">{{ account_fields(question.fee_description) }}</div>
+            <div class="account" data-position="1">
+              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}</div>
+            </div>
             {% endif %}
           </div>
-          <template><div class="account">{{ account_fields(question.fee_description) }}</div></template>
-          <button type="button" class="add" data-add>Add another account</button>
+          <template>
+            <div class="account">
+              <div class="account-head"><h3>Another account</h3><button type="button" class="remove" data-remove aria-label="Remove">&#x2715;</button></div>
+              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}</div>
+            </div>
+          </template>
+          <button type="button" class="add" data-add>+ Add account</button>
         </div>
-        {% endif %}
-        {% if question.attachments %}
-        <label class="field wide"><span>Attachments (PDF, PNG or JPEG, up to 5 MB each)</span><input type="file" multiple accept="application/pdf,image/png,image/jpeg" data-files="{{ question.key }}"></label>
         {% endif %}
       </fieldset>
       {% endfor %}
     </section>
   {% endfor %}
-    <section class="section">
-      <label class="field wide"><span>Your email ID (optional)</span><input type="email" id="submitted-by" maxlength="254"></label>
-      <button type="submit" class="submit">Submit</button>
-      <p id="form-status" class="status" role="status"></p>
+    <section class="card">
+      <label class="field wide"><span>Your email ID (optional)</span><input type="email" id="submitted-by" maxlength="254" placeholder="name@example.com"></label>
+      <div class="actions"><button type="submit" class="submit">Submit</button></div>
+      <p id="form-status" class="status" role="status" aria-live="polite"></p>
     </section>
   </form>
 {% endif %}

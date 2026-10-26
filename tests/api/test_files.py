@@ -29,6 +29,7 @@ ATTACHMENT_KEYS = {
     "scanStatus",
     "source",
     "questionKey",
+    "bankPosition",  # B78
     "answerSetId",
     "inboundEmailId",
     "deleteAfter",
@@ -106,6 +107,7 @@ def test_attachment_detail(client: TestClient, admin: str, reply_file) -> None:
         "scanStatus": "not_scanned",
         "source": "email_attachment",
         "questionKey": None,
+        "bankPosition": None,
         "answerSetId": None,
         "inboundEmailId": reply.id,
         "deleteAfter": "2027-04-05T06:30:00.000Z",
@@ -237,6 +239,28 @@ def test_assign(client: TestClient, admin: str, data: Data, db_session: Session,
     ]
     again = assign(client, admin, attachment.id, answerSetId=answer_set.id, questionKey=None, lockVersion=2)
     assert again.status_code == 200 and again.json()["questionKey"] is None
+
+
+def test_assign_bank_position(client: TestClient, admin: str, data: Data, db_session: Session, reply_file) -> None:
+    """B78: a reply's cheque assigned to an account; only with a bank question and a valid position."""
+    airport, reply, attachment = reply_file
+    answer_set = data.answer_set(airport, inbound_email_id=reply.id)
+    ok = {"answerSetId": answer_set.id, "questionKey": "other_agency_fees", "lockVersion": 1}
+    for wrong in (
+        {"questionKey": "slot_format", "bankPosition": 1},
+        {"questionKey": None, "bankPosition": 1},
+        {"questionKey": "bank_aai_ans", "bankPosition": 4},
+    ):
+        body = assert_error(assign(client, admin, attachment.id, **(ok | wrong)), 422, "validation_failed")
+        assert [detail["field"] for detail in body["details"]] == ["bankPosition"], wrong
+    assert_error(assign(client, admin, attachment.id, **(ok | {"bankPosition": 11})), 422, "validation_failed")
+    response = assign(client, admin, attachment.id, **(ok | {"bankPosition": 7}))
+    assert response.status_code == 200, response.text
+    assert (response.json()["questionKey"], response.json()["bankPosition"]) == ("other_agency_fees", 7)
+    [(_, rows)] = history(db_session, airport.id)
+    assert ("bank_position", None, 7) in [(row.field, row.old_value, row.new_value) for row in rows]
+    again = assign(client, admin, attachment.id, answerSetId=answer_set.id, questionKey="slot_format", lockVersion=2)
+    assert again.status_code == 200 and again.json()["bankPosition"] is None  # left out: cleared
 
 
 def test_assign_errors(client: TestClient, admin: str, grant: Callable, data: Data, store, reply_file) -> None:

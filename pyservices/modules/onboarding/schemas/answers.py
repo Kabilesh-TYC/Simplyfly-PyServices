@@ -123,6 +123,7 @@ class AnswerSet(AnswerSetListItem):
     bank_accounts: list[BankAccountMasked]  # by purpose (order of §4.6), then position
     extra_answers: dict[str, Any]
     attachments: list[Attachment]
+    earlier_attachments: list[Attachment]  # B78: cheques of unchanged accounts, kept on the set they came with
     review_note: str | None
     updated_at: DateTimeZ
     lock_version: int

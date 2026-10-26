@@ -49,7 +49,7 @@ from pyservices.modules.onboarding.schemas.replies import (
     SkippedAttachment,
 )
 from pyservices.modules.onboarding.services.airports import UserRefs, invalid, lock_airport
-from pyservices.modules.onboarding.services.answers import reject_answer_set
+from pyservices.modules.onboarding.services.answers import reject_answer_set, valid_bank_position
 
 MODULE = "onboarding"
 ATTACHMENTS = "onboarding_attachments"
@@ -119,6 +119,7 @@ def attachment_view(session: Session, attachment: OnboardingAttachment) -> Attac
         scan_status=file.scan_status,
         source=attachment.source,
         question_key=attachment.question_key,
+        bank_position=attachment.bank_position,
         answer_set_id=attachment.answer_set_id,
         inbound_email_id=attachment.inbound_email_id,
         delete_after=file.delete_after,
@@ -180,13 +181,18 @@ def assign_attachment(
     session: Session, attachment_id: str, body: AttachmentAssign, actor: Actor
 ) -> OnboardingAttachment:
     """§13.3: the answer set must be ``needs_review`` (409 ``wrong_state``) and from the attachment's own reply (form
-    uploads: the same set), else 422; ``questionKey`` a question key with attachments, or null. Sets both columns,
+    uploads: the same set), else 422; ``questionKey`` a question key with attachments, or null; ``bankPosition``
+    (B78) only with a bank question and a valid position for it. Sets the three columns,
     ``core_files.delete_after = NULL``; one change set."""
     attachment = session.get(OnboardingAttachment, attachment_id)
     if attachment is None:
         raise NotFound("attachment not found")
     if body.question_key is not None and body.question_key not in ATTACHMENT_QUESTIONS:
         raise invalid("questionKey", "not a question that takes attachments")
+    if body.bank_position is not None and not (
+        is_bank_question(body.question_key) and valid_bank_position(body.question_key, body.bank_position)
+    ):
+        raise invalid("bankPosition", "only for a bank question: 1-3 (1-10 for other_agency_fees)")
     answer_set_id = str(body.answer_set_id)
     airport_id = session.scalar(select(OnboardingAnswerSet.airport_id).where(OnboardingAnswerSet.id == answer_set_id))
     if airport_id is None:
@@ -214,7 +220,12 @@ def assign_attachment(
         timeline=("airport", airport.id),
     )
     label = _label(airport.icao_code, "attachment")
-    for field, value in (("answer_set_id", answer_set.id), ("question_key", body.question_key)):
+    changes = (
+        ("answer_set_id", answer_set.id),
+        ("question_key", body.question_key),
+        ("bank_position", body.bank_position),
+    )
+    for field, value in changes:
         recorder.changed(ATTACHMENTS, attachment.id, label, field, getattr(attachment, field), value)
         setattr(attachment, field, value)
     attachment.updated_by = actor.user_id

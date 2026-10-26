@@ -533,6 +533,59 @@ def live_accounts_of(session: Session, answer_set_id: str) -> list[OnboardingAns
     return sorted(rows, key=lambda row: (_PURPOSE_ORDER.get(row.purpose, 99), row.position))
 
 
+EARLIER_DEPTH = 50  # B78: how many based-on sets back an unchanged account's cheque is looked for
+
+
+def earlier_attachments(session: Session, answer_set: OnboardingAnswerSet) -> list[OnboardingAttachment]:
+    """B78: the cheques of the set's unchanged accounts. A file belongs to one set only (``uq_..._file``), so an account
+    kept or carried over (``keepCurrent``, B13: its values and HMAC copied) has its cheque on the set it came with. For
+    each live account with an HMAC and no attachment of its own at that position: the based-on sets, newest first,
+    while the account there (same purpose and position, live) has the same HMAC; the first such set's attachments of
+    that question and position."""
+    own = set(
+        session.execute(
+            select(OnboardingAttachment.question_key, OnboardingAttachment.bank_position).where(
+                OnboardingAttachment.answer_set_id == answer_set.id,
+                OnboardingAttachment.bank_position.is_not(None),
+            )
+        ).all()
+    )
+    found: list[OnboardingAttachment] = []
+    for account in live_accounts_of(session, answer_set.id):
+        if account.account_hmac is None or (account.purpose, account.position) in own:
+            continue
+        set_id = answer_set.based_on_answer_set_id
+        for _ in range(EARLIER_DEPTH):
+            if set_id is None:
+                break
+            earlier = session.scalar(
+                select(OnboardingAnswerBankAccount).where(
+                    OnboardingAnswerBankAccount.answer_set_id == set_id,
+                    OnboardingAnswerBankAccount.purpose == account.purpose,
+                    OnboardingAnswerBankAccount.position == account.position,
+                    OnboardingAnswerBankAccount.removed_at.is_(None),
+                )
+            )
+            if earlier is None or earlier.account_hmac != account.account_hmac:
+                break
+            files = session.scalars(
+                select(OnboardingAttachment)
+                .where(
+                    OnboardingAttachment.answer_set_id == set_id,
+                    OnboardingAttachment.question_key == account.purpose,
+                    OnboardingAttachment.bank_position == account.position,
+                )
+                .order_by(OnboardingAttachment.created_at, OnboardingAttachment.id)
+            ).all()
+            if files:
+                found.extend(files)
+                break
+            set_id = session.scalar(
+                select(OnboardingAnswerSet.based_on_answer_set_id).where(OnboardingAnswerSet.id == set_id)
+            )
+    return found
+
+
 def plain_values(account: OnboardingAnswerBankAccount) -> dict[str, str | None]:
     """The account's six values decrypted (in memory only; never logged or returned unmasked)."""
     cipher = crypto.get_crypto()
@@ -716,6 +769,7 @@ def answer_set_view(
         ],
         "extra_answers": answer_set.extra_answers or {},
         "attachments": [attachment_view(session, attachment) for attachment in attachments],
+        "earlier_attachments": [attachment_view(session, item) for item in earlier_attachments(session, answer_set)],
         "review_note": answer_set.review_note,
         "updated_at": answer_set.updated_at,
         "lock_version": answer_set.lock_version,

@@ -54,6 +54,7 @@ class FileUploaded(CamelModel):
 class FileReference(RequestModel):
     file_id: uuid.UUID
     question_key: str
+    position: Annotated[int, Field(ge=1, le=10)] | None = None  # B78: the bank account of a bank question's file
 
 
 class FormSubmission(RequestModel):

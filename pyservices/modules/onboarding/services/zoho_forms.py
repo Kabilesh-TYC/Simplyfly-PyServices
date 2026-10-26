@@ -103,7 +103,7 @@ _BANK_RE = re.compile(
 )
 _BANK_FIELDS = {"account_name": "account_holder", "bank_name": "bank_branch"}
 # File field names: ``<question key>_file[_<n>]``.
-_FILE_RE = re.compile(r"^(?P<question>[a-z0-9_]+?)_file(?:_\d{1,2})?$")
+_FILE_RE = re.compile(r"^(?P<question>[a-z0-9_]+?)_file(?:_(?P<n>\d{1,2}))?$")
 _YES = frozenset({"yes", "y", "true"})
 _NO = frozenset({"no", "n", "false"})
 
@@ -151,6 +151,17 @@ def file_question(field_name: str) -> str | None:
     if match is None or match["question"] not in ATTACHMENT_QUESTIONS:
         return None
     return match["question"]
+
+
+def file_bank_position(field_name: str) -> int | None:
+    """B78: the account a bank question's file belongs to — ``_<n>`` of ``<question key>_file_<n>``, 1 without it;
+    None for another question or a position the question does not have."""
+    question = file_question(field_name)
+    if question not in answer_service.MAX_ACCOUNTS:
+        return None
+    match = _FILE_RE.fullmatch(field_name)
+    position = int(match["n"]) if match["n"] else 1
+    return position if answer_service.valid_bank_position(question, position) else None
 
 
 # --- Mapping (pure) ------------------------------------------------------------------------------------------------
@@ -356,7 +367,7 @@ def _store_files(
         question = file_question(received.field)
         if question is None:
             warnings.append("file_question_unknown")
-        stored.append({"fileId": row.id, "questionKey": question})
+        stored.append({"fileId": row.id, "questionKey": question, "bankPosition": file_bank_position(received.field)})
     return stored, sorted(set(warnings))
 
 
@@ -541,6 +552,7 @@ def _create(
                 answer_set_id=answer_set_id,
                 source=ATTACHMENT_SOURCE,
                 question_key=ref["questionKey"],
+                bank_position=ref.get("bankPosition"),  # B78; rows stored before 0006 have none
                 created_by=user_id,
                 updated_by=user_id,
             )
@@ -594,7 +606,10 @@ def submission_items(
             email_id=row.email_id,
             answer_set_id=row.answer_set_id,
             submitted_by_email=row.submitted_by_email,
-            files=[ZohoFile(file_id=ref["fileId"], question_key=ref["questionKey"]) for ref in row.files or []],
+            files=[
+                ZohoFile(file_id=ref["fileId"], question_key=ref["questionKey"], bank_position=ref.get("bankPosition"))
+                for ref in row.files or []
+            ],
             unknown_fields=list(row.unknown_fields or []),
             warnings=list(row.warnings or []),
             payload_deleted=row.payload_enc is None,

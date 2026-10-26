@@ -2,11 +2,19 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.40 (2026-10-26, decision B78; DB PRD v2.3.13, migration `0006`)
+
+- §21.1: the page redesigned (cards; a question's contacts or files shown only on Yes; "none available" / "not
+  applicable" as checkboxes; the inputs of each contact category; add and remove rows; keep / replace / remove for an
+  existing account; a cheque input per account; checks in the browser; errors next to the input).
+- §21.4: `files[].position` — the bank account of a bank question's file. §21a: a Zoho file's `_<n>` is its account.
+- §4.8 `Attachment.bankPosition`; §13.3 `bankPosition` in the body; §4.5 `AnswerSet.earlierAttachments`.
 
 ### Changes in v2.3.39 (2026-10-20, decision B75; DB PRD v2.3.11, migration `0005`)
 
@@ -796,7 +804,9 @@ AnswerSet = AnswerSetListItem + {
   contacts: Contact[],                # ordered by category (order of §4.6), then position
   contactMeta: { [category]: { source, confidence } },
   bankAccounts: BankAccountMasked[],  # ordered by purpose (order of §4.6), then position
-  extraAnswers: object, attachments: Attachment[], reviewNote: string?, updatedAt: DateTime, lockVersion: int,
+  extraAnswers: object, attachments: Attachment[],
+  earlierAttachments: Attachment[],  # B78: cheques of unchanged accounts, on the set they came with (below)
+  reviewNote: string?, updatedAt: DateTime, lockVersion: int,
   comparison: Comparison?             # only on GET /answer-sets/{id}
 }
 Comparison {
@@ -816,6 +826,12 @@ Flags: `bankWarnings` = accounts with `validation_status IN ('invalid','name_mis
 `awaiting_approval`; `aiSkippedBudget` = the set's inbound email has `ai_call_id` pointing to a `core_ai_calls` row with
 `status = 'skipped_budget'` (AI fallback was needed but skipped for the monthly budget; always false for form and admin
 sets).
+
+`earlierAttachments` (B78): a file belongs to one set only, so an account kept (`keepCurrent`) or carried over keeps
+its cheque on the set it came with. For each live account with an HMAC and no attachment of its own at its position:
+the based-on sets, newest first (at most 50), while the account at the same purpose and position there is live and
+has the same HMAC; the first such set's attachments of that question and position. Download as any attachment (§13.2,
+`bank.reveal`).
 
 `source = "carried"` (B13; also in `contactMeta` and per bank account in `field_meta`): the reply did not answer this
 part, so it was copied from the airport's current set when the set was created (§23.5).
@@ -888,7 +904,9 @@ BankValidation {
 ```
 Attachment {
   id: Id, originalFilename: string, contentType: string, sizeBytes: int, scanStatus: string,
-  source: "form_upload"|"email_attachment"|"zoho_upload", questionKey: string?, answerSetId: Id?, inboundEmailId: Id?,
+  source: "form_upload"|"email_attachment"|"zoho_upload", questionKey: string?,
+  bankPosition: int?,  # B78: the account of a bank question's attachment (DB §8.15)
+  answerSetId: Id?, inboundEmailId: Id?,
   deleteAfter: DateTime?, contentDeleted: bool, createdAt: DateTime, lockVersion: int
 }
 ReplyListItem {
@@ -1718,9 +1736,10 @@ log (§15.6).
 
 ### 13.3 `POST /attachments/{id}/assign`
 
-Body `{ answerSetId: Id, questionKey: string|null, lockVersion: int, reason?: string }`. `questionKey` must be a
-question key with `attachments: true` (§4.6). The answer set must be `needs_review` (409 `wrong_state`) and must have
-the same `inbound_email_id` as the attachment (form uploads: the same set) else 422. Effects: set both columns;
+Body `{ answerSetId: Id, questionKey: string|null, bankPosition?: int|null, lockVersion: int, reason?: string }`.
+`questionKey` must be a question key with `attachments: true` (§4.6). `bankPosition` (B78) only with a bank
+question (4.1-4.3) and 1-3 (1-10 for `other_agency_fees`), else 422 `bankPosition`; left out = NULL. The answer set must be `needs_review` (409 `wrong_state`) and must have
+the same `inbound_email_id` as the attachment (form uploads: the same set) else 422. Effects: set the three columns;
 `core_files.delete_after = NULL` (set in review); change set. **200** `Attachment`.
 
 ---
@@ -2208,7 +2227,17 @@ token that does not match `^[A-Za-z0-9_-]{43}$` → 404 before hashing (B23: `to
 Server-rendered `templates/public/form.html.j2` (Jinja, autoescape): airport name and ICAO, each section's intro text
 (`Meta.sections[].intro`, i.e. from `questions.CURRENT`), the questions from `questions.CURRENT` (labels verbatim) with inputs per §4.6, existing values pre-filled from the current set **except
 bank values** (each existing account shown as "Account ending 4321 — keep / replace"), file inputs for questions with
-attachments, submit button. Static `static/public/form.js` and `form.css` served at
+attachments, submit button. **B78:** one card per section; a question's own Yes/No (its answer key is the question
+key: `slot_format`, `slot_followup`, `security_team_required`) shows its contacts or files only on Yes, or when
+nothing is chosen and the current set has contacts there; a flag of its own (`*_none_available`,
+`atc_satco_not_applicable`) is a checkbox that hides the contacts. A hidden part is not sent, which clears it (a
+hosted form set is the airport's whole answer, B36). Contact inputs per category: `slot_request` email,
+`slot_followup` phone, `aocc` / `atc` / `satco` email and phone, the others organization name, contact person,
+email and phone; a current contact's value of an input its category does not show is sent back unchanged.
+"+ Add" is enabled once the last row has an email or phone (contacts) or any value (accounts), up to the limit;
+✕ removes a row. An existing account: Keep / Replace / Remove (Remove = left out). Each account of 4.1-4.3 has its
+own cheque input (`files[].position`). The browser checks emails, phones (§3.1), IFSC, file type and size before
+sending; a 422's `details[].field` is shown next to its input. Static `static/public/form.js` and `form.css` served at
 `/public/static/form.js|form.css`. Headers: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src
 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
 `Referrer-Policy: no-referrer`, `Cache-Control: no-store`. The JS uploads files one by one (§21.3) then posts JSON
@@ -2229,15 +2258,16 @@ delete_after=now + 1 day)` (`purpose` ∈ `ck_cf_purpose`: `attachment`, `raw_em
 ### 21.4 `POST /public/forms/{token}` — submit
 
 Body `{ answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[], files?: [{ fileId: Id,
-questionKey: string }] (≤ 20), submittedByEmail?: Email }` (rules of §11.1; `files[].fileId` must be under this email's
-`form-uploads/<email_id>/` prefix and unused, else 422).
+questionKey: string, position?: int (1-10) }] (≤ 20), submittedByEmail?: Email }` (rules of §11.1; `files[].fileId`
+must be under this email's `form-uploads/<email_id>/` prefix and unused, else 422; B78: `files[].position` only for a
+bank question and only of an account in `bankAccounts` (kept ones included), else 422 `files.<i>.position`).
 **Effects (one transaction):**
 1. Earlier `needs_review` sets of this airport with channel `hosted_form` → `rejected`, note `replaced by a newer
    submission`, reviewer NULL (system).
 2. Answer set via `create_answer_set` (§23.5) with `channel='hosted_form'`, `parse_method='form'`, `email_id` = this
    email, `cycle_id` = the email's cycle, `raw_payload` = the request JSON, `field_meta` source `form`/`high`,
    `submitted_by_email`.
-3. Files → attachments (`form_upload`, `question_key`), `delete_after = NULL`.
+3. Files → attachments (`form_upload`, `question_key`, `bank_position` = `position`), `delete_after = NULL`.
 4. Steps 1–3 use one recorder: `airport_submission`, timeline airport, related `("answer_set", <new set id>)`, actor
    `Actor(type="airport")` with **no** name, email or user id (B3; `submittedByEmail` is stored only on the answer set),
    so the submission is one change set.
@@ -2256,7 +2286,8 @@ name of `questions/v3.py` (`slot_format`, `slot_request_email_<n>`, `slot_follow
 `landing_parking_restrictions`, `atc_email|phone`, `satco_email|phone`, `security_team_required`,
 `security_<n>_name|email|phone`, `gha|catering|mro_<n>_name|email|phone`, `bank_aai_ans_<field>`,
 `bank_landing_parking_housing_<field>`, `other_agency_fees_<n>_<field>` with field `account_name`, `bank_name`,
-`account_number`, `ifsc`, `billing_email`, `fee_description` (4.3 only), files `<question key>_file`); a hidden field
+`account_number`, `ifsc`, `billing_email`, `fee_description` (4.3 only), files `<question key>_file[_<n>]`, B78: `<n>`
+= the account, e.g. `other_agency_fees_file_2`); a hidden field
 with alias `ref`; `submitted_by_email`; Zoho's "Added Time" as `zoho_added_time` (kept in the payload only). Content
 type `multipart/form-data`; header `X-Zoho-Secret: <ZOHO_FORMS_WEBHOOK_SECRET>`. nginx: `client_max_body_size 26m`
 on this path (A9's 6 MB elsewhere); an allow-list, if any, uses Zoho's address ranges (B73).
@@ -2273,9 +2304,10 @@ repeated text name is joined with `", "`. **Effects (one transaction; the caller
 2. Files: empty parts skipped; > 5 MiB → warning `file_too_large`, not PDF / PNG / JPEG by content →
    `file_type_refused` (not stored); others `FileService.save(purpose='attachment', key_folder=
    f"zoho-submissions/{id}", delete_after=now + 180 d)`; question = `<question key>_file[_<n>]` of a question with
-   attachments, else NULL + warning `file_question_unknown`.
+   attachments, else NULL + warning `file_question_unknown`; B78: for a bank question, `bankPosition` = `<n>` (1
+   without it; NULL when the question has no such account).
 3. The row (`onboarding_zoho_submissions`): `received_at = now`, status `unmatched`, `submitted_by_email` (if a valid
-   address), `files` `[{fileId, questionKey}]`, `unknown_fields` (names), `warnings` (codes, sorted, distinct),
+   address), `files` `[{fileId, questionKey, bankPosition}]`, `unknown_fields` (names), `warnings` (codes, sorted, distinct),
    `payload_enc` = `{"fields": {...}, "files": [{field, filename, sizeBytes}]}` encrypted, `payload_delete_after =
    now + 180 d`.
 4. Matching: `ref` trimmed and lowercased; empty → `error = 'ref_missing'`; not `^[0-9a-f]{20}$` or no email with

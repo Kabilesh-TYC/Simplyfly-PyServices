@@ -290,6 +290,13 @@ def test_mapping_limits_and_unknown_fields() -> None:
     assert service.file_question("bank_aai_ans_file") == "bank_aai_ans"
     assert service.file_question("slot_format_file_2") == "slot_format"
     assert service.file_question("ppr_mandatory_file") is None  # 1.4 takes no attachments
+    # B78: the account of a bank question's file.
+    assert service.file_bank_position("other_agency_fees_file") == 1
+    assert service.file_bank_position("other_agency_fees_file_2") == 2
+    assert service.file_bank_position("other_agency_fees_file_10") == 10
+    assert service.file_bank_position("bank_aai_ans_file_3") == 3
+    assert service.file_bank_position("bank_aai_ans_file_4") is None  # AAI has 3 accounts at most
+    assert service.file_bank_position("slot_format_file_2") is None  # not a bank question
 
 
 # --- §21a.1 the webhook ---------------------------------------------------------------------------------------------
@@ -359,9 +366,9 @@ def test_matched_delivery_creates_the_answer_set(
     attachments = db_session.scalars(
         select(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == answer_set.id)
     ).all()
-    assert sorted((a.source, a.question_key) for a in attachments) == [
-        ("zoho_upload", "bank_aai_ans"),
-        ("zoho_upload", "slot_format"),
+    assert sorted((a.source, a.question_key, a.bank_position or 0) for a in attachments) == [
+        ("zoho_upload", "bank_aai_ans", 1),  # B78: no number in the field name = the first account
+        ("zoho_upload", "slot_format", 0),
     ]
     for attachment in attachments:
         file = db_session.get(CoreFile, attachment.file_id)
@@ -435,13 +442,13 @@ def test_unmatched_delivery_is_kept(
     zclient: TestClient, sent_email: Callable, db_session: Session, ref: str | None, error: str
 ) -> None:
     sent_email()
-    response = deliver(zclient, fields(ref=ref), [("other_agency_fees_file", "fees.pdf", PDF)])
+    response = deliver(zclient, fields(ref=ref), [("other_agency_fees_file_2", "fees.pdf", PDF)])
     assert response.json() == {"status": "unmatched"}
     [row] = rows(db_session)
     assert (row.status, row.error, row.airport_id, row.answer_set_id) == ("unmatched", error, None, None)
     assert row.payload_enc is not None and row.payload_delete_after == NOW + timedelta(days=180)
     [file_ref] = row.files
-    assert file_ref["questionKey"] == "other_agency_fees"
+    assert (file_ref["questionKey"], file_ref["bankPosition"]) == ("other_agency_fees", 2)  # B78
     assert db_session.get(CoreFile, file_ref["fileId"]).delete_after == NOW + timedelta(days=180)
     assert db_session.scalars(select(OnboardingAnswerSet)).all() == []
 

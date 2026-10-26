@@ -424,8 +424,9 @@ Set-up:
    (`python -c "import secrets; print(secrets.token_urlsafe(32))"`). Without it the webhook answers 404.
 2. In the Zoho form: a hidden field with the field alias `ref`; every other field's webhook parameter name is the
    hosted form's field name (the table in "Form field names" below, extra numbered slots such as `gha_3_email`
-   allowed); file uploads `<question key>_file` (`slot_format_file`, `bank_aai_ans_file`,
-   `bank_landing_parking_housing_file`, `other_agency_fees_file`); the respondent's email `submitted_by_email`;
+   allowed); file uploads `<question key>_file[_<n>]` (`slot_format_file`, `bank_aai_ans_file`,
+   `bank_landing_parking_housing_file`, `other_agency_fees_file`, `other_agency_fees_file_2`; for a bank question `<n>`
+   is the account the cheque belongs to, 1 without it); the respondent's email `submitted_by_email`;
    Zoho's "Added Time" `zoho_added_time` (optional). Leave out IP address and similar system fields.
 3. Zoho → Integrations → Webhooks: URL `https://<host>/api/v1/onboarding/webhooks/zoho-forms`, content type
    `multipart/form-data` (the only type that carries the files), header `X-Zoho-Secret` = the secret.

@@ -16,6 +16,7 @@ class ZohoWebhookOutcome(CamelModel):
 class ZohoFile(CamelModel):
     file_id: str
     question_key: str | None
+    bank_position: int | None = None  # B78: the account of a bank question's file
 
 
 class ZohoSubmissionItem(CamelModel):

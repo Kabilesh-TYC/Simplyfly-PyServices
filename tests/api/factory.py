@@ -165,7 +165,14 @@ class Data:
         self._flush(answer_set)
         return answer_set
 
-    def attachment(self, answer_set: OnboardingAnswerSet, *, delete_after: datetime | None = None) -> CoreFile:
+    def attachment(
+        self,
+        answer_set: OnboardingAnswerSet,
+        *,
+        delete_after: datetime | None = None,
+        question_key: str = "slot_format",
+        bank_position: int | None = None,
+    ) -> CoreFile:
         file = CoreFile(
             id=new_id(),
             module="onboarding",
@@ -186,7 +193,8 @@ class Data:
                 file_id=file.id,
                 answer_set_id=answer_set.id,
                 source="form_upload",
-                question_key="slot_format",
+                question_key=question_key,
+                bank_position=bank_position,
             )
         )
         return file

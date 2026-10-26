@@ -143,7 +143,39 @@ def test_page(client: TestClient, form: Callable, data: Data, db_session: Sessio
     for value in ("1234567890", "ABCD0123456", "billing@example.com", "Test Airport Authority"):
         assert value not in page  # no bank value
     assert 'src="/api/v1/onboarding/public/static/form.js"' in page and "<style" not in page
-    assert 'type="file"' in page and "onclick" not in page
+    assert 'type="file"' in page and "onclick" not in page and 'style="' not in page
+    # B78: contacts and files shown on Yes; "none" flags as checkboxes; a cheque input per account; keep / replace /
+    # remove for an existing account; the inputs of each contact category.
+    for marker in (
+        'data-reveal-of="slot_format"',
+        'data-reveal-of="slot_followup"',
+        'data-reveal-of="security_team_required"',
+        'data-answer="gha_none_available" data-type="flag"',
+        'data-none-of="atc_satco_not_applicable"',
+        'data-files="bank_aai_ans" data-account-file',
+        'value="remove" data-drop',
+        'data-category="slot_request" data-max="10" data-fields="email"',
+        'data-category="gha" data-max="10" data-fields="organizationName contactPerson email phone"',
+    ):
+        assert marker in page, marker
+    assert 'data-answer="gha_none_available" data-type="yes_no"' not in page
+    # The saved organisation name of an AOCC contact (no such input for AOCC) is sent back unchanged.
+    assert '<input type="hidden" data-field="organizationName" value="AOCC">' in page
+
+
+def test_full_strength_token_only(client: TestClient, form: Callable, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3 / B9: the form token is the whole 256-bit HMAC (43 characters); a shorter one, e.g. its first 22 characters,
+    is refused before hashing, and the form is served under /api/v1 only (no short link outside it)."""
+    _, token = form()
+    assert len(token) == 43
+    assert client.get(f"{BASE}/public/forms/{token}").status_code == 200
+
+    def no_hashing(value: str) -> bytes:
+        raise AssertionError("hashed a malformed token")
+
+    monkeypatch.setattr(service, "token_hash", no_hashing)
+    assert client.get(f"{BASE}/public/forms/{token[:22]}").status_code == 404
+    assert client.get(f"/f/{token}").status_code == 404  # routing: no such path
 
 
 def test_static_files(client: TestClient) -> None:
@@ -331,6 +363,85 @@ def test_submit(
     assert {getattr(r, "route", None) for r in access} >= {"/api/v1/onboarding/public/forms/{token}"}
     app_records = [r for r in caplog.records if not r.name.startswith("httpx")]  # the test client logs its URLs
     assert all(token not in r.getMessage() and token not in str(r.__dict__) for r in app_records)
+
+
+def test_files_per_account_and_earlier_cheques(
+    client: TestClient, form: Callable, data: Data, db_session: Session, blob_store: LocalBlobStore
+) -> None:
+    """B78: a bank question's file names its account; a kept account shows the cheque of the set it came with."""
+    airport = data.airport(icao_code="VAPC")
+    current = current_set(db_session, airport)  # one AAI account at position 1
+    old_cheque = data.attachment(current, question_key="bank_aai_ans", bank_position=1)
+    email, token = form(airport)
+    slot, first, second = (upload(client, token).json()["fileId"] for _ in range(3))
+    body = {
+        "bankAccounts": [
+            {"purpose": "bank_aai_ans", "position": 1, "keepCurrent": True},
+            {"purpose": "other_agency_fees", "position": 1, "accountHolder": "Test Fuel Agency"},
+            {"purpose": "other_agency_fees", "position": 2, "accountHolder": "Test Ground Agency"},
+        ],
+        "files": [
+            {"fileId": slot, "questionKey": "slot_format"},
+            {"fileId": first, "questionKey": "other_agency_fees", "position": 1},
+            {"fileId": second, "questionKey": "other_agency_fees", "position": 2},
+        ],
+    }
+    response = client.post(f"{BASE}/public/forms/{token}", json=body)
+    assert response.status_code == 201, response.text
+    db_session.expire_all()
+    new = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == email.id)).one()
+    rows = db_session.scalars(select(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == new.id)).all()
+    assert {(row.file_id, row.question_key, row.bank_position) for row in rows} == {
+        (slot, "slot_format", None),
+        (first, "other_agency_fees", 1),
+        (second, "other_agency_fees", 2),
+    }
+    # The kept AAI account (values and HMAC copied) has no cheque of its own: the old one is shown.
+    [earlier] = service.answer_service.earlier_attachments(db_session, new)
+    assert (earlier.file_id, earlier.bank_position) == (old_cheque.id, 1)
+    view = service.answer_service.answer_set_view(db_session, new, lambda user_id: None)
+    assert [item.id for item in view.earlier_attachments] == [earlier.id]
+    assert {(item.question_key, item.bank_position) for item in view.attachments} == {
+        ("slot_format", None),
+        ("other_agency_fees", 1),
+        ("other_agency_fees", 2),
+    }
+
+
+def test_file_positions_refused(client: TestClient, form: Callable, blob_store: LocalBlobStore) -> None:
+    """B78: a position only for a bank question, only of an account in the submission, 1-10."""
+    _, token = form()
+    own = upload(client, token).json()["fileId"]
+    account = {"bankAccounts": [{"purpose": "bank_aai_ans", "position": 1, "accountHolder": "Test Holder"}]}
+    cases = [
+        ({"files": [{"fileId": own, "questionKey": "slot_format", "position": 1}]}, "files.0.position"),
+        (account | {"files": [{"fileId": own, "questionKey": "bank_aai_ans", "position": 2}]}, "files.0.position"),
+        ({"files": [{"fileId": own, "questionKey": "other_agency_fees", "position": 1}]}, "files.0.position"),
+        ({"files": [{"fileId": own, "questionKey": "other_agency_fees", "position": 11}]}, "files.0.position"),
+    ]
+    for body, field in cases:
+        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=body), 422, "validation_failed")
+        assert [detail["field"] for detail in response["details"]] == [field], body
+    body = account | {"files": [{"fileId": own, "questionKey": "bank_aai_ans", "position": 1}]}
+    assert client.post(f"{BASE}/public/forms/{token}", json=body).status_code == 201
+
+
+def test_earlier_cheque_not_shown_for_a_changed_account(
+    client: TestClient, form: Callable, data: Data, db_session: Session, blob_store: LocalBlobStore
+) -> None:
+    airport = data.airport(icao_code="VAPN")
+    current = current_set(db_session, airport)
+    data.attachment(current, question_key="bank_aai_ans", bank_position=1)
+    email, token = form(airport)
+    account = {"purpose": "bank_aai_ans", "position": 1, "accountNumber": "999988887777", "ifsc": "ABCD0123456"}
+    assert client.post(f"{BASE}/public/forms/{token}", json={"bankAccounts": [account]}).status_code == 201
+    db_session.expire_all()
+    new = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == email.id)).one()
+    [row] = db_session.scalars(
+        select(OnboardingAnswerBankAccount).where(OnboardingAnswerBankAccount.answer_set_id == new.id)
+    ).all()
+    assert row.account_hmac is not None  # a different account (another HMAC): its old cheque does not apply
+    assert service.answer_service.earlier_attachments(db_session, new) == []
 
 
 def test_submit_without_a_current_set_and_files_refused(
