@@ -3253,7 +3253,7 @@ Each milestone = one build prompt; done when its tests and its demo pass.
 | MS3 | Excel import | §19 | The real master Excel (209 rows) previews with the rows of `VOKN`, `VEPU`, `VOHS`, `VIKG` (duplicates) and `VAHJR`, `VEKQI` (invalid) skipped and the rest `add`; apply with `startMailing=false`; airports missing from a later file stay untouched |
 | MS4 | Worker, scheduler, sender, emails group, jobs endpoints, queueing in §9 | §9.6–§9.8, §10, §22, §23.1–§23.3, §24 | First emails land in the file mailbox; limits and window hold; a stuck email becomes `unknown` |
 | MS5 | Inbox reader, matching, bounces, rules parser, files, replies, validation chain on arrival (rows stay `queued` until MS7) | §13, §14, §23.4, §23.5 (no AI), §23.7 step 1 | A reply `.eml` fixture becomes an answer set |
-| MS6 | Review, dashboard | §6, §11 | Confirm a set; next revalidation scheduled 180 days later |
+| MS6 | Review, dashboard | §6, §11 | Confirm a set; next revalidation scheduled 60 days later (B77) |
 | MS7 | Bank | §12, §23.7 | A name mismatch blocks confirm until acknowledged; a notice awaits approval |
 | MS8 | History restore and reveals, permissions, superadmins, settings | §15.4–§15.6, §16, §17 | Restore a field; grant `bank.reveal`; change a setting |
 | MS9 | AI fallback, usage, exports, public form, retention, re-encryption | §18, §20, §21, §23.6, §23.8, §23.9 | Full bank export opens only with the shown password |

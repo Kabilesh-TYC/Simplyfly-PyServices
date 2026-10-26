@@ -1,6 +1,6 @@
 """The MS6 demo, end to end (PRD API §27): the airport's answers v1 exist (an admin edit, §11.9); a new cycle sends a
 request to the file mailbox, the airport's reply (an ``.eml`` fixture) becomes a ``needs_review`` set (MS5), and a
-reviewer confirms it (§11.5). The airport's next request is scheduled 180 days after the confirmation, and the airport
+reviewer confirms it (§11.5). The airport's next request is scheduled 60 days after the confirmation, and the airport
 timeline (§15.2, §15.3) shows the field differences old → new."""
 
 from collections.abc import Callable
@@ -102,13 +102,13 @@ def test_ms6_demo(
     assert confirmed.status_code == 200, confirmed.text
     assert (confirmed.json()["status"], confirmed.json()["versionNumber"]) == ("confirmed", 2)
 
-    # The next request: 180 days after the confirmation.
+    # The next request: 60 days after the confirmation.
     db_session.expire_all()
     stored = db_session.get(OnboardingAirport, airport.id)
     assert (stored.current_answer_set_id, stored.last_confirmed_at) == (answer_set.id, NOW)
     assert db_session.get(OnboardingCycle, request.cycle_id).status == "closed"
     mailing = data.mailing(airport)
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=180), "request")
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=60), "request")
 
     # The airport timeline shows the field differences, old → new.
     timeline = client.get(f"{BASE}/airports/{airport.id}/timeline", headers=bearer(admin))

@@ -122,8 +122,8 @@ def test_update_mailing_with_confirmed_answers_and_override(client: TestClient, 
     body = client.patch(
         mailing_url(airport), json={"lockVersion": 2, "intervalDaysOverride": None}, headers=bearer(boss)
     ).json()
-    assert (body["intervalDaysOverride"], body["effectiveIntervalDays"]) == (None, 180)
-    assert body["nextSendDueAt"] == iso(confirmed + timedelta(days=180))
+    assert (body["intervalDaysOverride"], body["effectiveIntervalDays"]) == (None, 60)
+    assert body["nextSendDueAt"] == iso(confirmed + timedelta(days=60))
 
 
 def test_update_mailing_errors(client: TestClient, boss: str, admin: str, data: Data) -> None:
@@ -296,7 +296,7 @@ def test_cancel_cycle(client: TestClient, boss: str, data: Data, db_session: Ses
     mailing = data.mailing(airport)
     db_session.refresh(mailing)
     # Recalculated: newest cycle cancelled -> closed_at + interval.
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=180), "request")
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=60), "request")
     [(change_set, changes)] = history(db_session, airport.id)
     assert (change_set.source, change_set.reason) == ("admin_edit", "Wrong contact")
     assert [(c.entity_type, c.field) for c in changes] == [

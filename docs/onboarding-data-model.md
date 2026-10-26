@@ -778,7 +778,7 @@ All in `core_settings`, module `onboarding`. Superadmin-only by default (see per
 | Key | Default | Allowed |
 |---|---|---|
 | `mailing.enabled` | `false` | bool |
-| `mailing.default_interval_days` | `180` | 1–730 |
+| `mailing.default_interval_days` | `60` | 1–730 |
 | `mailing.cycle_anchor` | `confirmed` | `confirmed` · `last_sent` |
 | `mailing.first_email` | `immediately` | `immediately` · `next_window` |
 | `mailing.link_validity_days` | `30` | 1–180 |

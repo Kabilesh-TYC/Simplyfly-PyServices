@@ -379,7 +379,7 @@ to `none`. This keeps "who received which email" exact (same rule as the Excel i
 
 ```json
 {
-  "autoMailingEnabled": true, "intervalDaysOverride": null, "effectiveIntervalDays": 180,
+  "autoMailingEnabled": true, "intervalDaysOverride": null, "effectiveIntervalDays": 60,
   "pausedUntil": null, "pauseReason": null, "pauseSource": null,
   "nextSendDueAt": "…", "nextSendKind": "reminder", "lastSentAt": "…",
   "state": "scheduled",

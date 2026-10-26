@@ -779,7 +779,7 @@ def test_confirm_versions_cycles_mailing_attachments_and_history(
     closed = db_session.get(OnboardingCycle, cycle.id)
     assert (closed.status, closed.closed_at, closed.closing_answer_set_id) == ("closed", NOW, first.id)
     mailing = data.mailing(airport)
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=180), "request")
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=60), "request")
     assert db_session.get(CoreFile, file.id).delete_after is None  # kept once confirmed
 
     # The first confirmation: added rows of every non-null path (no previous current set).
@@ -1199,4 +1199,4 @@ def test_admin_edit_bank_entries_permissions_and_404(
     assert_error(client.post(url, json=keep), 403, "forbidden")
     db_session.expire_all()
     mailing = data.mailing(airport)
-    assert mailing.next_send_due_at == NOW + timedelta(days=180)  # recalculated on every confirmation
+    assert mailing.next_send_due_at == NOW + timedelta(days=60)  # recalculated on every confirmation

@@ -23,7 +23,7 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
     SettingDef(
         "mailing.default_interval_days",
         "int",
-        180,
+        60,
         "mailing",
         "Days between two cycles of an airport, unless the airport has `interval_days_override`.",
         min=1,

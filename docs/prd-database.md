@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005` |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.12** (decision B77): §11 `mailing.default_interval_days` default **60** (was 180). No DDL change; a value already stored in `core_settings` is kept.
 
 **Changes in v2.3.11** (decision B75; migration `0005_answers_followup`): §8.6 `onboarding_emails.kind`
 `answers_followup` — like a bank notice it has no cycle, needs its answer set and may be `awaiting_approval` /
@@ -2131,7 +2133,7 @@ superadmins only; an admin with none of the three sees no settings.
 | Key | Type | Default | Constraints | Group | Meaning |
 |---|---|---|---|---|---|
 | `mailing.enabled` | bool | `false` | | mailing_toggle | Master switch: when off, the scheduler queues nothing and the sender sends nothing (queued emails wait). |
-| `mailing.default_interval_days` | int | `180` | 1–730 | mailing | Days between two cycles of an airport, unless the airport has `interval_days_override`. |
+| `mailing.default_interval_days` | int | `60` | 1–730 | mailing | Days between two cycles of an airport, unless the airport has `interval_days_override`. |
 | `mailing.cycle_anchor` | enum | `"confirmed"` | `confirmed`, `last_sent` | mailing | What the interval counts from: the confirmation date of the airport's answers, or the sending date of the cycle's request. |
 | `mailing.first_email` | enum | `"immediately"` | `immediately`, `next_window` | mailing | When a newly added airport's first request goes out: at once (ignoring the sending window), or in the next window. |
 | `mailing.link_validity_days` | int | `30` | 1–180 | mailing | Days a form / reply link stays valid, counted from sending. |

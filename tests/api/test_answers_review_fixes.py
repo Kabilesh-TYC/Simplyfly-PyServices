@@ -133,7 +133,7 @@ def test_b36_confirming_ends_the_no_response_pause(
     db_session.expire_all()
     mailing = data.mailing(airport)
     assert (mailing.pause_code, mailing.pause_source, mailing.pause_reason, mailing.paused_until) == (None,) * 4
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=180), "request")
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=60), "request")
     assert mailing.lock_version == lock  # not a person's edit of the mailing row
     [change_set] = change_sets(db_session, airport.id, "review_confirmed")
     rows = {

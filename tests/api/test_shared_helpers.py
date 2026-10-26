@@ -130,27 +130,27 @@ def test_rule_2_no_cycle_never_confirmed_is_now(data: Data) -> None:
 
 def test_rule_2_no_cycle_anchor_last_sent_uses_the_confirmation(data: Data) -> None:
     airport = data.airport(last_confirmed_at=NOW - DAY)
-    assert next_send(data, airport, mailing__cycle_anchor="last_sent") == (NOW + 179 * DAY, "request")
+    assert next_send(data, airport, mailing__cycle_anchor="last_sent") == (NOW + 59 * DAY, "request")
 
 
 def test_rule_3_closed_anchor_last_sent(data: Data) -> None:
     airport = data.airport(last_confirmed_at=NOW - 2 * DAY)
     cycle = data.cycle(airport, status="closed", closed_at=NOW - 2 * DAY)
     data.email(airport, cycle, status="sent", sent_at=NOW - 20 * DAY)
-    assert next_send(data, airport, mailing__cycle_anchor="last_sent") == (NOW + 160 * DAY, "request")
+    assert next_send(data, airport, mailing__cycle_anchor="last_sent") == (NOW + 40 * DAY, "request")
 
 
 def test_rule_3_closed_anchor_confirmed(data: Data) -> None:
     # Confirmed before the cycle closed (rule 1 does not apply): closed_at + I.
     airport = data.airport(last_confirmed_at=NOW - 30 * DAY)
     data.cycle(airport, status="closed", closed_at=NOW - 2 * DAY)
-    assert next_send(data, airport) == (NOW + 178 * DAY, "request")
+    assert next_send(data, airport) == (NOW + 58 * DAY, "request")
 
 
 def test_rule_4_cancelled(data: Data) -> None:
     airport = data.airport()
     data.cycle(airport, status="cancelled", closed_at=NOW - DAY, cancel_reason="wrong contact")
-    assert next_send(data, airport) == (NOW + 179 * DAY, "request")
+    assert next_send(data, airport) == (NOW + 59 * DAY, "request")
 
 
 def test_rule_4_cancelled_request_not_delivered(data: Data) -> None:

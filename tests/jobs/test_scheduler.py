@@ -231,7 +231,7 @@ def test_late_answer_resets_the_interval(run_scheduler: Callable, data: Data, db
     data.cycle(airport, status="no_response", closed_at=NOW - timedelta(days=70))
     summary(run_scheduler(), airportsChecked=1)
     mailing = data.mailing(airport)
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=170), "request")
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=50), "request")
 
 
 def test_step4_reminder(run_scheduler: Callable, data: Data, db_session: Session) -> None:
