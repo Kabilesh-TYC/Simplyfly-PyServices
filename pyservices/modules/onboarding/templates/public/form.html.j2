@@ -7,7 +7,7 @@
   "organizationName": ("Organization name", "text", "organization_name", 200, ""),
   "contactPerson": ("Contact person", "text", "contact_person", 150, ""),
   "email": ("Email ID", "email", "email", 254, "name@example.com"),
-  "phone": ("Phone number", "tel", "phone", 20, "+91 98765 43210"),
+  "phone": ("Phone number", "tel", "phone", 20, "98765 43210"),
 } -%}
 {% macro contact_row(fields, contact=None) -%}
 <div class="row contact cols-{{ fields | length }}">
@@ -37,7 +37,7 @@
 <label class="dropzone"><input type="file" class="sr-only" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}"{% if multiple %} multiple{% else %} data-account-file{% endif %}><span class="dz-icon" aria-hidden="true"></span><span class="dz-text">{% if multiple %}<strong>Choose files</strong> or drag them here{% else %}<strong>Choose a file</strong> or drag it here{% endif %}</span></label><ul class="file-list"></ul>
 {%- endmacro %}
 {% macro cheque(question_key) -%}
-<div class="field wide file"><span>Cancelled cheque <em>one PDF, PNG or JPEG · up to 5 MB</em></span>{{ drop_box(question_key, multiple=false) }}</div>
+<div class="field wide file"><span>Cancelled cheque</span>{{ drop_box(question_key, multiple=false) }}<span class="file-hint">One PDF, PNG or JPEG, up to 5 MB</span></div>
 {%- endmacro %}
 <!doctype html>
 <html lang="en">

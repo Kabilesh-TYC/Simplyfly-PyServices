@@ -61,6 +61,7 @@
   }
 
   function refresh() {
+    form.querySelectorAll("input[type=tel]").forEach(dialFor); // new rows too
     form.querySelectorAll(".part").forEach(function (part) {
       var visible = true;
       var reveal = part.getAttribute("data-reveal-of");
@@ -93,6 +94,141 @@
       button.classList.toggle("hidden", button.previousElementSibling.value === "");
     });
     progress();
+  }
+
+  // --- Phone country codes (B79, amends B78): a dial-code dropdown before each phone input, India by default (the
+  // common ones first). The input holds the local number; "+<code> <number>" is sent (a number typed with its own +
+  // code is sent as typed). A saved number's code selects its country. No library: the list is here, once.
+
+  var COUNTRIES = (
+    "Afghanistan:93;Albania:355;Algeria:213;American Samoa:1 684;Andorra:376;Angola:244;Anguilla:1 264;" +
+    "Antigua and Barbuda:1 268;Argentina:54;Armenia:374;Aruba:297;Australia:61;Austria:43;Azerbaijan:994;Bahamas:1 242;" +
+    "Bahrain:973;Bangladesh:880;Barbados:1 246;Belarus:375;Belgium:32;Belize:501;Benin:229;Bermuda:1 441;Bhutan:975;" +
+    "Bolivia:591;Bosnia and Herzegovina:387;Botswana:267;Brazil:55;British Virgin Islands:1 284;Brunei:673;Bulgaria:359;" +
+    "Burkina Faso:226;Burundi:257;Cambodia:855;Cameroon:237;Canada:1;Cape Verde:238;Cayman Islands:1 345;" +
+    "Central African Republic:236;Chad:235;Chile:56;China:86;Colombia:57;Comoros:269;Congo:242;Congo (DRC):243;" +
+    "Cook Islands:682;Costa Rica:506;Côte d’Ivoire:225;Croatia:385;Cuba:53;Curaçao:599;Cyprus:357;Czechia:420;" +
+    "Denmark:45;Djibouti:253;Dominica:1 767;Dominican Republic:1 809;Ecuador:593;Egypt:20;El Salvador:503;" +
+    "Equatorial Guinea:240;Eritrea:291;Estonia:372;Eswatini:268;Ethiopia:251;Falkland Islands:500;Faroe Islands:298;" +
+    "Fiji:679;Finland:358;France:33;French Guiana:594;French Polynesia:689;Gabon:241;Gambia:220;Georgia:995;Germany:49;" +
+    "Ghana:233;Gibraltar:350;Greece:30;Greenland:299;Grenada:1 473;Guadeloupe:590;Guam:1 671;Guatemala:502;Guinea:224;" +
+    "Guinea-Bissau:245;Guyana:592;Haiti:509;Honduras:504;Hong Kong:852;Hungary:36;Iceland:354;India:91;Indonesia:62;" +
+    "Iran:98;Iraq:964;Ireland:353;Israel:972;Italy:39;Jamaica:1 876;Japan:81;Jordan:962;Kazakhstan:7;Kenya:254;" +
+    "Kiribati:686;Kosovo:383;Kuwait:965;Kyrgyzstan:996;Laos:856;Latvia:371;Lebanon:961;Lesotho:266;Liberia:231;" +
+    "Libya:218;Liechtenstein:423;Lithuania:370;Luxembourg:352;Macao:853;Madagascar:261;Malawi:265;Malaysia:60;" +
+    "Maldives:960;Mali:223;Malta:356;Marshall Islands:692;Martinique:596;Mauritania:222;Mauritius:230;Mexico:52;" +
+    "Micronesia:691;Moldova:373;Monaco:377;Mongolia:976;Montenegro:382;Montserrat:1 664;Morocco:212;Mozambique:258;" +
+    "Myanmar:95;Namibia:264;Nauru:674;Nepal:977;Netherlands:31;New Caledonia:687;New Zealand:64;Nicaragua:505;Niger:227;" +
+    "Nigeria:234;Niue:683;North Korea:850;North Macedonia:389;Northern Mariana Islands:1 670;Norway:47;Oman:968;" +
+    "Pakistan:92;Palau:680;Palestine:970;Panama:507;Papua New Guinea:675;Paraguay:595;Peru:51;Philippines:63;Poland:48;" +
+    "Portugal:351;Puerto Rico:1 787;Qatar:974;Réunion:262;Romania:40;Russia:7;Rwanda:250;Saint Kitts and Nevis:1 869;" +
+    "Saint Lucia:1 758;Saint Pierre and Miquelon:508;Saint Vincent and the Grenadines:1 784;Samoa:685;San Marino:378;" +
+    "São Tomé and Príncipe:239;Saudi Arabia:966;Senegal:221;Serbia:381;Seychelles:248;Sierra Leone:232;Singapore:65;" +
+    "Sint Maarten:1 721;Slovakia:421;Slovenia:386;Solomon Islands:677;Somalia:252;South Africa:27;South Korea:82;" +
+    "South Sudan:211;Spain:34;Sri Lanka:94;Sudan:249;Suriname:597;Sweden:46;Switzerland:41;Syria:963;Taiwan:886;" +
+    "Tajikistan:992;Tanzania:255;Thailand:66;Timor-Leste:670;Togo:228;Tonga:676;Trinidad and Tobago:1 868;Tunisia:216;" +
+    "Türkiye:90;Turkmenistan:993;Turks and Caicos Islands:1 649;Tuvalu:688;Uganda:256;Ukraine:380;" +
+    "United Arab Emirates:971;United Kingdom:44;United States:1;Uruguay:598;US Virgin Islands:1 340;Uzbekistan:998;" +
+    "Vanuatu:678;Venezuela:58;Vietnam:84;Wallis and Futuna:681;Yemen:967;Zambia:260;Zimbabwe:263"
+  )
+    .split(";")
+    .map(function (entry) {
+      var parts = entry.split(":");
+      return { name: parts[0], code: parts[1] };
+    });
+  var COMMON = ["India", "United Arab Emirates", "Singapore", "United Kingdom", "United States", "Saudi Arabia", "Qatar"];
+
+  function country(name) {
+    return COUNTRIES.find(function (entry) {
+      return entry.name === name;
+    });
+  }
+
+  function dialOptions(select) {
+    function add(entry) {
+      var option = document.createElement("option");
+      option.value = entry.name;
+      option.textContent = entry.name + " (+" + entry.code + ")";
+      select.appendChild(option);
+    }
+    COMMON.map(country).forEach(add);
+    var rule = document.createElement("option");
+    rule.disabled = true;
+    rule.textContent = "──────────";
+    select.appendChild(rule);
+    COUNTRIES.forEach(function (entry) {
+      if (COMMON.indexOf(entry.name) === -1) {
+        add(entry);
+      }
+    });
+  }
+
+  // The country whose code starts a saved "+..." number: the longest code; a common country first on a shared code
+  function savedCountry(value) {
+    var digits = value.replace(/[^0-9]/g, "");
+    var best = null;
+    COMMON.map(country)
+      .concat(COUNTRIES)
+      .forEach(function (entry) {
+        var code = entry.code.replace(" ", "");
+        if (digits.indexOf(code) === 0 && (best === null || code.length > best.code.replace(" ", "").length)) {
+          best = entry;
+        }
+      });
+    return best;
+  }
+
+  // What follows the code in a saved number
+  function afterCode(value, entry) {
+    var wanted = entry.code.replace(" ", "").length;
+    var seen = 0;
+    var cut = 1; // after the +
+    while (cut < value.length && seen < wanted) {
+      if (/[0-9]/.test(value.charAt(cut))) {
+        seen += 1;
+      }
+      cut += 1;
+    }
+    return value.slice(cut).replace(/^[\s\-]+/, "");
+  }
+
+  function dialFor(input) {
+    if (input.hasAttribute("data-dial")) {
+      return;
+    }
+    input.setAttribute("data-dial", "");
+    input.placeholder = "98765 43210";
+    var dial = document.createElement("span");
+    dial.className = "dial";
+    var shown = document.createElement("span");
+    shown.className = "dial-code";
+    var select = document.createElement("select");
+    select.setAttribute("aria-label", "Country code");
+    dialOptions(select);
+    var value = input.value.trim();
+    var chosen = (value.charAt(0) === "+" && savedCountry(value)) || country("India");
+    if (value.charAt(0) === "+" && savedCountry(value)) {
+      input.value = afterCode(value, chosen);
+    }
+    select.value = chosen.name;
+    dial.append(shown, select);
+    input.parentElement.insertBefore(dial, input);
+    showCode(select);
+  }
+
+  // The chosen code at the box's left end; the number starts after it, however long the code (sized from its length,
+  // as an input in a hidden part has no width to measure)
+  function showCode(select) {
+    var dial = select.parentElement;
+    var code = "+" + country(select.value).code;
+    dial.querySelector(".dial-code").textContent = code;
+    dial.nextElementSibling.style.paddingLeft = "max(74px, calc(" + code.length + "ch + 42px))";
+  }
+
+  // The number as sent: the dropdown's code before it, unless it was typed with its own + code
+  function fullPhone(input, value) {
+    var select = input.parentElement.querySelector(".dial select");
+    return value.charAt(0) === "+" || !select ? value : "+" + country(select.value).code + " " + value;
   }
 
   // --- Answered count (B79): a question counts once anything in it is answered (shown parts only); a saved account
@@ -259,6 +395,9 @@
     if (event.target.type === "file") {
       filesChosen(event.target, Array.prototype.slice.call(event.target.files));
       return;
+    }
+    if (event.target.matches(".dial select")) {
+      showCode(event.target);
     }
     refresh();
   });
@@ -429,7 +568,7 @@
       }
       if (input.type === "email" && !EMAIL_RE.test(value)) {
         fail(input, "Enter one email ID, e.g. name@example.com.");
-      } else if (input.type === "tel" && !PHONE_RE.test(value)) {
+      } else if (input.type === "tel" && !PHONE_RE.test(fullPhone(input, value))) {
         fail(input, "Enter a phone number: digits, spaces, ( ) - and an optional leading +.");
       } else if (input.hasAttribute("data-ifsc") && !IFSC_RE.test(value)) {
         fail(input, "An IFSC has 11 characters: 4 letters, 0, then 6 letters or digits (e.g. ABCD0123456).");
@@ -482,7 +621,7 @@
       }
       var value = text(input);
       if (value !== null) {
-        values[input.getAttribute("data-field")] = value;
+        values[input.getAttribute("data-field")] = input.type === "tel" ? fullPhone(input, value) : value;
         any = true;
       }
     });

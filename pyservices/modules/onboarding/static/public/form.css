@@ -414,6 +414,30 @@ body {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
+/* In an account's grid the box is an input's height, its label one line and its hint below, so it lines up with
+   the inputs beside it */
+.account-body .dropzone {
+  gap: 8px;
+  padding: 3px 10px 3px 4px;
+}
+
+.account-body .dz-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.account-body .dz-icon::before {
+  width: 14px;
+  height: 14px;
+  margin: 6px;
+}
+
+.file-hint {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 .dz-text strong {
   color: var(--blue);
   font-weight: 600;
@@ -673,6 +697,53 @@ body {
 
 .input-wrap input {
   padding-right: 32px;
+}
+
+/* A phone input's country code (B79): "+91" and a chevron at the box's left end, the native dropdown laid over
+   them invisibly so a click or a key opens the full country list */
+.dial {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 64px;
+  padding: 0 6px 0 10px;
+  border-right: 1px solid var(--border);
+  border-radius: 6px 0 0 6px;
+  background: var(--panel);
+  color: var(--label);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.dial::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  background: var(--muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.dial select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.dial:focus-within {
+  outline: 2px solid rgba(37, 99, 235, 0.3);
+}
+
+/* form.js widens this for a longer code, such as +1 684 */
+.input-wrap .dial + input {
+  padding-left: 74px;
 }
 
 .clear {
