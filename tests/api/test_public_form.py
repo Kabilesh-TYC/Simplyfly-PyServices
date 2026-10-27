@@ -184,6 +184,9 @@ def test_static_files(client: TestClient) -> None:
     assert "fetch(base" in script.text and script.headers["X-Content-Type-Options"] == "nosniff"
     style = client.get(f"{BASE}/public/static/form.css")
     assert style.status_code == 200 and style.headers["Content-Type"].startswith("text/css")
+    logo = client.get(f"{BASE}/public/static/logo.png")
+    assert logo.status_code == 200 and logo.headers["Content-Type"] == "image/png"
+    assert logo.content.startswith(b"\x89PNG")
     assert_error(client.get(f"{BASE}/public/static/other.js"), 404, "not_found")
 
 

@@ -39,7 +39,11 @@ PAGE_HEADERS = {
     ),
     "Referrer-Policy": "no-referrer",
 }
-STATIC = {"form.js": "text/javascript; charset=utf-8", "form.css": "text/css; charset=utf-8"}
+STATIC = {
+    "form.js": "text/javascript; charset=utf-8",
+    "form.css": "text/css; charset=utf-8",
+    "logo.png": "image/png",
+}
 Files = Annotated[FileService, Depends(get_file_service)]
 
 
@@ -48,7 +52,10 @@ def _page(state: str, status_code: int, context: dict[str, Any] | None = None) -
     html = (
         get_environment(TEMPLATE_DIR)
         .get_template("public/form.html.j2")
-        .render(state=state, **(context or {"airport": None, "sections": [], "max_contacts": 0, "expires_at": None}))
+        .render(
+            state=state,
+            **(context or {"airport": None, "sections": [], "max_contacts": 0, "max_files": 0, "expires_at": None}),
+        )
     )
     return HTMLResponse(html, status_code=status_code, headers=PAGE_HEADERS)
 
@@ -93,7 +100,7 @@ def submit_form(
 
 @router.get("/public/static/{name}")
 def static_file(name: str) -> Response:
-    """``form.js`` and ``form.css`` of ``static/public/``; anything else 404."""
+    """``form.js``, ``form.css`` and ``logo.png`` of ``static/public/``; anything else 404."""
     media_type = STATIC.get(name)
     if media_type is None:
         raise NotFound("not found")

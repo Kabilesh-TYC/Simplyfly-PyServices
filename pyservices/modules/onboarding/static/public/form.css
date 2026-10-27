@@ -1,19 +1,20 @@
-/* The hosted form (PRD API §21.1, B78). Served from 'self' (Content-Security-Policy: no inline styles). Compact:
+/* The hosted form (PRD API §21.1, B78, B79). Served from 'self' (Content-Security-Policy: no inline styles). Compact:
    Yes / No as a pill toggle, contacts as table rows with one header line per list, a wide column on a desktop and
-   stacked fields with their own labels on a phone. */
+   stacked fields with their own labels on a phone. SimplyFly's theme (B79): the blue top bar of the app's onboarding
+   pages, its light blue-grey page, white cards with slate borders and blue-600 for actions; on a wide screen the logo
+   slides into the left margin once the bar has scrolled away. */
 :root {
-  --navy: #0b2a5b;
+  --navy: #1e3a8a;
   --blue: #2563eb;
+  --blue-dark: #1d4ed8;
   --blue-soft: #eff6ff;
-  --teal: #14b8a6;
-  --teal-dark: #0d9488;
-  --text: #1f2937;
-  --label: #374151;
-  --muted: #6b7280;
-  --border: #e5e7eb;
-  --input: #d1d5db;
-  --panel: #f9fafb;
-  --page: #f3f4f6;
+  --text: #1e293b;
+  --label: #334155;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --panel: #f8fafc;
+  --page: #e9eff8;
   --error: #b42318;
   --error-bg: #fef3f2;
 }
@@ -48,31 +49,90 @@ body {
   display: none !important;
 }
 
-/* Header */
-.header {
+/* Keeps its place in the row (the remove button of an empty row) */
+.invisible {
+  visibility: hidden;
+}
+
+/* Top bar: the app's onboarding header (blue-900 to blue-700) */
+/* In the golden ratio (φ ≈ 1.618), like the docked logo: the name's font size grows with the screen (18 px on a
+   phone to 24 px) and the logo is φ × that; the bar is twice the logo's height (half a logo above and below it) */
+.topbar {
+  --bar: clamp(1.125rem, 0.9rem + 0.5vw, 1.5rem);
+  background: linear-gradient(to right, var(--navy), var(--blue-dark));
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
+}
+
+.topbar-inner {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 12px;
-  padding: 4px 4px 0;
+  align-items: center;
+  max-width: 980px;
+  min-height: calc(var(--bar) * 1.618 * 2); /* also keeps the bar's height while the logo is docked */
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.brand-mark {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--bar) * 0.4);
+}
+
+.logo {
+  display: block;
+  width: calc(var(--bar) * 1.618);
+  height: calc(var(--bar) * 1.618);
 }
 
 .brand {
-  margin: 0;
-  font-size: 0.7rem;
+  font-size: var(--bar);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--blue);
+  letter-spacing: -0.01em;
 }
 
-.header h1 {
-  margin: 0;
-  font-size: 1.2rem;
+/* The logo docked in the left margin (form.js sets body.docked once the bar is out of view); only where the margin
+   is wide enough, otherwise it scrolls away with the bar */
+@media (min-width: 1400px) {
+  .docked .brand-mark {
+    position: fixed;
+    top: 24px;
+    right: calc(50% + 490px + 24px);
+    z-index: 1;
+    color: var(--navy);
+    animation: dock-in 0.25s ease-out;
+    /* Sized by the margin, in the golden ratio (φ ≈ 1.618): the logo is φ × the name's font size, and the whole mark
+       about 1 / φ of the margin's width (the mark is ~7 font sizes wide), between 20 px and 36 px of text */
+    --mark: clamp(1.25rem, calc((50vw - 490px) * 0.088), 2.25rem);
+    gap: calc(var(--mark) * 0.4);
+  }
+
+  .docked .brand-mark .brand {
+    font-size: var(--mark);
+  }
+
+  .docked .brand-mark .logo {
+    width: calc(var(--mark) * 1.618);
+    height: calc(var(--mark) * 1.618);
+  }
+}
+
+@keyframes dock-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+
+/* The airport's name */
+.card.title {
+  border-top: 4px solid var(--blue);
+}
+
+.card.title h1 {
+  margin: 0 0 2px;
+  font-size: 1.25rem;
   color: var(--navy);
-}
-
-.header .muted {
-  flex-basis: 100%;
 }
 
 .muted,
@@ -87,7 +147,7 @@ body {
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
   padding: 18px 20px;
   margin: 12px 0;
 }
@@ -96,6 +156,7 @@ body {
   margin: 0 0 2px;
   font-size: 1.05rem;
   font-weight: 600;
+  color: var(--navy);
 }
 
 .card.message h1 {
@@ -148,7 +209,10 @@ body {
   margin: 0 0 8px;
 }
 
+/* "None" / "not applicable" checkboxes in one column at the right (B79): a fixed width, so every box starts at the
+   same place whatever its label's length (the longest, "No approved catering providers", fits) */
 .question.has-toggle legend + .none-option {
+  width: 230px;
   margin-top: 1px;
   white-space: nowrap;
 }
@@ -265,9 +329,23 @@ body {
   width: 100%;
 }
 
+/* Characters left under a text answer (B79); amber from 50 */
+.counter {
+  align-self: flex-end;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.counter.low {
+  color: #b45309;
+}
+
+/* No resize handle: form.js grows the box with its text */
 .field textarea {
   min-height: 60px;
-  resize: vertical;
+  overflow: hidden;
+  resize: none;
 }
 
 .field input:focus,
@@ -277,14 +355,134 @@ body {
 }
 
 .field input::placeholder {
-  color: #9ca3af;
+  color: #94a3b8;
 }
 
-.field.file input {
-  padding: 5px;
+/* A file input as a drop box (B79): the browser's input is visually hidden inside it; the chosen files are listed
+   below, each with its size and a remove button */
+.dropzone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--input);
+  border-radius: 10px;
   background: var(--panel);
-  border-style: dashed;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.dropzone:hover,
+.dropzone.dragging {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.dropzone:focus-within {
+  outline: 2px solid rgba(37, 99, 235, 0.3);
+  outline-offset: 1px;
+}
+
+.dropzone input[type="file"] {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+}
+
+.dz-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: #fff;
+}
+
+/* An upload icon (lucide upload) */
+.dz-icon::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 8px;
+  background: var(--blue);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.dz-text strong {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-list:not(:empty) {
+  margin-top: 6px;
+}
+
+/* A listed file's type: a document for a PDF, a picture for an image */
+.file-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--blue);
+}
+
+.file-icon.pdf {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.file-icon.image {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.file-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 4px 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
   font-size: 0.82rem;
+  font-weight: 400;
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-size {
+  color: var(--muted);
+}
+
+.file-list .remove {
+  width: 28px;
+  height: 28px;
+}
+
+.field.invalid .dropzone {
+  border-color: var(--error);
+  background: var(--error-bg);
 }
 
 .field.invalid input,
@@ -329,15 +527,15 @@ body {
 }
 
 .cols-1 {
-  grid-template-columns: minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .cols-2 {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .cols-4 {
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
 }
 
 .list-head {
@@ -345,10 +543,6 @@ body {
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--muted);
-}
-
-.list-head::after {
-  content: "";
 }
 
 .contact .field {
@@ -390,6 +584,11 @@ body {
 
 .account-body .field.file {
   grid-column: span 1;
+}
+
+/* An error under an account's input takes a whole line of the grid, rather than the next free cell */
+.account-body .field-error {
+  grid-column: 1 / -1;
 }
 
 /* Several contact lists of one question (ATC and SATCO) side by side */
@@ -435,23 +634,24 @@ body {
   cursor: pointer;
 }
 
+/* "+ Add": a small outlined button, shown only when it can be used (the last row has something in it and the list
+   is not full; form.js disables it otherwise) */
 .add {
-  padding: 3px 2px;
-  border: 0;
-  background: none;
+  padding: 4px 14px;
+  border: 1px solid var(--blue);
+  border-radius: 999px;
+  background: #fff;
   color: var(--blue);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
 }
 
 .add:hover {
-  text-decoration: underline;
+  background: var(--blue-soft);
 }
 
 .add:disabled {
-  color: #9ca3af;
-  cursor: not-allowed;
-  text-decoration: none;
+  display: none;
 }
 
 .remove {
@@ -460,34 +660,137 @@ body {
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: #9ca3af;
+  color: #94a3b8;
   font-size: 0.9rem;
   line-height: 1;
 }
 
-.remove:hover {
+/* A contact input's own bin, inside the box at its right end; shown only while the input has a value */
+.input-wrap {
+  position: relative;
+  display: block;
+}
+
+.input-wrap input {
+  padding-right: 32px;
+}
+
+.clear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+/* A bin icon (lucide trash-2), drawn once here in the button's colour rather than repeated in every row */
+.remove::before,
+.clear::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.clear::before {
+  width: 15px;
+  height: 15px;
+}
+
+.remove:hover,
+.clear:hover {
   background: #fee2e2;
   color: #dc2626;
 }
 
-.actions {
+/* The answered count (B79): a thin bar and "N of M questions answered", in the title card and the footer */
+.progress-line {
   display: flex;
-  justify-content: center;
-  padding-top: 4px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.progress {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.progress-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue);
+  transition: width 0.3s ease;
+}
+
+.answered {
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+/* Submit, the count and the status stay at the bottom of the screen while the form is in view (B79) */
+.footer-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 12px 0 0;
+  padding: 12px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  background: #fff;
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.08);
+  transition: transform 0.25s ease, opacity 0.25s ease, visibility 0.25s;
+}
+
+/* Hidden while the title card (with its own count) is in view, unless it has a message to show (form.js) */
+body:not(.past-title):not(.has-status) .footer-bar {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(calc(100% + 12px));
+}
+
+.footer-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 200px;
+}
+
+.footer-progress .progress {
+  flex: none;
 }
 
 .submit {
-  min-width: 180px;
-  padding: 9px 40px;
+  min-width: 160px;
+  padding: 9px 32px;
   border: 0;
-  border-radius: 999px;
-  background: var(--teal);
+  border-radius: 8px;
+  background: var(--blue);
   color: #fff;
   font-weight: 600;
 }
 
 .submit:hover {
-  background: var(--teal-dark);
+  background: var(--blue-dark);
 }
 
 .submit:disabled {
@@ -496,8 +799,9 @@ body {
 }
 
 .status {
-  margin: 10px 0 0;
-  text-align: center;
+  flex: 1;
+  margin: 0;
+  text-align: right;
   font-size: 0.85rem;
 }
 
@@ -511,6 +815,28 @@ body {
     padding: 14px;
   }
 
+  .footer-bar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 14px;
+  }
+
+  .footer-progress {
+    flex: 1;
+    width: auto;
+  }
+
+  .submit {
+    min-width: 0;
+    padding: 9px 24px;
+  }
+
+  .status {
+    flex-basis: 100%;
+    order: 3;
+    text-align: left;
+  }
+
   .question.has-toggle legend {
     width: 100%;
   }
@@ -518,6 +844,7 @@ body {
   .question.has-toggle legend + .yes-no,
   .question.has-toggle legend + .none-option {
     float: none;
+    width: auto;
   }
 
   .list-head {
@@ -530,19 +857,13 @@ body {
   }
 
   .contact {
-    grid-template-columns: minmax(0, 1fr) 32px;
+    grid-template-columns: minmax(0, 1fr);
     padding: 10px 0 4px 10px;
     border-left: 3px solid var(--border);
   }
 
   .contact .field {
-    grid-column: 1;
     margin-bottom: 6px;
-  }
-
-  .contact .remove {
-    grid-column: 2;
-    grid-row: 1;
   }
 
   .contact .field-label {

@@ -13,13 +13,12 @@
 <div class="row contact cols-{{ fields | length }}">
   {%- for name in fields %}
   {%- set label, kind, attr, size, hint = FIELD[name] %}
-  <label class="field"><span class="field-label">{{ label }}</span><input type="{{ kind }}" data-field="{{ name }}" maxlength="{{ size }}"{% if hint %} placeholder="{{ hint }}"{% endif %} value="{{ (contact[attr] or '') if contact else '' }}"></label>
+  <label class="field"><span class="field-label">{{ label }}</span><span class="input-wrap"><input type="{{ kind }}" data-field="{{ name }}" maxlength="{{ size }}"{% if hint %} placeholder="{{ hint }}"{% endif %} value="{{ (contact[attr] or '') if contact else '' }}"><button type="button" class="clear" data-clear aria-label="Clear {{ label }}"></button></span></label>
   {%- endfor %}
   {#- A saved value of a field this category does not show is sent back unchanged (B78). #}
   {%- if contact %}{% for name, spec in FIELD.items() if name not in fields and contact[spec[2]] %}
   <input type="hidden" data-field="{{ name }}" value="{{ contact[spec[2]] }}">
   {%- endfor %}{% endif %}
-  <button type="button" class="remove" data-remove aria-label="Remove">&#x2715;</button>
 </div>
 {%- endmacro %}
 {% macro account_fields(fee_description) -%}
@@ -32,8 +31,13 @@
   {% if fee_description %}<label class="field"><span>Fee description</span><input type="text" data-field="feeDescription" maxlength="800"></label>{% endif %}
 </div>
 {%- endmacro %}
+{#- A file input as a drop box (B79): the browser's input, visually hidden, inside a label that opens it and takes
+    dropped files; form.js lists the chosen files below with a remove button each. -#}
+{% macro drop_box(question_key, multiple) -%}
+<label class="dropzone"><input type="file" class="sr-only" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}"{% if multiple %} multiple{% else %} data-account-file{% endif %}><span class="dz-icon" aria-hidden="true"></span><span class="dz-text">{% if multiple %}<strong>Choose files</strong> or drag them here{% else %}<strong>Choose a file</strong> or drag it here{% endif %}</span></label><ul class="file-list"></ul>
+{%- endmacro %}
 {% macro cheque(question_key) -%}
-<label class="field wide file"><span>Cancelled cheque <em>PDF, PNG or JPEG · up to 5 MB</em></span><input type="file" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}" data-account-file></label>
+<div class="field wide file"><span>Cancelled cheque <em>one PDF, PNG or JPEG · up to 5 MB</em></span>{{ drop_box(question_key, multiple=false) }}</div>
 {%- endmacro %}
 <!doctype html>
 <html lang="en">
@@ -47,6 +51,11 @@
   <script src="/api/v1/onboarding/public/static/form.js" defer></script>
 </head>
 <body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-mark"><img class="logo" src="/api/v1/onboarding/public/static/logo.png" alt="" width="32" height="32"><span class="brand">SIMPLYFLY</span></div>
+  </div>
+</header>
 <main class="page">
 {% if state == "not_found" %}
   <section class="card message">
@@ -59,12 +68,13 @@
     <p>Please reply to the email, or ask SIMPLYFLY.AERO for a new link.</p>
   </section>
 {% else %}
-  <header class="header">
-    <p class="brand">SIMPLYFLY.AERO</p>
+  <section class="card title">
     <h1>{{ airport.name }} ({{ airport.icao_code }})</h1>
-    <p class="muted">Airport questionnaire · every question is optional; leave out what does not apply</p>
-  </header>
-  <form id="onboarding-form" novalidate>
+    <p class="muted">Every question is optional; leave out what does not apply.</p>
+    {#- B79: how many questions have an answer, kept up to date by form.js #}
+    <div class="progress-line"><div class="progress" aria-hidden="true"><span class="progress-bar" data-progress></span></div><span class="answered" data-answered></span></div>
+  </section>
+  <form id="onboarding-form" novalidate data-max-files="{{ max_files }}">
   {% for section in sections %}
     <section class="card">
       <h2>{{ section.title }}</h2>
@@ -106,7 +116,7 @@
           </div>
           {% endfor %}
           {% if question.attachments and not question.bank_purpose %}
-          <label class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each</em></span><input type="file" multiple accept="application/pdf,image/png,image/jpeg" data-files="{{ question.key }}"></label>
+          <div class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each · up to {{ max_files }} files in all</em></span>{{ drop_box(question.key, multiple=true) }}</div>
           {% endif %}
         </div>
         {% endif %}
@@ -135,7 +145,7 @@
           </div>
           <template>
             <div class="account">
-              <div class="account-head"><h3>Another account</h3><button type="button" class="remove" data-remove aria-label="Remove">&#x2715;</button></div>
+              <div class="account-head"><h3>Another account</h3><button type="button" class="remove" data-remove aria-label="Remove"></button></div>
               <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}</div>
             </div>
           </template>
@@ -148,9 +158,13 @@
   {% endfor %}
     <section class="card">
       <label class="field wide"><span>Your email ID (optional)</span><input type="email" id="submitted-by" maxlength="254" placeholder="name@example.com"></label>
-      <div class="actions"><button type="submit" class="submit">Submit</button></div>
-      <p id="form-status" class="status" role="status" aria-live="polite"></p>
     </section>
+    {#- B79: Submit, the answered count and the status line stay at the bottom of the screen while the form is in view #}
+    <div class="footer-bar">
+      <div class="footer-progress"><span class="answered" data-answered></span><div class="progress" aria-hidden="true"><span class="progress-bar" data-progress></span></div></div>
+      <p id="form-status" class="status" role="status" aria-live="polite"></p>
+      <button type="submit" class="submit">Submit</button>
+    </div>
   </form>
 {% endif %}
 </main>

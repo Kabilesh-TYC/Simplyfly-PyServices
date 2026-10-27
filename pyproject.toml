@@ -48,7 +48,7 @@ dev = [
 include = ["pyservices*"]
 
 [tool.setuptools.package-data]
-"*" = ["templates/**/*.j2", "static/**/*.js", "static/**/*.css"]
+"*" = ["templates/**/*.j2", "static/**/*.js", "static/**/*.css", "static/**/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

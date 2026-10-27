@@ -248,6 +248,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
         "airport": {"name": form.airport.name, "icao_code": form.airport.icao_code},
         "sections": sections,
         "max_contacts": answer_service.MAX_CONTACTS,
+        "max_files": MAX_FILES,
         "expires_at": form.email.link_expires_at,
     }
 
