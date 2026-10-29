@@ -26,6 +26,7 @@ from .answer_data import accounts_of, bank, give_status, make_set, submission
 from .conftest import bearer
 from .factory import Data
 from .test_airports import assert_error, assert_headers
+from .workbooks import upload_files
 
 BASE = "/api/v1/onboarding"
 NOW = datetime(2026, 10, 7, 6, 30, tzinfo=UTC)
@@ -101,8 +102,8 @@ def test_airports_csv_and_xlsx_with_filters(client: TestClient, exporter: str, d
 
     response = client.get(f"{BASE}/exports/airports?format=xlsx", headers=bearer(exporter))
     assert_download(response, "onboarding-airports-2026-10-07.xlsx")
-    header, *rows = xlsx_rows(response.content)
-    assert [row[1] for row in rows] == ["VAAA", "VAAB"]
+    _, header, *rows = xlsx_rows(response.content)
+    assert [row[1] for row in rows] == ["VAAB", "VAAA"]  # B87: by state (Goa, Kerala)
     assert export_rows(db_session)[-1].new_value["format"] == "xlsx"
 
 
@@ -111,9 +112,9 @@ def test_formula_injection_prefix(client: TestClient, exporter: str, data: Data)
         data.airport(icao_code=f"VAB{chr(65 + index)}", name=name)
     _, *rows = csv_rows(client.get(f"{BASE}/exports/airports?format=csv", headers=bearer(exporter)))
     assert [row[3] for row in rows] == ["'" + name for name in FORMULA_STARTS]
-    _, *rows = xlsx_rows(client.get(f"{BASE}/exports/airports?format=xlsx", headers=bearer(exporter)).content)
-    # XML reads a stored CR back as LF; the prefix is what counts.
-    assert [row[3] for row in rows] == ["'" + name.replace(CR, LF) for name in FORMULA_STARTS]
+    _, _, *rows = xlsx_rows(client.get(f"{BASE}/exports/airports?format=xlsx", headers=bearer(exporter)).content)
+    # XML reads a stored CR back as LF; the prefix is what counts. B87: rows by name (one state).
+    assert sorted(row[3] for row in rows) == sorted("'" + name.replace(CR, LF) for name in FORMULA_STARTS)
 
 
 def test_row_limit(client: TestClient, exporter: str, data: Data, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -388,3 +389,82 @@ def test_bank_export_needs_a_confirmed_superadmin(
     assert_error(client.post(f"{BASE}/exports/bank", json=bank_body()), 403, "forbidden")
     expired = client.post(f"{BASE}/exports/bank", json=bank_body(), headers=bearer(admin, expires_in=-10))
     assert (expired.status_code, expired.json()) == (401, {"error": "expired token"})
+
+
+# --- B87: the airports XLSX in the master list's layout ------------------------------------------------------------
+
+MASTER_HEADERS = [
+    "Serial Number",
+    "ICAO Code",
+    "IATA Code",
+    "Airport Name",
+    "Name of Airport Operator",
+    "State in which airport is located",
+    "City in which the airport is located",
+    "Email ID of APD",
+    "Email ID of Terminal Manager",
+    "Email ID of Other Recipients",
+]
+
+
+def master_airports(data: Data) -> None:
+    """Three airports: emails of every designation, none at all (with a reason), and an IATA code."""
+    full = data.airport(icao_code="VOMM", iata_code="MAA", name="Chennai", state="Tamil Nadu", city="Chennai")
+    data.recipient(full, designation="apd", email="apd1@maa.example")
+    data.recipient(full, designation="apd", email="apd2@maa.example")
+    data.recipient(full, designation="terminal_manager", email="tm@maa.example")
+    data.recipient(full, designation="other", email="duty@maa.example")
+    data.recipient(full, designation="apd", email="quiet@maa.example", mail_role="none")
+    data.recipient(full, designation="apd", email="gone@maa.example", deleted_at=NOW)
+    data.airport(
+        icao_code="VOBX",
+        name="INS Baaz",
+        operator_name="Indian Navy",
+        state="Andaman and Nicobar Islands",
+        city="Campbell Bay",
+        email_contactable=False,
+        not_contactable_reason="N/A (Naval Air Station)",
+    )
+    data.airport(icao_code="VOAA", name="Adyar", state="Tamil Nadu", city="Chennai")
+
+
+def test_airports_xlsx_is_the_master_list(client: TestClient, exporter: str, data: Data, db_session: Session) -> None:
+    master_airports(data)
+    response = client.get(f"{BASE}/exports/airports?format=xlsx", headers=bearer(exporter))
+    assert_download(response, "onboarding-airports-2026-10-07.xlsx")
+    workbook = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert workbook.sheetnames == ["Airports & Landing Strips"]  # no Changes sheet
+    sheet = workbook.active
+    assert sheet["A1"].value == "MASTER DATABASE OF INDIAN AIRPORTS & LANDING STRIPS"
+    assert [str(cells) for cells in sheet.merged_cells.ranges] == ["A1:J1"]
+    assert (sheet.freeze_panes, sheet.auto_filter.ref) == ("A3", "A2:J5")
+    title, header, *rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+    assert header == MASTER_HEADERS
+    assert rows == [
+        [1, "VOBX", "None", "INS Baaz", "Indian Navy", "Andaman and Nicobar Islands", "Campbell Bay",
+         "N/A (Naval Air Station)", "N/A (Naval Air Station)", None],
+        [2, "VOAA", "None", "Adyar", "Test Operator Ltd", "Tamil Nadu", "Chennai", None, None, None],
+        [3, "VOMM", "MAA", "Chennai", "Test Operator Ltd", "Tamil Nadu", "Chennai",
+         "apd1@maa.example\napd2@maa.example", "tm@maa.example", "duty@maa.example"],
+    ]  # fmt: skip
+    assert export_rows(db_session)[-1].new_value["rowCount"] == 3
+
+    # The filters of the list still apply; CSV keeps the list's columns.
+    response = client.get(f"{BASE}/exports/airports?format=xlsx&state=Tamil Nadu", headers=bearer(exporter))
+    assert [row[1] for row in xlsx_rows(response.content)[2:]] == ["VOAA", "VOMM"]
+    header, *_ = csv_rows(client.get(f"{BASE}/exports/airports?format=csv", headers=bearer(exporter)))
+    assert header[:3] == ["id", "icaoCode", "iataCode"]
+
+
+@pytest.mark.usefixtures("blob_store")
+def test_airports_xlsx_imports_back_unchanged(client: TestClient, exporter: str, data: Data, grant: Callable) -> None:
+    master_airports(data)
+    data.commit()
+    grant(exporter, "onboarding.import.upload")
+    content = client.get(f"{BASE}/exports/airports?format=xlsx", headers=bearer(exporter)).content
+    response = client.post(f"{BASE}/imports", files=upload_files(content), headers=bearer(exporter))
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "preview_ready"
+    assert body["counts"] == {"total": 3, "added": 0, "updated": 0, "unchanged": 3, "skipped": 0, "conflicts": 0}
+    assert (body["changesSheetRows"], body["warnings"]) == (0, [])

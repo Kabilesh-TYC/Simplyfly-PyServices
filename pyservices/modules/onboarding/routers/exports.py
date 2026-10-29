@@ -51,9 +51,16 @@ def _filters(request: Request) -> dict[str, str]:
 
 def _download(request: Request, session: Session, dataset: str, file_format: str, table: service.Table) -> Response:
     """Renders the file, records the ``exported`` access row and answers with the attachment."""
-    timezone = load_settings(session)["mailing.timezone"]
     content, media_type = service.render(table, file_format, dataset)
-    service.record_export(session, request.state.actor, dataset, file_format, len(table.rows), _filters(request))
+    return _send(request, session, dataset, file_format, content, media_type, len(table.rows))
+
+
+def _send(
+    request: Request, session: Session, dataset: str, file_format: str, content: bytes, media_type: str, row_count: int
+) -> Response:
+    """Records the ``exported`` access row and answers with the attachment."""
+    timezone = load_settings(session)["mailing.timezone"]
+    service.record_export(session, request.state.actor, dataset, file_format, row_count, _filters(request))
     name = service.file_name(dataset, clock.utcnow(), timezone, service.EXTENSIONS[file_format])
     headers = {"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"}
     return Response(content=content, media_type=media_type, headers=headers)
@@ -63,11 +70,15 @@ def _download(request: Request, session: Session, dataset: str, file_format: str
 def export_airports(
     request: Request, session: DbSession, user: Exporter, filters: airports_router.Filters, format: Format
 ) -> Response:
-    """The filters of §7.1, in the list's default order (``icaoCode``)."""
+    """The filters of §7.1. CSV: the list's columns in its default order (``icaoCode``). XLSX: the master list's
+    layout (B87), which the import reads back."""
     settings, now = load_settings(session), clock.utcnow()
     count = airport_service.list_airports(session, filters, "icaoCode", 1, 1, settings, now).total
     service.check_row_count(count)
     page = airport_service.list_airports(session, filters, "icaoCode", 1, max(count, 1), settings, now)
+    if format == "xlsx":
+        content = service.master_list_xlsx(session, [item.id for item in page.items])
+        return _send(request, session, "airports", format, content, service.XLSX, len(page.items))
     return _download(request, session, "airports", format, service.table_of(AirportListItem, page.items))
 
 

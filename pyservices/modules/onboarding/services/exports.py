@@ -18,6 +18,7 @@ from typing import Any, Union, get_args, get_origin
 
 from msoffcrypto.format.ooxml import OOXMLFile
 from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,6 +32,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswer,
     OnboardingAnswerSet,
     OnboardingBankValidation,
+    OnboardingRecipient,
 )
 from pyservices.modules.onboarding.services.answers import (
     ANSWER_KEYS,
@@ -232,6 +234,112 @@ def answers_table(session: Session) -> Table:
         ]
         rows.append(row)
     return Table(headers, rows)
+
+
+# --- The airports dataset as the master list (B87) -------------------------------------------------------------------
+
+MASTER_SHEET = "Airports & Landing Strips"  # the import's sheet format 2026-10-v1 (§19.2)
+MASTER_TITLE = "MASTER DATABASE OF INDIAN AIRPORTS & LANDING STRIPS"
+# (header, width): the import's columns, then the other recipients (read only; the import ignores that column)
+MASTER_COLUMNS = (
+    ("Serial Number", 15),
+    ("ICAO Code", 14),
+    ("IATA Code", 12),
+    ("Airport Name", 45),
+    ("Name of Airport Operator", 48),
+    ("State in which airport is located", 30),
+    ("City in which the airport is located", 28),
+    ("Email ID of APD", 32),
+    ("Email ID of Terminal Manager", 35),
+    ("Email ID of Other Recipients", 35),
+)
+MASTER_CENTRED = 3  # Serial Number, ICAO and IATA are centred; the rest left-aligned
+NO_IATA_TEXT = "None"  # as the master list writes it; the import reads it as no IATA
+_LINE = Side(style="thin", color="FFD3D3D3")
+_BORDER = Border(left=_LINE, right=_LINE, top=_LINE, bottom=_LINE)
+
+
+def _master_emails(session: Session, airport_ids: Sequence[str]) -> dict[tuple[str, str], list[str]]:
+    """(airport id, designation) -> the live recipients' addresses with ``mail_role <> 'none'`` (the sets the import
+    compares, B28), oldest first."""
+    found: dict[tuple[str, str], list[str]] = {}
+    for start in range(0, len(airport_ids), 1000):
+        rows = session.execute(
+            select(OnboardingRecipient.airport_id, OnboardingRecipient.designation, OnboardingRecipient.email)
+            .where(
+                OnboardingRecipient.airport_id.in_(airport_ids[start : start + 1000]),
+                OnboardingRecipient.deleted_at.is_(None),
+                OnboardingRecipient.mail_role != "none",
+            )
+            .order_by(OnboardingRecipient.id)
+        ).all()
+        for airport_id, designation, email in rows:
+            found.setdefault((airport_id, designation), []).append(email)
+    return found
+
+
+def master_list_xlsx(session: Session, airport_ids: Sequence[str]) -> bytes:
+    """B87: §20.1 ``airports`` as XLSX in the master list's layout, so it can be edited and imported again: a merged
+    title row, the headers on row 2 (frozen, with a filter), one row per airport by state then name. No IATA ->
+    ``None``; an airport without APD or terminal manager addresses gets its not-contactable reason in both columns.
+    No Changes sheet, so importing the file back records nothing."""
+    airports: list[OnboardingAirport] = []
+    for start in range(0, len(airport_ids), 1000):
+        chunk = airport_ids[start : start + 1000]
+        airports += session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(chunk)))
+    airports.sort(
+        key=lambda airport: ((airport.state or "").casefold(), (airport.name or "").casefold(), airport.icao_code)
+    )
+    emails = _master_emails(session, [airport.id for airport in airports])
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = MASTER_SHEET
+    last = len(MASTER_COLUMNS)
+    sheet.append([MASTER_TITLE])
+    sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last)
+    sheet.append([header for header, _ in MASTER_COLUMNS])
+    for serial, airport in enumerate(airports, 1):
+        apd = emails.get((airport.id, "apd"), [])
+        manager = emails.get((airport.id, "terminal_manager"), [])
+        reason = None if apd or manager else airport.not_contactable_reason
+        row = [
+            serial,
+            airport.icao_code,
+            airport.iata_code or NO_IATA_TEXT,
+            airport.name,
+            airport.operator_name,
+            airport.state,
+            airport.city,
+            apd or reason,
+            manager or reason,
+            emails.get((airport.id, "other"), []) or None,
+        ]
+        sheet.append([safe_cell(value) for value in row])
+
+    title = sheet.cell(1, 1)
+    title.font = Font(bold=True, size=12)
+    title.fill = PatternFill("solid", fgColor="FFD9E1F2")
+    title.alignment = Alignment(horizontal="center", vertical="center")
+    sheet.row_dimensions[1].height = 25
+    sheet.row_dimensions[2].height = 28
+    for column, (_, width) in enumerate(MASTER_COLUMNS, 1):
+        header = sheet.cell(2, column)
+        sheet.column_dimensions[header.column_letter].width = width
+        header.font = Font(bold=True, color="FFFFFFFF")
+        header.fill = PatternFill("solid", fgColor="FF2F5597")
+        header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        header.border = _BORDER
+    for cells in sheet.iter_rows(min_row=3, max_row=sheet.max_row):
+        for cell in cells:
+            centred = cell.column <= MASTER_CENTRED
+            cell.alignment = Alignment(horizontal="center" if centred else "left", vertical="center", wrap_text=True)
+            cell.border = _BORDER
+    sheet.freeze_panes = "A3"
+    sheet.auto_filter.ref = f"A2:{sheet.cell(2, last).column_letter}{max(sheet.max_row, 2)}"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
 
 
 # --- Files and the access record -------------------------------------------------------------------------------------
