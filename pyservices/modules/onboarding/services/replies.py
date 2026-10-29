@@ -13,7 +13,7 @@ from datetime import date
 from typing import Any
 
 import nh3
-from sqlalchemy import func, select
+from sqlalchemy import case, func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock, crypto
@@ -33,6 +33,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingEmail,
     OnboardingInboundEmail,
     OnboardingInboxState,
+    OnboardingZohoSubmission,
 )
 from pyservices.modules.onboarding.schemas.common import AirportRef
 from pyservices.modules.onboarding.schemas.files import Attachment, AttachmentAssign
@@ -63,6 +64,9 @@ MATCH_STATUSES = ("matched", "unmatched", "ambiguous", "ignored")
 PROCESSING_STATUSES = ("received", "parsed", "answer_set_created", "failed", "ignored")
 KINDS = ("reply", "auto_reply", "bounce", "other")
 DEFAULT_MATCH_STATUSES = ("unmatched", "ambiguous")
+SOURCES = ("email", "web_form", "zoho_form")  # B88
+ZOHO_TO_MATCH = ("unmatched", "failed")  # §21a.4: the deliveries a person assigns
+REPLACED_NOTE = "replaced by a newer submission"  # A33, the system's note on a replaced form set
 SORTS = ("-receivedAt", "receivedAt")
 _REPLY_TOKEN_RE = re.compile(r"(\+onb-)[^@]*@", re.IGNORECASE)
 MASKED_TOKEN = r"\1••••@"
@@ -371,6 +375,75 @@ class ReplyFilters:
     from_address: str | None = None
     received_from: date | None = None
     received_to: date | None = None
+    source: tuple[str, ...] = SOURCES
+
+
+def zoho_match_status() -> Any:
+    """B88: a Zoho delivery's match status in the replies list: ``unmatched`` while a person must assign it
+    (``unmatched``, ``failed``: §21a.4), else ``matched`` (it has its airport)."""
+    return case(
+        (OnboardingZohoSubmission.status.in_(ZOHO_TO_MATCH), literal("unmatched")),
+        else_=literal("matched"),
+    )
+
+
+def _source_queries(filters: ReplyFilters, *, can_see_deleted: bool, timezone: str) -> list[Any]:
+    """B88: one ``(source, id, at)`` select per source the filters allow, each with the filters that apply to it.
+    ``kind`` and ``processingStatus`` are an email's only, so either one leaves the forms out; a form's ``from`` is the
+    address typed on it."""
+    start = clock.day_bounds_utc(filters.received_from, timezone)[0] if filters.received_from else None
+    end = clock.day_bounds_utc(filters.received_to, timezone)[1] if filters.received_to else None
+    address = filters.from_address.strip().lower() if filters.from_address is not None else None
+    deleted = select(OnboardingAirport.id).where(OnboardingAirport.deleted_at.is_not(None))
+
+    def common(at: Any, airport: Any, typed: Any) -> list[Any]:
+        conditions: list[Any] = []
+        if filters.airport_id is not None:
+            conditions.append(airport == filters.airport_id)
+        if address is not None:
+            conditions.append(typed == address)
+        if start is not None:
+            conditions.append(at >= start)
+        if end is not None:
+            conditions.append(at < end)
+        if not can_see_deleted:
+            conditions.append(airport.is_(None) | airport.not_in(deleted))
+        return conditions
+
+    queries = []
+    if "email" in filters.source:
+        table = OnboardingInboundEmail
+        conditions = [table.match_status.in_(filters.match_status)]
+        if filters.processing_status:
+            conditions.append(table.processing_status.in_(filters.processing_status))
+        if filters.kind:
+            conditions.append(table.kind.in_(filters.kind))
+        conditions += common(table.received_at, table.matched_airport_id, table.from_normalized)
+        queries.append(
+            select(literal("email").label("source"), table.id.label("id"), table.received_at.label("at")).where(
+                *conditions
+            )
+        )
+    if filters.kind or filters.processing_status:
+        return queries
+    if "web_form" in filters.source and "matched" in filters.match_status:
+        sets = OnboardingAnswerSet
+        at = func.coalesce(sets.submitted_at, sets.created_at)
+        queries.append(
+            select(literal("web_form").label("source"), sets.id.label("id"), at.label("at")).where(
+                sets.channel == "hosted_form",
+                *common(at, sets.airport_id, func.lower(func.trim(sets.submitted_by_email))),
+            )
+        )
+    if "zoho_form" in filters.source:
+        zoho = OnboardingZohoSubmission
+        queries.append(
+            select(literal("zoho_form").label("source"), zoho.id.label("id"), zoho.received_at.label("at")).where(
+                zoho_match_status().in_(filters.match_status),
+                *common(zoho.received_at, zoho.airport_id, func.lower(func.trim(zoho.submitted_by_email))),
+            )
+        )
+    return queries
 
 
 def list_replies(
@@ -383,30 +456,111 @@ def list_replies(
     can_see_deleted: bool,
     timezone: str,
 ) -> Page[ReplyListItem]:
-    """§14.1; replies matched to a deleted airport only for users with ``records.delete``; tie-breaker ``id``."""
-    table = OnboardingInboundEmail
-    conditions: list[Any] = [table.match_status.in_(filters.match_status)]
-    if filters.processing_status:
-        conditions.append(table.processing_status.in_(filters.processing_status))
-    if filters.kind:
-        conditions.append(table.kind.in_(filters.kind))
-    if filters.airport_id is not None:
-        conditions.append(table.matched_airport_id == filters.airport_id)
-    if filters.from_address is not None:
-        conditions.append(table.from_normalized == filters.from_address.strip().lower())
-    if filters.received_from is not None:
-        conditions.append(table.received_at >= clock.day_bounds_utc(filters.received_from, timezone)[0])
-    if filters.received_to is not None:
-        conditions.append(table.received_at < clock.day_bounds_utc(filters.received_to, timezone)[1])
-    if not can_see_deleted:
-        deleted = select(OnboardingAirport.id).where(OnboardingAirport.deleted_at.is_not(None))
-        conditions.append(table.matched_airport_id.is_(None) | table.matched_airport_id.not_in(deleted))
-    total = session.scalar(select(func.count()).select_from(table).where(*conditions))
-    order = table.received_at.desc() if sort.startswith("-") else table.received_at.asc()
-    rows = session.scalars(
-        select(table).where(*conditions).order_by(order, table.id).offset((page - 1) * limit).limit(limit)
+    """§14.1 with B88's forms; rows of a deleted airport only for users with ``records.delete``; newest (or oldest)
+    first across the sources, tie-breaker ``id``."""
+    queries = _source_queries(filters, can_see_deleted=can_see_deleted, timezone=timezone)
+    if not queries:
+        return Page[ReplyListItem].of([], total=0, page=page, limit=limit)
+    rows = (union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
+    total = session.scalar(select(func.count()).select_from(rows))
+    order = rows.c.at.desc() if sort.startswith("-") else rows.c.at.asc()
+    picked = session.execute(
+        select(rows.c.source, rows.c.id).order_by(order, rows.c.id).offset((page - 1) * limit).limit(limit)
     ).all()
-    return Page[ReplyListItem].of(reply_list_items(session, rows), total=total, page=page, limit=limit)
+    ids: dict[str, list[str]] = {source: [] for source in SOURCES}
+    for source, row_id in picked:
+        ids[source].append(row_id)
+    emails = session.scalars(select(OnboardingInboundEmail).where(OnboardingInboundEmail.id.in_(ids["email"]))).all()
+    built = {("email", item.id): item for item in reply_list_items(session, emails)}
+    built |= {("web_form", item.id): item for item in web_form_items(session, ids["web_form"])}
+    built |= {("zoho_form", item.id): item for item in zoho_items(session, ids["zoho_form"])}
+    return Page[ReplyListItem].of(
+        [built[(source, row_id)] for source, row_id in picked], total=total, page=page, limit=limit
+    )
+
+
+def _airport_refs(session: Session, airport_ids: set[str]) -> dict[str, AirportRef]:
+    return {
+        airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
+        for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
+    }
+
+
+def web_form_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
+    """B88: hosted form submissions (their ``hosted_form`` answer sets) as replies list rows."""
+    if not ids:
+        return []
+    sets = session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.id.in_(ids))).all()
+    airports = _airport_refs(session, {answer_set.airport_id for answer_set in sets})
+    counts = dict(
+        session.execute(
+            select(OnboardingAttachment.answer_set_id, func.count())
+            .where(OnboardingAttachment.answer_set_id.in_(ids))
+            .group_by(OnboardingAttachment.answer_set_id)
+        ).all()
+    )
+    return [
+        ReplyListItem(
+            id=answer_set.id,
+            source="web_form",
+            received_at=answer_set.submitted_at or answer_set.created_at,
+            kind=None,
+            from_address=answer_set.submitted_by_email,
+            from_name=None,
+            subject=None,
+            match_status="matched",
+            matched_by="token",  # the form link's token (§21)
+            airport=airports.get(answer_set.airport_id),
+            matched_email_id=answer_set.email_id,
+            processing_status=None,
+            answer_set_id=answer_set.id,
+            attachment_count=counts.get(answer_set.id, 0),
+            content_deleted=False,
+            replaced=answer_set.status == "rejected" and answer_set.review_note == REPLACED_NOTE,
+        )
+        for answer_set in sets
+    ]
+
+
+def zoho_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
+    """B88: Zoho Forms deliveries as replies list rows (§21a.2's fields that are not values)."""
+    if not ids:
+        return []
+    rows = session.scalars(select(OnboardingZohoSubmission).where(OnboardingZohoSubmission.id.in_(ids))).all()
+    airports = _airport_refs(session, {row.airport_id for row in rows if row.airport_id is not None})
+    set_ids = [row.answer_set_id for row in rows if row.answer_set_id is not None]
+    replaced = set(
+        session.scalars(
+            select(OnboardingAnswerSet.id).where(
+                OnboardingAnswerSet.id.in_(set_ids),
+                OnboardingAnswerSet.status == "rejected",
+                OnboardingAnswerSet.review_note == REPLACED_NOTE,
+            )
+        )
+    )
+    return [
+        ReplyListItem(
+            id=row.id,
+            source="zoho_form",
+            received_at=row.received_at,
+            kind=None,
+            from_address=row.submitted_by_email,
+            from_name=None,
+            subject=None,
+            match_status="unmatched" if row.status in ZOHO_TO_MATCH else "matched",
+            matched_by=row.matched_by,
+            airport=airports.get(row.airport_id) if row.airport_id is not None else None,
+            matched_email_id=row.email_id,
+            processing_status=None,
+            answer_set_id=row.answer_set_id,
+            attachment_count=len(row.files or []),
+            content_deleted=row.payload_deleted_at is not None and row.answer_set_id is None,  # moved, not gone
+            zoho_status=row.status,
+            zoho_error=row.error,
+            replaced=row.answer_set_id in replaced,
+        )
+        for row in rows
+    ]
 
 
 def visible_reply(session: Session, reply_id: str, *, can_see_deleted: bool) -> OnboardingInboundEmail:

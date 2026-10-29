@@ -56,9 +56,10 @@ def reply_filters(
     from_address: Annotated[str | None, Query(alias="from")] = None,
     received_from: Annotated[LocalDate | None, Query(alias="receivedFrom")] = None,
     received_to: Annotated[LocalDate | None, Query(alias="receivedTo")] = None,
+    source: str | None = None,
 ) -> service.ReplyFilters:
-    """The §14.1 query; ``matchStatus`` (default ``unmatched,ambiguous``), ``processingStatus`` and ``kind`` are comma
-    lists."""
+    """The §14.1 query; ``matchStatus`` (default ``unmatched,ambiguous``), ``processingStatus``, ``kind`` and
+    ``source`` (B88, default all three) are comma lists."""
     return service.ReplyFilters(
         match_status=comma_list("matchStatus", match_status, service.MATCH_STATUSES) or service.DEFAULT_MATCH_STATUSES,
         processing_status=comma_list("processingStatus", processing_status, service.PROCESSING_STATUSES),
@@ -67,6 +68,7 @@ def reply_filters(
         from_address=trimmed(from_address),
         received_from=received_from,
         received_to=received_to,
+        source=comma_list("source", source, service.SOURCES) or service.SOURCES,
     )
 
 

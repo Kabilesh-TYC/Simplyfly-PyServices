@@ -524,6 +524,83 @@ def test_list_and_detail(zclient: TestClient, admin: str, sent_email: Callable, 
     assert_error(zclient.get(f"{BASE}/zoho-submissions/{item['id']}"), 403, "forbidden")
 
 
+def test_forms_in_the_replies_list(
+    zclient: TestClient, admin: str, sent_email: Callable, data: Data, db_session: Session
+) -> None:
+    """B88: hosted form sets and Zoho deliveries are rows of GET /replies beside the emails; a delivery to assign is
+    under "to match" (and counted on the dashboard), the others are matched; email-only filters leave forms out."""
+    email = sent_email()
+    airport = db_session.get(OnboardingAirport, email.airport_id)
+    deliver(zclient, fields())  # created, then replaced by the next one (A33)
+    deliver(zclient, fields(ppr_mandatory="Yes"))
+    deliver(zclient, fields(ref="", ppr_mandatory="No"))  # unmatched
+    first, second, unmatched = rows(db_session)
+    web = data.answer_set(
+        airport,
+        channel="hosted_form",
+        parse_method="form",
+        submitted_at=NOW - timedelta(days=1),
+        submitted_by_email="Form@Example.com",
+    )
+    data.answer_set(airport)  # an email reply's set: listed as its email, not as a row of its own
+    data.commit()
+
+    def get(query: str = "") -> dict:
+        response = zclient.get(f"{BASE}/replies?{query}", headers=bearer(admin))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def ids(query: str = "") -> list[str]:
+        return [item["id"] for item in get(query)["items"]]
+
+    [item] = get()["items"]  # default: to match
+    assert (item["id"], item["source"], item["matchStatus"], item["zohoStatus"], item["zohoError"]) == (
+        unmatched.id,
+        "zoho_form",
+        "unmatched",
+        "unmatched",
+        "ref_missing",
+    )
+    assert (item["fromAddress"], item["kind"], item["processingStatus"], item["airport"], item["subject"]) == (
+        "apd@example.com",
+        None,
+        None,
+        None,
+        None,
+    )
+    matched = get("matchStatus=matched")
+    assert matched["total"] == 3
+    assert [item["id"] for item in matched["items"]] == [first.id, second.id, web.id]  # newest first, then id
+    old, new, form = matched["items"]
+    assert (old["replaced"], old["answerSetId"], old["airport"]["id"]) == (True, first.answer_set_id, airport.id)
+    assert (new["replaced"], new["matchedBy"], new["matchedEmailId"]) == (False, "ref", email.id)
+    assert (form["source"], form["answerSetId"], form["fromAddress"], form["matchedBy"], form["replaced"]) == (
+        "web_form",
+        web.id,
+        "Form@Example.com",
+        "token",
+        False,
+    )
+    assert ids("matchStatus=matched&source=web_form") == [web.id]
+    assert ids("matchStatus=matched,unmatched&source=zoho_form") == [first.id, second.id, unmatched.id]
+    assert ids("matchStatus=matched&from=%20form@example.com") == [web.id]
+    assert ids(f"matchStatus=matched,unmatched&airportId={airport.id}") == [first.id, second.id, web.id]
+    assert ids("matchStatus=matched&receivedTo=2026-10-15") == [web.id]
+    assert ids("matchStatus=matched,unmatched&kind=reply") == []  # email-only filters
+    assert ids("matchStatus=matched,unmatched&processingStatus=parsed") == []
+    assert ids("matchStatus=ignored") == []
+    assert_error(zclient.get(f"{BASE}/replies?source=fax", headers=bearer(admin)), 422, "validation_failed")
+    assert zclient.get(f"{BASE}/dashboard", headers=bearer(admin)).json()["replies"] == {"unmatched": 1}
+
+    zclient.post(
+        f"{BASE}/zoho-submissions/{unmatched.id}/assign",
+        json={"airportId": airport.id, "reason": "the airport's entry", "lockVersion": 1},
+        headers=bearer(admin),
+    )
+    assert ids() == []  # assigned: matched now
+    assert zclient.get(f"{BASE}/dashboard", headers=bearer(admin)).json()["replies"] == {"unmatched": 0}
+
+
 def test_assign_creates_the_answer_set(zclient: TestClient, admin: str, data: Data, db_session: Session) -> None:
     airport = data.airport()
     cycle = data.cycle(airport)

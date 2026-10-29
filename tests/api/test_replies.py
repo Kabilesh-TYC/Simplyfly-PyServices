@@ -30,6 +30,7 @@ MISSING_ID = "0192f0c4-2222-7000-8000-000000000001"
 TOKEN_ADDRESS = "desk+onb-0123456789abcdef0123@example.com"
 ITEM_KEYS = {
     "id",
+    "source",
     "receivedAt",
     "kind",
     "fromAddress",
@@ -43,6 +44,9 @@ ITEM_KEYS = {
     "answerSetId",
     "attachmentCount",
     "contentDeleted",
+    "zohoStatus",
+    "zohoError",
+    "replaced",
 }
 DETAIL_KEYS = ITEM_KEYS | {
     "toAddresses",
@@ -116,6 +120,7 @@ def test_list_replies(client: TestClient, admin: str, data: Data, store) -> None
     assert [item["id"] for item in body["items"]] == [ambiguous.id, unmatched.id]  # default: unmatched,ambiguous
     item = body["items"][1]
     assert set(item) == ITEM_KEYS
+    assert (item["source"], item["zohoStatus"], item["zohoError"], item["replaced"]) == ("email", None, None, False)
     assert (item["fromAddress"], item["subject"], item["attachmentCount"], item["airport"]) == (
         "Someone@Example.org",
         "first",

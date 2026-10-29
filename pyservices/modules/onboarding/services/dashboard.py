@@ -23,6 +23,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingInboundEmail,
     OnboardingInboxState,
     OnboardingRecipient,
+    OnboardingZohoSubmission,
 )
 from pyservices.modules.onboarding.options import ANSWER_SET_STATUSES, MATCH_STATUSES
 from pyservices.modules.onboarding.schemas.dashboard import (
@@ -44,6 +45,7 @@ from pyservices.modules.onboarding.schemas.dashboard import (
 from pyservices.modules.onboarding.services import mailing as mailing_rules
 from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.services.answers import WARNING_STATUSES
+from pyservices.modules.onboarding.services.replies import ZOHO_TO_MATCH
 
 MODULE = "onboarding"
 FAILED_WINDOW = timedelta(days=7)  # failedLast7Days: the last 7 x 24 h
@@ -247,7 +249,9 @@ def dashboard(
         airports=_airports(session),
         review=_review(session),
         replies=RepliesSummary(
+            # B88: with the Zoho deliveries a person must assign (§21a.4)
             unmatched=_count(session, select(func.count()).where(OnboardingInboundEmail.match_status.in_(UNMATCHED)))
+            + _count(session, select(func.count()).where(OnboardingZohoSubmission.status.in_(ZOHO_TO_MATCH)))
         ),
         inbox=_inbox(session),
         jobs=_jobs(session) if with_jobs else None,

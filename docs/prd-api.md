@@ -2,11 +2,19 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.43 (2026-10-29, decision B88; no schema change)
+
+- §14.1 `GET /replies` lists what airports send by every channel: inbound emails, hosted form submissions (their
+  `hosted_form` answer sets) and Zoho Forms deliveries (§21a), newest first together; new query `source`.
+- §4.8 `ReplyListItem`: `source`, `zohoStatus`, `zohoError`, `replaced`; `kind`, `fromAddress` and
+  `processingStatus` may be null (a form's row).
+- §6.1 `replies.unmatched` also counts the Zoho deliveries to assign (`unmatched`, `failed`).
 
 ### Changes in v2.3.42 (2026-10-29, decision B87; no schema change)
 
@@ -919,9 +927,12 @@ Attachment {
   deleteAfter: DateTime?, contentDeleted: bool, createdAt: DateTime, lockVersion: int
 }
 ReplyListItem {
-  id: Id, receivedAt: DateTime, kind: string, fromAddress: string, fromName: string?, subject: string?,
-  matchStatus: string, matchedBy: string?, airport: AirportRef?, matchedEmailId: Id?, processingStatus: string,
-  answerSetId: Id?, attachmentCount: int, contentDeleted: bool
+  id: Id, source: "email"|"web_form"|"zoho_form",        # B88: id of the inbound email, answer set or Zoho delivery
+  receivedAt: DateTime, kind: string?, fromAddress: string?, fromName: string?, subject: string?,
+  matchStatus: string, matchedBy: string?, airport: AirportRef?, matchedEmailId: Id?, processingStatus: string?,
+  answerSetId: Id?, attachmentCount: int, contentDeleted: bool,
+  zohoStatus: string?, zohoError: string?,                # B88: a Zoho delivery's status and error (§21a.2)
+  replaced: bool                                          # B88: a form's set replaced by a newer submission (A33)
 }
 ReplyDetail = ReplyListItem + {
   toAddresses: string[], ccAddresses: string[],           # "+onb-<token>" shown as "+onb-••••"
@@ -1074,7 +1085,7 @@ Dashboard {
              pausedAirports: int },
   airports: { total: int, byAnswerStatus: { neverAsked, awaitingAnswer, inReview, upToDate, noResponse, notContactable: int } },
   review: { needsReview: int, oldestSubmittedAt: DateTime?, bankWarnings: int, bankNoticesAwaitingApproval: int },
-  replies: { unmatched: int },                    # match_status IN ('unmatched','ambiguous')
+  replies: { unmatched: int },                    # match_status IN ('unmatched','ambiguous') + Zoho deliveries to assign (B88)
   inbox: { lastCheckAt: DateTime?, lastSuccessAt: DateTime?, consecutiveFailures: int },   # worst folder
   jobs: [{ job: string, lastRunAt: DateTime?, lastStatus: string? }],                      # omitted when not a confirmed superadmin
   superadmins: { awaitingConfirmation: int },                                               # omitted when not a confirmed superadmin (B44)
@@ -1777,6 +1788,22 @@ limit and the existing recipients still apply), with `kind: "reply"` it is read 
 Query `matchStatus` (comma list, default `unmatched,ambiguous`) · `processingStatus`, `kind` (comma lists) ·
 `airportId` · `from` (exact, compared normalised) · `receivedFrom`, `receivedTo` · `sort` = `-receivedAt` (default) |
 `receivedAt` · paging. **200** `Page<ReplyListItem>`.
+
+**B88 (v2.3.43): every way an airport answers.** The list also holds hosted form submissions and Zoho Forms
+deliveries, ordered with the emails by their time (a form set's `submittedAt`, a delivery's `receivedAt`; tie-breaker
+`id`). Query `source` (comma list of `email`, `web_form`, `zoho_form`; default all). Per source:
+
+- `email`: as above.
+- `web_form`: every `hosted_form` answer set, `matchStatus` `matched` (the form link's token, `matchedBy` `token`),
+  `answerSetId` the set itself, `fromAddress` its `submitted_by_email`, `replaced` when the system rejected it as
+  "replaced by a newer submission" (A33), `attachmentCount` its attachments.
+- `zoho_form`: every delivery; `matchStatus` `unmatched` while it is `unmatched` or `failed` (a person assigns it,
+  §21a.4), else `matched` (`answer_set_created`, `no_answers`); `matchedBy` `ref` / `admin`, `fromAddress` the typed
+  "Your email", `zohoStatus` / `zohoError` as §21a.2, `attachmentCount` its stored files, `contentDeleted` once its
+  payload is gone without an answer set (H4), `replaced` as for the form. Never a value of the payload.
+- Forms have no `kind`, `processingStatus` or `subject` (null): `kind` or `processingStatus` in the query leaves them
+  out. `from` compares a form's typed address normalised; `airportId`, `receivedFrom`/`receivedTo` and the deleted
+  airport rule apply to all. A form row opens its answer set (§11.3) or, without one, the delivery (§21a.3).
 
 ### 14.2 `GET /replies/{id}` → **200** `ReplyDetail`.
 

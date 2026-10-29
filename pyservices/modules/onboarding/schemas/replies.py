@@ -9,20 +9,29 @@ from pyservices.modules.onboarding.schemas.files import Attachment
 
 
 class ReplyListItem(CamelModel):
+    """B88: a row is an inbound email (``source`` ``email``), a hosted form submission (``web_form``: its answer set)
+    or a Zoho Forms delivery (``zoho_form``); ``kind`` and ``processingStatus`` are an email's only, ``fromAddress``
+    is a form's typed address (if any), ``zohoStatus`` / ``zohoError`` a Zoho delivery's (§21a.2), ``replaced`` a form
+    set replaced by a newer submission (A33)."""
+
     id: str
+    source: Literal["email", "web_form", "zoho_form"] = "email"
     received_at: DateTimeZ
-    kind: str
-    from_address: str
+    kind: str | None
+    from_address: str | None
     from_name: str | None
     subject: str | None
     match_status: str
     matched_by: str | None
     airport: AirportRef | None
     matched_email_id: str | None
-    processing_status: str
+    processing_status: str | None
     answer_set_id: str | None  # F15: the newest answer set created from the reply
     attachment_count: int
     content_deleted: bool
+    zoho_status: str | None = None
+    zoho_error: str | None = None
+    replaced: bool = False
 
 
 class AiCall(CamelModel):
