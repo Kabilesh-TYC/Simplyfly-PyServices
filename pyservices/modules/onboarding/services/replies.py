@@ -21,7 +21,7 @@ from pyservices.core.exceptions import FileContentDeleted, NotFound, WrongState
 from pyservices.core.history import Actor, ChangeRecorder
 from pyservices.core.http import HttpError, Page
 from pyservices.core.locking import bump, check_and_bump
-from pyservices.core.models.core import CoreAiCall, CoreFile
+from pyservices.core.models.core import CoreAiCall, CoreChangeSet, CoreFieldChange, CoreFile
 from pyservices.core.storage import FileService
 from pyservices.core.templates import html_to_text
 from pyservices.modules.onboarding import questions
@@ -44,6 +44,7 @@ from pyservices.modules.onboarding.schemas.replies import (
     ReplyAnswerSet,
     ReplyAssign,
     ReplyDetail,
+    ReplyIgnored,
     ReplyListItem,
     ReplyWarning,
     SkippedAttachment,
@@ -300,6 +301,27 @@ def _ai_call(session: Session, ai_call_id: str | None) -> AiCall | None:
     )
 
 
+def _ignored(session: Session, row: OnboardingInboundEmail, users: UserRefs) -> ReplyIgnored | None:
+    """B84: while the reply is ignored, the change set that ignored it (§14.6): the newest change of its
+    ``match_status`` to ``ignored``. None when it is not ignored (assign undoes it) or no such change exists."""
+    if row.match_status != "ignored":
+        return None
+    changes = session.execute(
+        select(CoreFieldChange.new_value, CoreChangeSet)
+        .join(CoreChangeSet, CoreChangeSet.id == CoreFieldChange.change_set_id)
+        .where(
+            CoreFieldChange.entity_type == INBOUND_EMAILS,
+            CoreFieldChange.entity_id == row.id,
+            CoreFieldChange.field == "match_status",
+        )
+        .order_by(CoreChangeSet.occurred_at.desc(), CoreFieldChange.id.desc())
+    ).all()
+    change_set = next((change_set for value, change_set in changes if value == "ignored"), None)
+    if change_set is None:
+        return None
+    return ReplyIgnored(reason=change_set.reason, at=change_set.occurred_at, by=users(change_set.actor_user_id))
+
+
 def reply_detail(session: Session, row: OnboardingInboundEmail, users: UserRefs) -> ReplyDetail:
     """§4.8 ``ReplyDetail``."""
     [item] = reply_list_items(session, [row])
@@ -335,6 +357,7 @@ def reply_detail(session: Session, row: OnboardingInboundEmail, users: UserRefs)
             for answer_set in answer_sets
         ],
         forward_result=ForwardResult.model_validate(row.forward_result) if row.forward_result else None,
+        ignored=_ignored(session, row, users),
         lock_version=row.lock_version,
     )
 

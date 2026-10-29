@@ -62,6 +62,14 @@ class ForwardResult(CamelModel):
     addresses: list[ForwardAddress]
 
 
+class ReplyIgnored(CamelModel):
+    """B84: the §14.6 change set that ignored the reply (``by`` null: the system)."""
+
+    reason: str | None
+    at: DateTimeZ
+    by: UserRef | None
+
+
 class ReplyDetail(ReplyListItem):
     """§4.8 ``ReplyDetail`` = ``ReplyListItem`` + these keys; ``+onb-<token>`` addresses shown as ``+onb-••••``."""
 
@@ -79,6 +87,7 @@ class ReplyDetail(ReplyListItem):
     skipped_attachments: list[SkippedAttachment]
     answer_sets: list[ReplyAnswerSet]
     forward_result: ForwardResult | None  # B66: forward requests only
+    ignored: ReplyIgnored | None  # B84: while ignored
     lock_version: int
 
 

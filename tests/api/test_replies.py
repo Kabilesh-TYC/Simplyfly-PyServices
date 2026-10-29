@@ -59,6 +59,7 @@ DETAIL_KEYS = ITEM_KEYS | {
     "skippedAttachments",
     "answerSets",
     "forwardResult",
+    "ignored",
     "lockVersion",
 }
 BODY_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
@@ -182,6 +183,7 @@ def test_reply_detail(client: TestClient, admin: str, data: Data, store) -> None
     assert body["ccAddresses"] == ["Desk+ONB-••••@example.com"]
     assert "0123456789abcdef0123" not in response.text
     assert body["matchedByUser"] == {"userId": admin, "name": "Asha Rao"}
+    assert body["ignored"] is None
     assert (body["matchedEmailId"], body["inReplyTo"], body["folder"]) == (
         email.id,
         email.message_id,
@@ -394,6 +396,10 @@ def test_ignore(client: TestClient, admin: str, grant: Callable, data: Data, db_
     assert_headers(response)
     assert set(response.json()) == DETAIL_KEYS
     assert (response.json()["matchStatus"], response.json()["processingStatus"]) == ("ignored", "ignored")
+    ignored = response.json()["ignored"]
+    assert (ignored["reason"], ignored["by"]) == ("Spam", {"userId": admin, "name": "Asha Rao"})
+    assert ignored["at"].endswith("Z")
+    assert client.get(f"{BASE}/replies/{row.id}", headers=bearer(admin)).json()["ignored"] == ignored
     [(change_set, rows)] = history(db_session, airport.id)
     assert (change_set.source, change_set.reason) == ("admin_edit", "Spam")
     assert [(r.field, r.old_value, r.new_value) for r in rows] == [
