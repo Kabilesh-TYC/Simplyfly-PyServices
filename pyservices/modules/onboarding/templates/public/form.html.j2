@@ -2,7 +2,11 @@
     labels and section intros come verbatim from questions.CURRENT. Bank values are never shown: an existing account is
     "Account ending 4321 — keep / replace" at most. static/public/form.js shows a question's contacts or files only on
     Yes (data-reveal-of) or hides them behind a "none" checkbox (data-none-of), adds and removes rows, checks the
-    inputs, uploads the files one by one, then posts the answers as JSON and shows the reference. -#}
+    inputs, uploads the files one by one, then posts the answers as JSON and shows the reference. B89: with
+    `manual` (a person's entry from the airport page, shown in a frame there) the page has no top bar or sender
+    field; it shows who enters the answers, the reply's files (a question each, and a preview), bank accounts kept
+    as they are without bank.reveal, a reason box per account whose holder name does not match, and the
+    affirmation. -#}
 {%- set FIELD = {
   "organizationName": ("Organization name", "text", "organization_name", 200, ""),
   "contactPerson": ("Contact person", "text", "contact_person", 150, ""),
@@ -36,6 +40,10 @@
 {% macro drop_box(question_key, multiple) -%}
 <label class="dropzone"><input type="file" class="sr-only" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}"{% if multiple %} multiple{% else %} data-account-file{% endif %}><span class="dz-icon" aria-hidden="true"></span><span class="dz-text">{% if multiple %}<strong>Choose files</strong> or drag them here{% else %}<strong>Choose a file</strong> or drag it here{% endif %}</span></label><ul class="file-list"></ul>
 {%- endmacro %}
+{#- B89: the reason a name mismatch is accepted (shown for a flagged account, or after the server asks) -#}
+{% macro ack_box(shown) -%}
+<label class="field wide ack{% if not shown %} hidden{% endif %}"><span>Reason the account holder's name is accepted (it does not match)</span><textarea data-ack maxlength="500" rows="2"></textarea></label>
+{%- endmacro %}
 {% macro cheque(question_key) -%}
 <div class="field wide file"><span>Cancelled cheque</span>{{ drop_box(question_key, multiple=false) }}<span class="file-hint">One PDF, PNG or JPEG, up to 5 MB</span></div>
 {%- endmacro %}
@@ -50,12 +58,14 @@
   <link rel="stylesheet" href="/api/v1/onboarding/public/static/form.css">
   <script src="/api/v1/onboarding/public/static/form.js" defer></script>
 </head>
-<body>
+<body{% if manual or state.startswith("manual_") %} class="manual"{% endif %}>
+{% if not (manual or state.startswith("manual_")) %}
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brand-mark"><img class="logo" src="/api/v1/onboarding/public/static/logo.png" alt="" width="32" height="32"><span class="brand">SIMPLYFLY</span></div>
   </div>
 </header>
+{% endif %}
 <main class="page">
 {% if state == "not_found" %}
   <section class="card message">
@@ -67,14 +77,47 @@
     <h1>This link has expired</h1>
     <p>Please reply to the email, or ask SIMPLYFLY.AERO for a new link.</p>
   </section>
+{% elif state.startswith("manual_") %}
+  {%- set MESSAGES = {
+    "manual_not_found": ("Form not found", "This link is not valid. Close it and choose Enter answers again."),
+    "manual_expired": ("This form has expired", "The form is open for 2 hours. Close it and choose Enter answers again."),
+    "manual_used": ("These answers are saved", "This form was already submitted. Close it to see the airport's answers."),
+    "manual_stale": ("The airport's answers changed", "Someone saved other answers for this airport after this form was opened. Close it and choose Enter answers again."),
+    "manual_forbidden": ("No access", "You can no longer enter answers. Ask a superadmin for review access."),
+  } %}
+  <section class="card message">
+    <h1>{{ MESSAGES[state][0] }}</h1>
+    <p>{{ MESSAGES[state][1] }}</p>
+  </section>
 {% else %}
   <section class="card title">
     <h1>{{ airport.name }} ({{ airport.icao_code }})</h1>
+    {% if manual %}
+    <p class="manual-note">You are entering these answers as <strong>{{ manual.by }}</strong>. Saving confirms them at once as the airport's current answers; anything left empty is cleared.</p>
+    {% if manual.reply %}<p class="muted reply-line">From the reply{% if manual.reply.from %} of {{ manual.reply.from }}{% endif %}, received {{ manual.reply.received }}{% if manual.reply.subject %}: “{{ manual.reply.subject }}”{% endif %}</p>{% endif %}
+    {% else %}
     <p class="muted">Every question is optional; leave out what does not apply.</p>
+    {% endif %}
     {#- B79: how many questions have an answer, kept up to date by form.js #}
     <div class="progress-line"><div class="progress" aria-hidden="true"><span class="progress-bar" data-progress></span></div><span class="answered" data-answered></span></div>
   </section>
-  <form id="onboarding-form" novalidate data-max-files="{{ max_files }}">
+  <form id="onboarding-form" novalidate data-max-files="{{ max_files }}"{% if manual %} data-manual data-parent-origin="{{ manual.parent_origin }}"{% endif %}>
+  {% if manual and manual.files %}
+    <section class="card reply-files">
+      <h2>Files from the reply</h2>
+      <p class="intro">Choose the question each file belongs to. A file without a question is kept with the answers too.</p>
+      <ul class="file-list">
+        {% for file in manual.files %}
+        {%- set listed = manual.options | map(attribute="value") | list %}
+        <li><span class="file-icon {{ file.kind or 'other' }}" aria-hidden="true"></span><span class="file-name">{{ file.name }}</span><span class="file-size" data-bytes="{{ file.size }}"></span>
+          {%- if file.previewable %}<button type="button" class="preview" data-reply-preview="{{ file.id }}">Preview</button>{% endif %}
+          <select data-reply-file="{{ file.id }}" aria-label="Question of {{ file.name }}"><option value="">No question</option>
+            {%- if file.value and file.value not in listed %}<option value="{{ file.value }}" selected>{{ file.value_label }}</option>{% endif %}
+            {%- for option in manual.options %}<option value="{{ option.value }}"{% if option.value == file.value %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
   {% for section in sections %}
     <section class="card">
       <h2>{{ section.title }}</h2>
@@ -122,8 +165,18 @@
         {% endif %}
         {% if question.bank_purpose %}
         <div class="list accounts" data-purpose="{{ question.bank_purpose }}" data-max="{{ question.max_accounts }}">
+          {%- set locked = manual and not manual.bank %}
           <div class="rows">
             {% for account in question.accounts %}
+            {%- set flagged = manual and (question.bank_purpose ~ ":" ~ account.position) in manual.flagged %}
+            {% if locked %}
+            {#- B89: without bank.reveal the account is kept as it is #}
+            <div class="account" data-position="{{ account.position }}" data-existing data-locked>
+              <p class="existing">{% if account.account_ending %}Account ending {{ account.account_ending }}{% else %}Existing account {{ account.position }}{% endif %} — kept (changing bank details needs bank access)</p>
+              <div class="choices hidden"><label><input type="radio" name="account-{{ question.bank_purpose }}-{{ account.position }}" value="keep" data-keep checked> Keep</label></div>
+              <div class="account-body"><div class="replace-only hidden"></div>{{ ack_box(flagged) }}</div>
+            </div>
+            {% else %}
             <div class="account" data-position="{{ account.position }}" data-existing>
               <p class="existing">{% if account.account_ending %}Account ending {{ account.account_ending }}{% else %}Existing account {{ account.position }}{% endif %} — keep / replace</p>
               <div class="choices">
@@ -134,36 +187,45 @@
               <div class="account-body">
                 <div class="replace-only hidden">{{ account_fields(question.fee_description) }}</div>
                 {% if question.attachments %}{{ cheque(question.key) }}{% endif %}
+                {% if manual %}{{ ack_box(flagged) }}{% endif %}
               </div>
             </div>
+            {% endif %}
             {% endfor %}
-            {% if not question.accounts %}
+            {% if not question.accounts and not locked %}
             <div class="account" data-position="1">
-              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}</div>
+              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}{% if manual %}{{ ack_box(false) }}{% endif %}</div>
             </div>
             {% endif %}
           </div>
+          {% if locked and not question.accounts %}<p class="muted">No account. Adding bank details needs bank access.</p>{% endif %}
           <template>
             <div class="account">
               <div class="account-head"><h3>Another account</h3><button type="button" class="remove" data-remove aria-label="Remove"></button></div>
-              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}</div>
+              <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}{% if manual %}{{ ack_box(false) }}{% endif %}</div>
             </div>
           </template>
-          <button type="button" class="add" data-add>+ Add account</button>
+          <button type="button" class="add{% if locked %} hidden{% endif %}" data-add>+ Add account</button>
         </div>
         {% endif %}
       </fieldset>
       {% endfor %}
     </section>
   {% endfor %}
+    {% if manual %}
+    <section class="card affirm-card">
+      <label class="affirm"><input type="checkbox" id="affirm"> I confirm these are the airport's answers as they sent them, and I have checked them.</label>
+    </section>
+    {% else %}
     <section class="card">
       <label class="field wide"><span>Your email ID (optional)</span><input type="email" id="submitted-by" maxlength="254" placeholder="name@example.com"></label>
     </section>
+    {% endif %}
     {#- B79: Submit, the answered count and the status line stay at the bottom of the screen while the form is in view #}
     <div class="footer-bar">
       <div class="footer-progress"><span class="answered" data-answered></span><div class="progress" aria-hidden="true"><span class="progress-bar" data-progress></span></div></div>
       <p id="form-status" class="status" role="status" aria-live="polite"></p>
-      <button type="submit" class="submit">Submit</button>
+      <button type="submit" class="submit">{% if manual %}Save and confirm{% else %}Submit{% endif %}</button>
     </div>
   </form>
 {% endif %}

@@ -2,7 +2,10 @@
 // hides them behind a "none" checkbox (data-none-of); a hidden part is not sent, which clears it (a hosted form set is
 // the airport's whole answer, B36). Adds and removes rows, checks the inputs, uploads the files one by one (§21.3),
 // then posts the answers as JSON (§21.4) and shows the reference. Errors are shown next to their input. Served from
-// 'self' only (Content-Security-Policy); no value is logged.
+// 'self' only (Content-Security-Policy); no value is logged. B89 (data-manual: a person's entry, framed by the airport
+// page): files can be previewed (an upload is sent first), the reply's files get a question each, an account whose
+// holder name does not match takes a reason, Save waits for the affirmation, and the saved answer set is passed to
+// the airport page (postMessage to data-parent-origin only).
 (function () {
   "use strict";
 
@@ -11,6 +14,9 @@
     return;
   }
   var base = window.location.pathname.replace(/\/+$/, "");
+  var manual = form.hasAttribute("data-manual");
+  var affirm = document.getElementById("affirm");
+  var sending = false;
   var statusLine = document.getElementById("form-status");
   var UPLOAD_TYPES = ["application/pdf", "image/png", "image/jpeg"];
   var UPLOAD_LIMIT = 5 * 1024 * 1024;
@@ -93,6 +99,9 @@
     form.querySelectorAll("[data-clear]").forEach(function (button) {
       button.classList.toggle("hidden", button.previousElementSibling.value === "");
     });
+    if (affirm) {
+      form.querySelector("button[type=submit]").disabled = sending || !affirm.checked;
+    }
     progress();
   }
 
@@ -488,7 +497,16 @@
       remove.className = "remove";
       remove.setAttribute("data-file-remove", String(index));
       remove.setAttribute("aria-label", "Remove " + file.name);
-      item.append(icon, name, bytes, remove);
+      item.append(icon, name, bytes);
+      if (manual) {
+        var look = document.createElement("button");
+        look.type = "button";
+        look.className = "preview";
+        look.setAttribute("data-file-preview", String(index));
+        look.textContent = "Preview";
+        item.appendChild(look);
+      }
+      item.appendChild(remove);
       list.appendChild(item);
     });
   }
@@ -502,6 +520,35 @@
       setFiles(input, list);
       clearErrors();
       refresh();
+    }
+  });
+
+  // B89: a preview opens in a new tab: a chosen file is uploaded first (the upload is reused on Save), a reply's
+  // file is served as it is. The tab is opened at the click, so the browser does not block it.
+  form.addEventListener("click", async function (event) {
+    var reply = event.target.closest("[data-reply-preview]");
+    if (reply) {
+      window.open(base + "/reply-files/" + reply.getAttribute("data-reply-preview"), "_blank", "noopener");
+      return;
+    }
+    var look = event.target.closest("[data-file-preview]");
+    if (!look) {
+      return;
+    }
+    var input = look.closest(".field").querySelector("input[type=file]");
+    var file = (picked.get(input) || [])[parseInt(look.getAttribute("data-file-preview"), 10)];
+    var tab = window.open("", "_blank");
+    try {
+      var reference = await upload(file, {});
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = base + "/files/" + reference.fileId;
+      }
+    } catch (error) {
+      if (tab) {
+        tab.close();
+      }
+      show(error.message, true);
     }
   });
 
@@ -603,6 +650,13 @@
       var problem = hidden(input) ? null : fileProblem(input);
       if (problem) {
         fail(input, problem);
+      }
+    });
+    // B89: a shown reason box needs a reason, unless its account is being replaced (the server checks the new one)
+    form.querySelectorAll("[data-ack]").forEach(function (box) {
+      var replace = box.closest(".account").querySelector("[data-replace]");
+      if (!hidden(box) && text(box) === null && !(replace && replace.checked)) {
+        fail(box, "Give the reason the account holder's name is accepted.");
       }
     });
     return problems;
@@ -711,6 +765,37 @@
     return result;
   }
 
+  // B89: the reply's files, each with the question chosen for it ("key", "key:position" or none)
+  function replyFiles() {
+    var result = [];
+    form.querySelectorAll("[data-reply-file]").forEach(function (select) {
+      var parts = select.value.split(":");
+      targets["replyFiles." + result.length] = select;
+      result.push({
+        attachmentId: select.getAttribute("data-reply-file"),
+        questionKey: parts[0] || null,
+        position: parts.length > 1 ? parseInt(parts[1], 10) : null,
+      });
+    });
+    return result;
+  }
+
+  // B89: the reasons given for accounts whose holder name does not match (accounts sent only)
+  function acknowledgements() {
+    var result = [];
+    form.querySelectorAll("[data-ack]").forEach(function (box) {
+      var account = box.closest(".account");
+      if (!hidden(box) && text(box) !== null && account.hasAttribute("data-sent")) {
+        result.push({
+          purpose: account.closest("[data-purpose]").getAttribute("data-purpose"),
+          position: parseInt(account.getAttribute("data-position"), 10),
+          reason: text(box),
+        });
+      }
+    });
+    return result;
+  }
+
   var uploaded = new Map(); // File → fileId: a second attempt after an error does not upload the same file again
 
   async function upload(file, reference) {
@@ -784,6 +869,7 @@
     }
     var button = form.querySelector("button[type=submit]");
     button.disabled = true;
+    sending = true;
     targets = {};
     try {
       var payload = {
@@ -792,7 +878,13 @@
         bankAccounts: bankAccounts(),
       };
       payload.files = await files();
-      payload.submittedByEmail = text(document.getElementById("submitted-by"));
+      if (manual) {
+        payload.affirmed = affirm.checked;
+        payload.replyFiles = replyFiles();
+        payload.bankMismatchAcks = acknowledgements();
+      } else {
+        payload.submittedByEmail = text(document.getElementById("submitted-by"));
+      }
       show("Sending…", false);
       var response = await fetch(base, {
         method: "POST",
@@ -802,28 +894,47 @@
       });
       var data = await response.json();
       if (response.status === 201) {
-        form.querySelectorAll("input, textarea, button").forEach(function (element) {
+        form.querySelectorAll("input, textarea, button, select").forEach(function (element) {
           element.disabled = true;
         });
+        if (manual) {
+          show("Saved and confirmed. Reference: " + data.reference + ". Opening the answers…", false);
+          var origin = form.getAttribute("data-parent-origin");
+          if (origin && window.parent !== window) {
+            window.parent.postMessage({ type: "onboarding-manual-entry-saved", answerSetId: data.answerSetId }, origin);
+          }
+          return;
+        }
         show("Thank you. Your answers were received. Reference: " + data.reference, false);
         return;
       }
       var details = data.details || [];
+      if (data.code === "mismatch_ack_required") {
+        details.forEach(function (detail) {
+          var account = targets[detail.field];
+          var box = account && account.querySelector(".ack");
+          if (box) {
+            box.classList.remove("hidden");
+          }
+        });
+      }
       var placed = showServerErrors(details);
       var message = data.message || "The answers could not be sent.";
       show(placed > 0 ? message + " See the fields marked in red." : message, true);
     } catch (error) {
       show(error.message || "The answers could not be sent.", true);
     }
+    sending = false;
     button.disabled = false;
+    refresh();
   });
 
   // The logo docks in the left margin once the top bar has scrolled out of view (form.css, wide screens only); the
   // footer slides up once the title card, which has its own answered count, has scrolled out of view
-  var topbar = document.querySelector(".topbar");
+  var topbar = document.querySelector(".topbar"); // none in a person's entry (B89)
   var title = document.querySelector(".card.title");
   function dock() {
-    document.body.classList.toggle("docked", window.scrollY > topbar.offsetHeight);
+    document.body.classList.toggle("docked", topbar !== null && window.scrollY > topbar.offsetHeight);
     document.body.classList.toggle("past-title", title.getBoundingClientRect().bottom < 0);
   }
   window.addEventListener("scroll", dock, { passive: true });
@@ -835,6 +946,9 @@
     note.className = "counter";
     box.insertAdjacentElement("afterend", note);
     counter(box);
+  });
+  form.querySelectorAll("[data-bytes]").forEach(function (node) {
+    node.textContent = size(parseInt(node.getAttribute("data-bytes"), 10));
   });
   refresh();
 })();

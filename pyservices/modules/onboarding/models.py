@@ -772,3 +772,40 @@ class OnboardingZohoSubmission(StandardColumns, Base):
     payload_delete_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     payload_deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     enc_key_id: Mapped[str | None] = mapped_column(Ascii(20), nullable=True)
+
+
+class OnboardingManualEntry(StandardColumns, Base):
+    """A single-use link to the hosted form for a person who enters an airport's answers (B89, migration ``0007``):
+    who opened it, the current answer set it was opened on, the reply it was typed from and the set it created."""
+
+    __tablename__ = "onboarding_manual_entries"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_onboarding_manual_entries_token"),
+        Index("ix_onboarding_manual_entries_airport", "airport_id", "created_at"),
+        Index("ix_onboarding_manual_entries_based_on", "based_on_answer_set_id", "airport_id"),
+        Index("ix_onboarding_manual_entries_inbound", "inbound_email_id"),
+        Index("ix_onboarding_manual_entries_answer_set", "answer_set_id", "airport_id"),
+        ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_ome_airport"),
+        ForeignKeyConstraint(
+            ["based_on_answer_set_id", "airport_id"],
+            ["onboarding_answer_sets.id", "onboarding_answer_sets.airport_id"],
+            name="fk_ome_based_on",
+        ),
+        ForeignKeyConstraint(["inbound_email_id"], ["onboarding_inbound_emails.id"], name="fk_ome_inbound"),
+        ForeignKeyConstraint(
+            ["answer_set_id", "airport_id"],
+            ["onboarding_answer_sets.id", "onboarding_answer_sets.airport_id"],
+            name="fk_ome_answer_set",
+        ),
+        Check("(used_at IS NULL) = (answer_set_id IS NULL)", "ck_ome_used_iff_answer_set"),
+    )
+
+    id: Mapped[str] = mapped_column(Id(), primary_key=True)
+    airport_id: Mapped[str] = mapped_column(Id(), nullable=False)
+    token_hash: Mapped[bytes] = mapped_column(mysql.BINARY(32), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    based_on_answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    inbound_email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)

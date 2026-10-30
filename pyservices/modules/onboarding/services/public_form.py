@@ -30,6 +30,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingAttachment,
     OnboardingCycle,
     OnboardingEmail,
+    OnboardingManualEntry,
 )
 from pyservices.modules.onboarding.routers.platform import build_meta
 from pyservices.modules.onboarding.schemas.answers import AnswerItem, Contact
@@ -82,8 +83,20 @@ CONTACT_FIELDS = {
 
 @dataclass(frozen=True)
 class FormContext:
-    email: OnboardingEmail
+    """The form's link: an email's (§21), or a person's entry from the airport page (``entry``, B89)."""
+
+    email: OnboardingEmail | None
     airport: OnboardingAirport
+    entry: OnboardingManualEntry | None = None
+
+    @property
+    def upload_id(self) -> str:
+        """The id the link's uploads are stored under (``form-uploads/<id>``)."""
+        return self.email.id if self.email is not None else self.entry.id  # type: ignore[union-attr]
+
+    @property
+    def expires_at(self) -> datetime:
+        return self.email.link_expires_at if self.email is not None else self.entry.expires_at  # type: ignore[union-attr]
 
 
 def _invalid(field: str, message: str) -> HttpError:
@@ -184,7 +197,7 @@ def form_data(session: Session, form: FormContext) -> PublicFormData:
         questions=meta.questions,
         prefill=prefill,
         bank_accounts=accounts,
-        expires_at=form.email.link_expires_at,
+        expires_at=form.expires_at,
     )
 
 
@@ -249,7 +262,8 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
         "sections": sections,
         "max_contacts": answer_service.MAX_CONTACTS,
         "max_files": MAX_FILES,
-        "expires_at": form.email.link_expires_at,
+        "expires_at": form.expires_at,
+        "manual": None,  # B89: the person's entry (services/manual_entry.py)
     }
 
 
@@ -275,8 +289,10 @@ def save_upload(
     session: Session, form: FormContext, files: FileService, filename: str, data: bytes, now: datetime
 ) -> str:
     """§21.3: PDF / PNG / JPEG by content (422), at most 5 MiB (413), at most 20 files per email (422); stored under
-    ``form-uploads/<email_id>`` and deleted after 1 day unless a submission uses it."""
-    session.get(OnboardingEmail, form.email.id, with_for_update=True, populate_existing=True)  # one upload at a time
+    ``form-uploads/<email_id>`` (an entry's: ``<entry_id>``, B89) and deleted after 1 day unless a submission uses
+    it."""
+    link = OnboardingEmail if form.email is not None else OnboardingManualEntry
+    session.get(link, form.upload_id, with_for_update=True, populate_existing=True)  # one upload at a time
     if len(data) > UPLOAD_LIMIT:
         raise FileTooLarge("the file is larger than 5 MiB")
     if sniff_content_type(data, filename) not in UPLOAD_TYPES:
@@ -284,7 +300,7 @@ def save_upload(
     used = session.scalar(
         select(func.count())
         .select_from(CoreFile)
-        .where(CoreFile.storage_key.contains(_upload_part(form.email.id), autoescape=True))
+        .where(CoreFile.storage_key.contains(_upload_part(form.upload_id), autoescape=True))
     )
     if used >= MAX_FILES:
         raise _invalid("file", f"at most {MAX_FILES} files per form")
@@ -293,7 +309,7 @@ def save_upload(
         purpose="attachment",
         filename=filename,
         data=data,
-        key_folder=upload_folder(form.email.id),
+        key_folder=upload_folder(form.upload_id),
         delete_after=now + UPLOAD_RETENTION,
     )
     return stored.id
@@ -316,7 +332,7 @@ def _checked_files(
         used = session.scalar(select(OnboardingAttachment.id).where(OnboardingAttachment.file_id == file_id))
         if (
             file is None
-            or not is_upload_of(file, form.email.id)
+            or not is_upload_of(file, form.upload_id)
             or file.content_deleted_at is not None
             or used is not None
             or file_id in seen
@@ -336,27 +352,30 @@ def _checked_files(
     return result
 
 
-def _submission(session: Session, body: FormSubmission, current_answer_set_id: str | None) -> Submission:
+def _submission(
+    session: Session, body: FormSubmission, current_answer_set_id: str | None, meta: Mapping[str, str] = FORM_META
+) -> Submission:
     """The body as a submission (§11.1 rules, 422 with the field's path); ``keepCurrent`` copies the current set's
-    account at that position. Every part sent is ``form`` / ``high``."""
+    account at that position. Every part sent gets ``meta``: ``form`` / ``high``, or ``admin`` / ``high`` for a
+    person's entry (B89)."""
     contacts = checked_contacts(body.contacts)
     entries = checked_bank(body.bank_accounts)
     submission = Submission()
     for item in body.answers or []:
         submission.answers[item.question_key] = item.value
         if item.value is not None:
-            submission.field_meta[item.question_key] = dict(FORM_META)
+            submission.field_meta[item.question_key] = dict(meta)
     for category, values in contacts.items():
         if values:
             submission.contacts[category] = values
-            submission.field_meta[f"contacts.{category}"] = dict(FORM_META)
+            submission.field_meta[f"contacts.{category}"] = dict(meta)
     for entry in entries:
         if entry.keep_current:
             source = answer_service._keep_current_source(session, entry, current_answer_set_id)
             submission.bank_accounts.append(BankValue(entry.purpose, entry.position, copy_of=source))
         else:
             submission.bank_accounts.append(BankValue(entry.purpose, entry.position, **entry.sent))
-        submission.field_meta[f"bank.{entry.purpose}.{entry.position}"] = dict(FORM_META)
+        submission.field_meta[f"bank.{entry.purpose}.{entry.position}"] = dict(meta)
     submission.bank_accounts.sort(key=lambda value: (answer_service.BANK_PURPOSES.index(value.purpose), value.position))
     return submission
 

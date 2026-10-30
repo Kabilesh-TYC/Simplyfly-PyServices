@@ -1,5 +1,6 @@
 """Group 7 — Answers and review (PRD API §11): the review queue, an answer set with its comparison, corrections,
-confirm, reject, an airport's current answers and sets, and admin edit."""
+confirm, reject, an airport's current answers and sets, and admin edit; the link for entering answers on the hosted
+form (§21b.1, B89)."""
 
 import uuid
 from typing import Annotated, Literal
@@ -38,9 +39,12 @@ from pyservices.modules.onboarding.schemas.answers import (
     AnswerSetUpdate,
 )
 from pyservices.modules.onboarding.schemas.common import LocalDate
+from pyservices.modules.onboarding.schemas.public_form import ManualEntryCreate, ManualEntryLink, ManualEntryReplies
 from pyservices.modules.onboarding.services import answers as service
+from pyservices.modules.onboarding.services import manual_entry
 from pyservices.modules.onboarding.services.airports import invalid, visible_airport
 from pyservices.modules.onboarding.services.mailing import load_settings
+from pyservices.modules.onboarding.services.replies import reply_list_items
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
@@ -199,6 +203,30 @@ def airport_answer_sets(
 ) -> AnswerSetItems:
     airport = visible_airport(session, str(airport_id), can_see_deleted=_can_see_deleted(request, session, user))
     return service.airport_answer_sets(session, airport, users)
+
+
+@router.get("/airports/{airport_id}/manual-entry/replies", response_model=ManualEntryReplies)
+def manual_entry_replies(airport_id: PathId, session: DbSession, user: Reviewer) -> ManualEntryReplies:
+    """§21b.1 (B89): the airport's replies whose answers are still to be entered (none confirmed from them yet)."""
+    rows = manual_entry.open_replies(session, str(airport_id))
+    return ManualEntryReplies(items=reply_list_items(session, rows))
+
+
+@router.post("/airports/{airport_id}/manual-entry", response_model=ManualEntryLink, status_code=201)
+def create_manual_entry(
+    airport_id: PathId, body: ManualEntryCreate, request: Request, session: DbSession, user: Reviewer
+) -> ManualEntryLink:
+    """§21b.1 (B89): a single-use link to the hosted form for entering the airport's answers by hand."""
+    inbound_email_id = str(body.inbound_email_id) if body.inbound_email_id is not None else None
+    url, expires_at = manual_entry.create_link(
+        session,
+        str(airport_id),
+        inbound_email_id,
+        user.user_id,
+        request.app.state.settings.public_base_url,
+        clock.utcnow(),
+    )
+    return ManualEntryLink(url=url, expires_at=expires_at)
 
 
 @router.post("/airports/{airport_id}/answer-sets", response_model=AnswerSet, status_code=201)

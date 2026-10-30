@@ -1,4 +1,4 @@
-"""Schema tests (PRD database §14.2 ``test_schema.py``): the 28 tables of §7–§9, the migration, refusals and UTC."""
+"""Schema tests (PRD database §14.2 ``test_schema.py``): the 29 tables of §7–§9, the migration, refusals and UTC."""
 
 import os
 import re
@@ -37,10 +37,11 @@ from pyservices.modules.onboarding.models import (
     OnboardingCycle,
     OnboardingEmail,
     OnboardingImport,
+    OnboardingManualEntry,
     OnboardingRecipient,
 )
 
-HEAD = "0006"  # 0006_attachment_bank_position (B78)
+HEAD = "0007"  # 0007_manual_entries (B89)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -332,6 +333,18 @@ ONBOARDING_CONSTRAINTS = {
         "ck_ozs_set_needs_airport",
         "ck_ozs_payload_key",
     },
+    "onboarding_manual_entries": {  # 0007 (B89)
+        "uq_onboarding_manual_entries_token",
+        "ix_onboarding_manual_entries_airport",
+        "ix_onboarding_manual_entries_based_on",
+        "ix_onboarding_manual_entries_inbound",
+        "ix_onboarding_manual_entries_answer_set",
+        "fk_ome_airport",
+        "fk_ome_based_on",
+        "fk_ome_inbound",
+        "fk_ome_answer_set",
+        "ck_ome_used_iff_answer_set",
+    },
 }
 CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS
 TABLES = set(CONSTRAINTS)
@@ -434,7 +447,7 @@ def _model_foreign_keys() -> set[tuple[str, str]]:
 
 
 def _assert_full_schema(connection, *extra_tables: str) -> None:
-    """All 28 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
+    """All 29 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
     assert _db_tables(connection) == TABLES | {VERSION_TABLE, *extra_tables}
     assert _db_foreign_keys(connection) == _model_foreign_keys()  # includes the four §9 keys
     assert _db_trigger_count(connection) == 6
@@ -444,8 +457,8 @@ def _assert_full_schema(connection, *extra_tables: str) -> None:
 # --- Tables, columns, constraints ----------------------------------------------------------------
 
 
-def test_28_tables_exist(test_engine: Engine):
-    assert len(TABLES) == 28
+def test_29_tables_exist(test_engine: Engine):
+    assert len(TABLES) == 29
     with test_engine.connect() as connection:
         _assert_full_schema(connection)
     assert set(Base.metadata.tables) == TABLES
@@ -770,6 +783,61 @@ def test_answers_followup_downgrade_refuses_while_used_then_round_trips(test_eng
             connection.execute(text("DELETE FROM onboarding_answer_sets WHERE id = :id"), {"id": answer_set_id})
             connection.execute(text("DELETE FROM onboarding_airports WHERE id = :id"), {"id": airport_id})
         command.upgrade(alembic_config, "head")
+
+
+def test_manual_entries_table_is_the_prd_ddl(alembic_config: Config):
+    """0007 (B89): the DDL of DB §8.18, verbatim."""
+    entries = ScriptDirectory.from_config(alembic_config).get_revision("0007").module
+    assert entries.down_revision == "0006"
+    assert entries.ENTRIES_TABLE in PRD_DATABASE.read_text(encoding="utf-8")
+
+
+def test_manual_entries_downgrade_refuses_while_used_then_round_trips(test_engine: Engine, alembic_config: Config):
+    airport_id, entry_id = new_id(), new_id()
+    try:
+        with test_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_airports (id, icao_code, name, operator_name, operator_type, state, city, "
+                    "atc_satco_applicable, email_contactable, is_active, source) VALUES (:id, 'VZZM', 'Test Airport', "
+                    "'Test Operator', 'private', 'Test State', 'Test City', FALSE, TRUE, TRUE, 'manual')"
+                ),
+                {"id": airport_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_manual_entries (id, airport_id, token_hash, user_id, expires_at) "
+                    "VALUES (:id, :airport, :hash, '7', UTC_TIMESTAMP(6))"
+                ),
+                {"id": entry_id, "airport": airport_id, "hash": b"m" * 32},
+            )
+        with pytest.raises(RuntimeError, match="manual entry links exist"):
+            command.downgrade(alembic_config, "0006")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_manual_entries WHERE id = :id"), {"id": entry_id})
+        command.downgrade(alembic_config, "0006")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0006"
+            assert "onboarding_manual_entries" not in _db_tables(connection)
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection)
+    finally:
+        with test_engine.begin() as connection:
+            if "onboarding_manual_entries" in _db_tables(connection):
+                connection.execute(text("DELETE FROM onboarding_manual_entries WHERE id = :id"), {"id": entry_id})
+            connection.execute(text("DELETE FROM onboarding_airports WHERE id = :id"), {"id": airport_id})
+        command.upgrade(alembic_config, "head")
+
+
+def test_manual_entry_used_iff_answer_set(db_session: Session):
+    airport = _airport("VZZN")
+    _add(db_session, airport)
+    now = clock.utcnow()
+    entry = OnboardingManualEntry(
+        id=new_id(), airport_id=airport.id, token_hash=b"n" * 32, user_id="7", expires_at=now, used_at=now
+    )
+    _assert_refused(db_session, entry, "ck_ome_used_iff_answer_set")
 
 
 # --- Refusals (onboarding part) -------------------------------------------------------------------

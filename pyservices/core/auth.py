@@ -14,6 +14,7 @@ from typing import Annotated
 import jwt
 from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from pyservices.core.config import Settings
 from pyservices.core.db import DbSession, get_engine
@@ -119,10 +120,23 @@ def current_user(request: Request, session: DbSession, node_admins: NodeAdmins) 
     user_id = payload.get("userId")
     if not isinstance(user_id, str) or payload.get("type") != "access":
         raise forbidden()
+    # 4.-5.
+    user = admin_user(session, node_admins, user_id)
+    if user is None:
+        raise forbidden()
+    # 6. AuthUser on request.state.user (the access log reads user_id), the Actor on request.state.actor.
+    request.state.user = user
+    request.state.actor = admin_actor(request, user)
+    return user
+
+
+def admin_user(session: Session, node_admins: NodeAdminDirectory, user_id: str) -> AuthUser | None:
+    """§3.2 steps 4-5 for ``user_id``: None without a live ``Admins`` row (0 or more than 1) with role admin or
+    superadmin. Also used where the user id comes from a stored record instead of a token (B89)."""
     # 4. A live Admins row (0 or more than 1 -> None) with role admin or superadmin.
     admin = node_admins.lookup_live(user_id)
     if admin is None or admin.role not in _ADMIN_ROLES:
-        raise forbidden()
+        return None
     # 5. A Node superadmin is a superadmin here only with an active core_superadmins row.
     confirmed = (
         session.scalar(
@@ -130,8 +144,7 @@ def current_user(request: Request, session: DbSession, node_admins: NodeAdmins) 
         )
         is not None
     )
-    # 6. AuthUser on request.state.user (the access log reads user_id), the Actor on request.state.actor.
-    user = AuthUser(
+    return AuthUser(
         user_id=user_id,
         first_name=admin.first_name,
         last_name=admin.last_name,
@@ -139,16 +152,18 @@ def current_user(request: Request, session: DbSession, node_admins: NodeAdmins) 
         node_role=admin.role,  # type: ignore[arg-type]  # checked against _ADMIN_ROLES above
         superadmin_confirmed=confirmed,
     )
-    request.state.user = user
-    request.state.actor = Actor(
+
+
+def admin_actor(request: Request, user: AuthUser) -> Actor:
+    """The change-history actor of ``user`` for this request."""
+    return Actor(
         type="admin",
-        user_id=user_id,
+        user_id=user.user_id,
         name=user.display_name,
         email=user.email,
         role=user.role,
         ip=request.client.host if request.client else None,
     )
-    return user
 
 
 CurrentUser = Annotated[AuthUser, Depends(current_user)]

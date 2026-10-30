@@ -58,6 +58,12 @@ UNGATED = {
     ("GET", "/public/forms/{token}/data"),
     ("POST", "/public/forms/{token}/files"),
     ("POST", "/public/forms/{token}"),
+    # B89: a person's entry; no login, its link's person is checked for view and answers.review on every request
+    ("GET", "/public/manual-entries/{token}"),
+    ("POST", "/public/manual-entries/{token}/files"),
+    ("GET", "/public/manual-entries/{token}/files/{file_id}"),
+    ("GET", "/public/manual-entries/{token}/reply-files/{attachment_id}"),
+    ("POST", "/public/manual-entries/{token}"),
     ("GET", "/public/static/{name}"),
 }
 

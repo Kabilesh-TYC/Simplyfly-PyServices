@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change; **2.3.13** = a cheque per bank account (B78), migration `0006` |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change; **2.3.13** = a cheque per bank account (B78), migration `0006`; **2.3.14** = answers entered on the hosted form by a person (B89), migration `0007` |
 | Status | Approved design — **build exactly as written** |
-| Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
+| Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73; 29 from `0007`, B89), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.14** (decision B89; migration `0007_manual_entries`): §8.18 new table `onboarding_manual_entries` — a single-use link to the hosted form for a person who enters an airport's answers from the airport page (API §21b): who opened it, the answer set it was opened on, the reply it was typed from and the answer set it created; the token only as its SHA-256 hash. `0007` downgrade refuses while the table has rows.
 
 **Changes in v2.3.13** (decision B78; migration `0006_attachment_bank_position`): §8.15 `onboarding_attachments.bank_position SMALLINT NULL` — for an attachment of a bank question (4.1-4.3), the position of the account it belongs to (1-3, 1-10 for `other_agency_fees`), else NULL; `ck_oat_bank_position`. `0006` downgrade drops the CHECK and the column (the positions are lost; the attachments stay on their question).
 
@@ -413,7 +415,7 @@ The convention is a fallback only; every constraint in this PRD has an explicit 
 explicit name (`ck_<table>_ck_…`), so CHECK names go through `conv()`: helper `Check(sql, name)` in
 `core/models/__init__.py` (B19). Import
 `pyservices.core.models.core` and `pyservices.modules.onboarding.models` in `migrations/env.py` so
-`target_metadata = Base.metadata` sees all 28 tables (27 of `0001`, one of `0004`).
+`target_metadata = Base.metadata` sees all 29 tables (27 of `0001`, one of `0004`, one of `0007`).
 
 **Models mirror the DDL exactly** (same columns, types, nullability, server defaults, generated columns via
 `Computed("…", persisted=True)`). Generated columns are never written by the application.
@@ -1509,6 +1511,48 @@ CREATE TABLE onboarding_zoho_submissions (
   `raw_payload_enc` keeps it), else deleted by the retention job after `payload_delete_after` (+180 days, H4).
 - A person's assign moves `lock_version` (D15); the webhook's own writes do not. Not soft-deleted (D9).
 
+### 8.18 `onboarding_manual_entries` (migration `0007`, B89)
+
+```sql
+CREATE TABLE onboarding_manual_entries (
+  id                      CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NOT NULL,
+  airport_id              CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NOT NULL,
+  token_hash              BINARY(32)     NOT NULL,
+  user_id                 VARCHAR(255)   NOT NULL,
+  based_on_answer_set_id  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  inbound_email_id        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  expires_at              DATETIME(6)    NOT NULL,
+  used_at                 DATETIME(6)    NULL,
+  answer_set_id           CHAR(36) CHARACTER SET ascii COLLATE ascii_bin           NULL,
+  created_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  created_by   VARCHAR(255) NULL,
+  updated_at   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  updated_by   VARCHAR(255) NULL,
+  lock_version INT          NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_onboarding_manual_entries_token (token_hash),
+  KEY ix_onboarding_manual_entries_airport (airport_id, created_at),
+  KEY ix_onboarding_manual_entries_based_on (based_on_answer_set_id, airport_id),
+  KEY ix_onboarding_manual_entries_inbound (inbound_email_id),
+  KEY ix_onboarding_manual_entries_answer_set (answer_set_id, airport_id),
+  CONSTRAINT fk_ome_airport FOREIGN KEY (airport_id) REFERENCES onboarding_airports (id),
+  CONSTRAINT fk_ome_based_on FOREIGN KEY (based_on_answer_set_id, airport_id) REFERENCES onboarding_answer_sets (id, airport_id),
+  CONSTRAINT fk_ome_inbound FOREIGN KEY (inbound_email_id) REFERENCES onboarding_inbound_emails (id),
+  CONSTRAINT fk_ome_answer_set FOREIGN KEY (answer_set_id, airport_id) REFERENCES onboarding_answer_sets (id, airport_id),
+  CONSTRAINT ck_ome_used_iff_answer_set CHECK ((used_at IS NULL) = (answer_set_id IS NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+```
+
+- One opening of the hosted form by a person from the airport page (API §21b): the link is single-use, lives 2 hours,
+  and its token is stored only as `token_hash` (SHA-256, like the email tokens). `user_id` = who opened it (a Node
+  `Admins.userId`; their permission is checked again on every request of the link).
+- `based_on_answer_set_id` = the airport's current answer set when the link was made: the form is pre-filled from it,
+  and a submission is refused (`stale`) once another set has become current. `inbound_email_id` = the reply the
+  answers are typed from (optional; matched to this airport when chosen).
+- `used_at` and `answer_set_id` are set together by the one successful submission (`ck_ome_used_iff_answer_set`);
+  a used or expired link is refused. Uploads of the link are stored under `form-uploads/<id>` (API §21.3 rules).
+- Not soft-deleted (D9); rows are kept as the record of who opened which entry.
+
 ## 9. DDL — circular foreign keys (after all tables)
 
 ```sql
@@ -2280,7 +2324,7 @@ applied anywhere but the test database until phase 3 is done.
 
 | File | Cases |
 |---|---|
-| `test_schema.py` | 28 tables exist (27 + `0004`, B73); for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 4 (positions 2 and 3 allowed, B20), a second live account at the same purpose and position (allowed once the first has `removed_at`), `removed_at` without `removed_by_user_id`, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
+| `test_schema.py` | 29 tables exist (27 + `0004`, B73, + `0007`, B89); for every table the column names/types/nullability equal the models (inspect + compare); every constraint name listed in §7–§9 exists; `alembic downgrade base` leaves no table; migrations set `lock_wait_timeout = 30` (B19); the fixture's leftover clean-up recovers a half-applied schema (B19); refusals: invalid ICAO (`vomm`, `VOM1`), invalid IATA, duplicate ICAO incl. soft-deleted, duplicate IATA, missing not-contactable reason, second open cycle, email pointing to another airport's cycle, request email without cycle, `current_answer_set_id` of another airport, second live recipient with the same normalised email (but allowed after soft delete), `hosted_form` + `rules`, confirmed without version, `slot_request` contact without email, `bank_aai_ans` position 4 (positions 2 and 3 allowed, B20), a second live account at the same purpose and position (allowed once the first has `removed_at`), `removed_at` without `removed_by_user_id`, sensitive field change with values, second queued manual job run (but a second scheduled one is fine), `onboarding.view` stored as false, `paused_until` without `pause_code`, attachment > 5 MiB, second open import, `based_on_answer_set_id` of another airport's set (B17); `phone_digits` of `+91 98-765 43210` is `919876543210`; `SELECT @@session.time_zone` is `+00:00` on a fresh connection |
 | `test_triggers.py` | UPDATE / DELETE on `core_change_sets` and `core_field_changes` fail with SQLSTATE 45000; secrets: update of values + key id works, update of `field_change_id` fails, delete fails |
 | `test_crypto.py` | round trip text/bytes; limit 31 accepts 31 bytes and rejects 32; `LIMIT_NAME` accepts a 200-character Devanagari name (600 bytes) and rejects 201 four-byte emoji (804 bytes); token sizes fit their columns at each limit (31→≤128, 319→≤512, 800→≤1200, 1024→≤1536 bytes); old key decrypts after rotation; `reencrypt` uses the new key; HMAC equal for `0012 3456`/`00123456` and `sbin…`/`SBIN…`, different for another IFSC, different with another key; `normalize_ifsc("SBIN000123")` raises; **B9:** `email_token` is the same for the same email id, purpose and key, differs per purpose, email id and key; form token is 43 URL-safe characters, reply token 20 lowercase hex characters |
 | `test_history.py` | lazy change set; `added`/`changed`/`removed` rows; no row when old == new; sensitive recipient email → secrets row, no plaintext in `core_field_changes`; actor snapshot; IP row only when `privacy.record_ip` true; restore recorder requires reason + restore_of; **B3:** `Actor(type="airport", email=…)` (or `name` / `user_id`) → `ValueError` and nothing written, `Actor(type="airport")` → `actor_user_id`/`actor_name`/`actor_email` NULL; `excel_description` / `excel_new_value` on `onboarding_airports` → sensitive (secrets row); **B5:** `diff()` of two answer-set snapshots (rule 7 paths) writes `changed` rows only for differing paths, `contacts.*` and `bank.*` sensitive, `answers.*` plain; **B12:** contacts recorded per field (`contacts.gha.2.email`); a 300-character Devanagari value is stored as UTF-8 (no `\u` escapes, ≤ 1024 bytes); a longer string is stored as `{"__truncated__": …}`; a 2000-byte list raises `ValueError`; `bank_status.bank_aai_ans.1` is **not** sensitive while `bank.bank_aai_ans.1.ifsc` is |
@@ -2305,7 +2349,7 @@ the first set); **B7** only carry-over results and results that draft a bank not
 The layer is accepted when, on a fresh local MySQL 8 (the `mysql:8.4` test container, B15; a local 8.0.16 or later
 is accepted for development):
 
-1. `uv run alembic upgrade head` (migrator user) creates exactly the 28 tables (27 + `0004`), 4 circular keys and 6 triggers of
+1. `uv run alembic upgrade head` (migrator user) creates exactly the 29 tables (27 + `0004` + `0007`), 4 circular keys and 6 triggers of
    §7–§9.1; `uv run alembic downgrade base` removes all of them.
 2. Every test of §14 passes; `uv run pytest` passes without `TEST_DATABASE_URL` too (db tests skipped).
 3. `uv run ruff check .` and `uv run ruff format --check .` pass.

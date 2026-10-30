@@ -3,19 +3,22 @@
 import uuid
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from pyservices.core.http import CamelModel, RequestModel
 from pyservices.core.validators import EmailAddress
 from pyservices.modules.onboarding.schemas.answers import (
+    ACK_REASON_MAX,
     AnswerInput,
     AnswerItem,
     BankInput,
+    BankPurpose,
     Contact,
     ContactsInput,
 )
 from pyservices.modules.onboarding.schemas.common import DateTimeZ
 from pyservices.modules.onboarding.schemas.platform import MetaQuestion
+from pyservices.modules.onboarding.schemas.replies import ReplyListItem
 
 MAX_FILES = 20  # §21.3 / §21.4: at most 20 files per email
 
@@ -78,5 +81,71 @@ class FormSubmission(RequestModel):
 
 
 class FormReceived(CamelModel):
+    reference: str
+    received_at: DateTimeZ
+
+
+# --- B89: answers entered by a person on the hosted form (§21b) ------------------------------------------------------
+
+
+class ManualEntryCreate(RequestModel):
+    """§21b.1: the reply the answers are typed from (optional; matched to this airport)."""
+
+    inbound_email_id: uuid.UUID | None = None
+
+
+class ManualEntryLink(CamelModel):
+    """§21b.1: the single-use link of the form (shown in a frame of the airport page)."""
+
+    url: str
+    expires_at: DateTimeZ
+
+
+class ManualEntryReplies(CamelModel):
+    """§21b.1: the airport's replies whose answers are still to be entered, newest first (at most 100)."""
+
+    items: list[ReplyListItem]
+
+
+class ReplyFileInput(RequestModel):
+    """A file of the reply and the question it answers (null: none); ``position`` only for a bank question."""
+
+    attachment_id: uuid.UUID
+    question_key: str | None = None
+    position: Annotated[int, Field(ge=1, le=10)] | None = None
+
+
+class AccountAckInput(RequestModel):
+    """The reason a name mismatch of the account at ``purpose`` / ``position`` is accepted (§11.5 step 4)."""
+
+    purpose: BankPurpose
+    position: Annotated[int, Field(ge=1, le=10)]
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=ACK_REASON_MAX)]
+
+
+class ManualSubmission(FormSubmission):
+    """§21b.4: the form's body (§21.4) without the sender's email (the reply's address is used), the affirmation, the
+    reply's files and acknowledgements of name mismatches."""
+
+    submitted_by_email: None = None
+    affirmed: bool
+    reply_files: Annotated[list[ReplyFileInput], Field(max_length=100)] | None = None
+    bank_mismatch_acks: list[AccountAckInput] | None = None
+
+    @model_validator(mode="after")
+    def _no_repeated_files(self) -> "ManualSubmission":
+        ids = [item.attachment_id for item in self.reply_files or []]
+        if len(ids) != len(set(ids)):
+            raise ValueError("each attachmentId at most once")
+        positions = [(item.purpose, item.position) for item in self.bank_mismatch_acks or []]
+        if len(positions) != len(set(positions)):
+            raise ValueError("each purpose and position at most once")
+        return self
+
+
+class ManualEntrySaved(CamelModel):
+    """§21b.4: the confirmed answer set."""
+
+    answer_set_id: str
     reference: str
     received_at: DateTimeZ

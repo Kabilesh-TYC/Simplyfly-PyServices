@@ -464,7 +464,8 @@ body {
   background: var(--blue);
 }
 
-.file-icon.pdf {
+.file-icon.pdf,
+.file-icon.other {
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
 }
@@ -943,4 +944,76 @@ body:not(.past-title):not(.has-status) .footer-bar {
     height: auto;
     clip: auto;
   }
+}
+
+/* B89: a person's entry, shown in a frame of the airport page (no top bar; the page scrolls inside the frame) */
+.manual .page {
+  padding-top: 0;
+}
+
+.manual-note {
+  margin: 6px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--navy);
+  font-size: 0.85rem;
+}
+
+.reply-line {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.file-list .preview {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--blue);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.file-list .preview:hover {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.reply-files .file-list li {
+  flex-wrap: wrap;
+  padding: 6px 8px 6px 12px;
+}
+
+.reply-files select {
+  flex: 0 1 260px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+}
+
+.ack textarea {
+  border-color: #f59e0b;
+}
+
+.affirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--label);
+}
+
+.affirm input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--blue);
 }
