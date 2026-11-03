@@ -263,6 +263,7 @@ BODY = {
         },
     ],
     "submittedByEmail": "director@example.org",
+    "affirmed": True,
 }
 
 
@@ -388,6 +389,7 @@ def test_files_per_account_and_earlier_cheques(
             {"fileId": first, "questionKey": "other_agency_fees", "position": 1},
             {"fileId": second, "questionKey": "other_agency_fees", "position": 2},
         ],
+        "affirmed": True,
     }
     response = client.post(f"{BASE}/public/forms/{token}", json=body)
     assert response.status_code == 201, response.text
@@ -423,10 +425,25 @@ def test_file_positions_refused(client: TestClient, form: Callable, blob_store: 
         ({"files": [{"fileId": own, "questionKey": "other_agency_fees", "position": 11}]}, "files.0.position"),
     ]
     for body, field in cases:
-        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=body), 422, "validation_failed")
+        sent = body | {"affirmed": True}  # past the confirmation (B91)
+        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=sent), 422, "validation_failed")
         assert [detail["field"] for detail in response["details"]] == [field], body
-    body = account | {"files": [{"fileId": own, "questionKey": "bank_aai_ans", "position": 1}]}
+    body = account | {"files": [{"fileId": own, "questionKey": "bank_aai_ans", "position": 1}], "affirmed": True}
     assert client.post(f"{BASE}/public/forms/{token}", json=body).status_code == 201
+
+
+def test_affirmation_required(client: TestClient, form: Callable, db_session: Session) -> None:
+    """B91: the sender confirms the answers in the form's dialog; without it, nothing is saved."""
+    _, token = form()
+    page = client.get(f"{BASE}/public/forms/{token}").text
+    assert 'id="affirm-dialog"' in page and "correct and complete to the best of my knowledge" in page
+    assert 'id="thanks"' in page and "Thank you" in page  # B92: shown once the answers are received
+    body = {"answers": [{"questionKey": "ppr_mandatory", "value": True}]}
+    for sent in (body, body | {"affirmed": False}):
+        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=sent), 422, "validation_failed")
+        assert [detail["field"] for detail in response["details"]] == ["affirmed"]
+    assert db_session.scalars(select(OnboardingAnswerSet)).all() == []
+    assert client.post(f"{BASE}/public/forms/{token}", json=body | {"affirmed": True}).status_code == 201
 
 
 def test_earlier_cheque_not_shown_for_a_changed_account(
@@ -437,7 +454,10 @@ def test_earlier_cheque_not_shown_for_a_changed_account(
     data.attachment(current, question_key="bank_aai_ans", bank_position=1)
     email, token = form(airport)
     account = {"purpose": "bank_aai_ans", "position": 1, "accountNumber": "999988887777", "ifsc": "ABCD0123456"}
-    assert client.post(f"{BASE}/public/forms/{token}", json={"bankAccounts": [account]}).status_code == 201
+    assert (
+        client.post(f"{BASE}/public/forms/{token}", json={"bankAccounts": [account], "affirmed": True}).status_code
+        == 201
+    )
     db_session.expire_all()
     new = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == email.id)).one()
     [row] = db_session.scalars(
@@ -479,17 +499,20 @@ def test_submit_without_a_current_set_and_files_refused(
         ({"unknown": 1}, "unknown"),
     ]
     for body, field in cases:
-        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=body), 422, "validation_failed")
+        sent = body | {"affirmed": True}  # past the confirmation (B91)
+        response = assert_error(client.post(f"{BASE}/public/forms/{token}", json=sent), 422, "validation_failed")
         assert [detail["field"] for detail in response["details"]] == [field], body
     assert db_session.scalars(select(OnboardingAnswerSet)).all() == []
 
     # Used once, a file cannot be used again.
     response = client.post(
-        f"{BASE}/public/forms/{token}", json={"files": [{"fileId": own_file, "questionKey": "slot_format"}]}
+        f"{BASE}/public/forms/{token}",
+        json={"files": [{"fileId": own_file, "questionKey": "slot_format"}], "affirmed": True},
     )
     assert response.status_code == 201, response.text
     again = client.post(
-        f"{BASE}/public/forms/{token}", json={"files": [{"fileId": own_file, "questionKey": "slot_format"}]}
+        f"{BASE}/public/forms/{token}",
+        json={"files": [{"fileId": own_file, "questionKey": "slot_format"}], "affirmed": True},
     )
     assert [detail["field"] for detail in assert_error(again, 422, "validation_failed")["details"]] == [
         "files.0.fileId"

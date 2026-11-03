@@ -1,7 +1,8 @@
 """B89 — answers entered by a person on the hosted form (PRD API §21b): the link (§21b.1), the page in the admin app's
 frame (§21b.2), uploads and previews (§21b.3) and the submission confirmed at once (§21b.4): the person checked again
 on every request, the affirmation, the stale check, the reply's sets replaced and its files moved, bank details only
-with ``bank.reveal``, name mismatches kept or given a reason. Fake values and example.com addresses only."""
+with ``bank.reveal``, name mismatches kept or given a reason; B90: the cycle awaiting the airport's answer offered,
+answered and closed, and left open by answers not from an email. Fake values and example.com addresses only."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -47,15 +48,24 @@ def _frozen(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def link(client: TestClient, admin: str) -> Callable[..., str]:
-    """Opens the form for ``airport`` (as ``user``, from ``reply``); returns the link's path (no host)."""
+    """Opens the form for ``airport`` (as ``user``, from ``reply`` or for ``cycle``); returns the link's path (no
+    host)."""
 
-    def make(airport: OnboardingAirport, reply: OnboardingInboundEmail | None = None, user: str | None = None) -> str:
-        body = {"inboundEmailId": reply.id} if reply is not None else {}
+    def make(
+        airport: OnboardingAirport,
+        reply: OnboardingInboundEmail | None = None,
+        user: str | None = None,
+        cycle: OnboardingCycle | None = None,
+    ) -> str:
+        body = {"inboundEmailId": reply.id} if reply is not None else {"cycleId": cycle.id} if cycle is not None else {}
         response = client.post(f"{BASE}/airports/{airport.id}/manual-entry", json=body, headers=bearer(user or admin))
         assert response.status_code == 201, response.text
         return response.json()["url"].removeprefix("http://localhost:8000")
 
     return make
+
+
+KEEP = {"purpose": "bank_aai_ans", "position": 1, "keepCurrent": True}  # current_set's account
 
 
 def payload(**values) -> dict:
@@ -173,8 +183,9 @@ def test_page(client: TestClient, link: Callable, data: Data, db_session: Sessio
     assert "Manual Test Airport (VAME)" in html
     assert "as <strong>Asha Rao</strong>" in html
     assert "Our details" in html and "Files from the reply" in html and "slots.pdf" in html
-    assert 'id="affirm"' in html and "Save and confirm" in html
-    assert 'class="topbar"' not in html and "Your email ID" not in html
+    assert 'id="affirm-dialog"' in html and "Save and confirm" in html
+    assert "as they sent them, and I have checked them" in html
+    assert 'class="topbar"' not in html and "Your email ID" not in html and 'id="thanks"' not in html
     assert 'data-parent-origin="http://localhost:5174"' in html
     assert "Account ending 7890 — kept (changing bank details needs bank access)" in html  # no bank.reveal
 
@@ -364,3 +375,83 @@ def test_name_mismatch(
     assert response.status_code == 201, response.text
     [again] = accounts_of(db_session, response.json()["answerSetId"])
     assert again.mismatch_ack_reason == ack["reason"]
+
+
+# --- B90 The request the airport did not answer ----------------------------------------------------------------------
+
+
+def test_awaiting_cycle(client: TestClient, admin: str, data: Data, db_session: Session) -> None:
+    """Offered while it awaits the airport's answer; a link answers it, or comes from a reply, not both."""
+    airport = data.airport()
+    data.cycle(airport, status="closed")
+    cycle = data.cycle(airport)  # 2, revalidation
+    replies = f"{BASE}/airports/{airport.id}/manual-entry/replies"
+    response = client.get(replies, headers=bearer(admin))
+    assert response.status_code == 200, response.text
+    waiting = response.json()["awaitingCycle"]
+    assert (waiting["id"], waiting["cycleNumber"], waiting["purpose"]) == (cycle.id, 2, "revalidation")
+
+    create = f"{BASE}/airports/{airport.id}/manual-entry"
+    response = client.post(create, json={"cycleId": cycle.id}, headers=bearer(admin))
+    assert response.status_code == 201, response.text
+    entry = db_session.scalar(select(OnboardingManualEntry).where(OnboardingManualEntry.airport_id == airport.id))
+    assert (entry.cycle_id, entry.inbound_email_id) == (cycle.id, None)
+    reply = inbound(data, airport)
+    response = client.post(create, json={"cycleId": cycle.id, "inboundEmailId": reply.id}, headers=bearer(admin))
+    assert_error(response, 422, "validation_failed")
+    other_cycle = data.cycle(data.airport())
+    assert_error(client.post(create, json={"cycleId": other_cycle.id}, headers=bearer(admin)), 422, "validation_failed")
+
+    data.session.get(OnboardingCycle, cycle.id).status = "answer_received"  # an answer came in by another channel
+    data.commit()
+    assert client.get(replies, headers=bearer(admin)).json()["awaitingCycle"] is None
+    assert_error(client.post(create, json={"cycleId": cycle.id}, headers=bearer(admin)), 422, "validation_failed")
+
+
+def test_submit_for_the_request(client: TestClient, link: Callable, data: Data, db_session: Session) -> None:
+    airport = data.airport()
+    data.cycle(airport, status="closed")
+    cycle = data.cycle(airport)
+    current_set(db_session, airport)
+    path = link(airport, cycle=cycle)
+    page = client.get(path)
+    assert page.status_code == 200, page.text
+    assert "For the revalidation request of 07 Oct 2026 (cycle 2)" in page.text
+    response = client.post(path, json=payload(bankAccounts=[KEEP]))
+    assert response.status_code == 201, response.text
+    db_session.expire_all()
+    answer_set = db_session.get(OnboardingAnswerSet, response.json()["answerSetId"])
+    assert (answer_set.cycle_id, answer_set.inbound_email_id, answer_set.status) == (cycle.id, None, "confirmed")
+    cycle_row = db_session.get(OnboardingCycle, cycle.id)
+    assert (cycle_row.status, cycle_row.closing_answer_set_id) == ("closed", answer_set.id)
+
+
+def test_not_from_an_email_leaves_the_cycle_open(
+    client: TestClient, link: Callable, data: Data, db_session: Session
+) -> None:
+    airport = data.airport()
+    cycle = data.cycle(airport)
+    current_set(db_session, airport)
+    response = client.post(link(airport), json=payload(bankAccounts=[KEEP]))
+    assert response.status_code == 201, response.text
+    db_session.expire_all()
+    assert db_session.get(OnboardingAnswerSet, response.json()["answerSetId"]).cycle_id is None
+    cycle_row = db_session.get(OnboardingCycle, cycle.id)
+    assert (cycle_row.status, cycle_row.closing_answer_set_id) == ("awaiting_answer", None)  # reminders go on
+
+
+@pytest.mark.parametrize("status", ["answer_received", "cancelled"])
+def test_request_closed(client: TestClient, link: Callable, data: Data, db_session: Session, status: str) -> None:
+    """Refused once the cycle no longer awaits an answer after the form was opened: the page and the submission."""
+    airport = data.airport()
+    cycle = data.cycle(airport)
+    current_set(db_session, airport)
+    path = link(airport, cycle=cycle)
+    row = data.session.get(OnboardingCycle, cycle.id)
+    row.status = status
+    if status == "cancelled":
+        row.closed_at, row.cancel_reason = NOW, "test"
+    data.commit()
+    page = client.get(path)
+    assert page.status_code == 409 and "The request is no longer waiting" in page.text
+    assert_error(client.post(path, json=payload()), 409, "request_closed")

@@ -4,8 +4,9 @@
 // then posts the answers as JSON (§21.4) and shows the reference. Errors are shown next to their input. Served from
 // 'self' only (Content-Security-Policy); no value is logged. B89 (data-manual: a person's entry, framed by the airport
 // page): files can be previewed (an upload is sent first), the reply's files get a question each, an account whose
-// holder name does not match takes a reason, Save waits for the affirmation, and the saved answer set is passed to
-// the airport page (postMessage to data-parent-origin only).
+// holder name does not match takes a reason, and the saved answer set is passed to the airport page (postMessage to
+// data-parent-origin only). B91: on Submit (Save and confirm), once the inputs pass their checks, a dialog asks for
+// the affirmation; the answers are sent only after it is ticked and confirmed.
 (function () {
   "use strict";
 
@@ -15,8 +16,9 @@
   }
   var base = window.location.pathname.replace(/\/+$/, "");
   var manual = form.hasAttribute("data-manual");
+  var dialog = document.getElementById("affirm-dialog");
   var affirm = document.getElementById("affirm");
-  var sending = false;
+  var confirmButton = dialog.querySelector("[data-affirm-confirm]");
   var statusLine = document.getElementById("form-status");
   var UPLOAD_TYPES = ["application/pdf", "image/png", "image/jpeg"];
   var UPLOAD_LIMIT = 5 * 1024 * 1024;
@@ -99,9 +101,6 @@
     form.querySelectorAll("[data-clear]").forEach(function (button) {
       button.classList.toggle("hidden", button.previousElementSibling.value === "");
     });
-    if (affirm) {
-      form.querySelector("button[type=submit]").disabled = sending || !affirm.checked;
-    }
     progress();
   }
 
@@ -867,9 +866,27 @@
       }
       return;
     }
+    affirm.checked = false;
+    confirmButton.disabled = true;
+    dialog.showModal();
+  });
+
+  affirm.addEventListener("change", function () {
+    confirmButton.disabled = !affirm.checked;
+  });
+  dialog.querySelector("[data-affirm-cancel]").addEventListener("click", function () {
+    dialog.close();
+  });
+  confirmButton.addEventListener("click", function () {
+    if (affirm.checked) {
+      dialog.close();
+      send();
+    }
+  });
+
+  async function send() {
     var button = form.querySelector("button[type=submit]");
     button.disabled = true;
-    sending = true;
     targets = {};
     try {
       var payload = {
@@ -879,12 +896,12 @@
       };
       payload.files = await files();
       if (manual) {
-        payload.affirmed = affirm.checked;
         payload.replyFiles = replyFiles();
         payload.bankMismatchAcks = acknowledgements();
       } else {
         payload.submittedByEmail = text(document.getElementById("submitted-by"));
       }
+      payload.affirmed = affirm.checked;
       show("Sending…", false);
       var response = await fetch(base, {
         method: "POST",
@@ -905,7 +922,19 @@
           }
           return;
         }
-        show("Thank you. Your answers were received. Reference: " + data.reference, false);
+        // B92: the thank-you note replaces the form and its title card
+        var thanks = document.getElementById("thanks");
+        thanks.querySelector("[data-reference]").textContent = data.reference;
+        thanks.querySelector("[data-received]").textContent = new Date(data.receivedAt).toLocaleString("en-IN", {
+          dateStyle: "medium",
+          timeStyle: "short",
+          timeZone: "Asia/Kolkata",
+        }) + " IST";
+        form.classList.add("hidden");
+        title.classList.add("hidden");
+        thanks.classList.remove("hidden");
+        document.body.classList.remove("past-title");
+        window.scrollTo(0, 0);
         return;
       }
       var details = data.details || [];
@@ -924,10 +953,9 @@
     } catch (error) {
       show(error.message || "The answers could not be sent.", true);
     }
-    sending = false;
     button.disabled = false;
     refresh();
-  });
+  }
 
   // The logo docks in the left margin once the top bar has scrolled out of view (form.css, wide screens only); the
   // footer slides up once the title card, which has its own answered count, has scrolled out of view
@@ -938,6 +966,30 @@
     document.body.classList.toggle("past-title", title.getBoundingClientRect().bottom < 0);
   }
   window.addEventListener("scroll", dock, { passive: true });
+
+  // B90: in the airport page's frame, the scrollbars show only while anything scrolls (0.9 s after each scroll) or
+  // while the mouse is over the page, as in the admin app (form.css; marks on <html>, which Chrome repaints)
+  if (manual) {
+    var root = document.documentElement;
+    var idle;
+    window.addEventListener(
+      "scroll",
+      function () {
+        root.setAttribute("data-scrolling", "");
+        window.clearTimeout(idle);
+        idle = window.setTimeout(function () {
+          root.removeAttribute("data-scrolling");
+        }, 900);
+      },
+      { capture: true, passive: true },
+    );
+    root.addEventListener("pointerenter", function () {
+      root.setAttribute("data-pointer", "");
+    });
+    root.addEventListener("pointerleave", function () {
+      root.removeAttribute("data-pointer");
+    });
+  }
 
   dock();
   form.querySelectorAll("textarea").forEach(function (box) {

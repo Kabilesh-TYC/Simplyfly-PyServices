@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change; **2.3.13** = a cheque per bank account (B78), migration `0006`; **2.3.14** = answers entered on the hosted form by a person (B89), migration `0007` |
+| Version | 2.3 · 2026-10-07 · replaces PRD 2.1 (one DDL change: `fk_oas_based_on`); 2.2.1 = B0 pre-flight fixes, 2.2.2 = DB1 findings, 2.2.3 = connection pool and migration safety (DB2 review); **2.3** = several bank accounts for 4.1/4.2 (B20), DDL changes in `onboarding_answer_bank_accounts` only; **2.3.1** = DB4 review fixes (B21); **2.3.2** = DB5 build and review fixes (B22), no DDL change; **2.3.3** = DB-layer review fixes (B23), no DDL change; **2.3.4** = `view` grantable (B44), migration `0002`; **2.3.5** = AI defaults OpenAI (B51), no DDL change; **2.3.6** = request-bound Node lookups (B54), no DDL change; **2.3.7** = window edits store both keys (B63), no DDL change; **2.3.8** = forward to a colleague (B66), migration `0003`; **2.3.11** = follow-up on answers (B75), migration `0005`; **2.3.12** = default interval 60 days (B77), no DDL change; **2.3.13** = a cheque per bank account (B78), migration `0006`; **2.3.14** = answers entered on the hosted form by a person (B89), migration `0007`; **2.3.15** = a manual entry for the request the airport did not answer (B90), migration `0008` |
 | Status | Approved design — **build exactly as written** |
 | Scope | MySQL database `pyservices` (27 tables; 28 from migration `0004`, B73; 29 from `0007`, B89), users and grants, the first Alembic migration, history triggers, SQLAlchemy models, and the shared `core` services (time, ids, encryption, HMAC, masking, history, lock version, settings, permissions, Node admin lookup, file storage, job runner, superadmin CLI) |
 | Next | [`prd-api.md`](prd-api.md) builds the API and the worker on top of this |
 | Reasons | [`decisions.md`](decisions.md) (ids P, N, D, S, H; also A, B, E, V, O where cited). This document is self-contained: you do not need any other document to build it. |
+
+**Changes in v2.3.15** (decision B90; migration `0008_manual_entry_cycle`): §8.18 new column `onboarding_manual_entries.cycle_id` — the cycle awaiting the airport's answer that the entry answers (the airport answered outside email and the forms); `fk_ome_cycle` keeps it on the same airport, `ck_ome_one_source` allows a reply or a cycle, not both. `0008` downgrade drops the CHECK, the key and the column (the answer sets keep their cycle).
 
 **Changes in v2.3.14** (decision B89; migration `0007_manual_entries`): §8.18 new table `onboarding_manual_entries` — a single-use link to the hosted form for a person who enters an airport's answers from the airport page (API §21b): who opened it, the answer set it was opened on, the reply it was typed from and the answer set it created; the token only as its SHA-256 hash. `0007` downgrade refuses while the table has rows.
 
@@ -1511,7 +1513,7 @@ CREATE TABLE onboarding_zoho_submissions (
   `raw_payload_enc` keeps it), else deleted by the retention job after `payload_delete_after` (+180 days, H4).
 - A person's assign moves `lock_version` (D15); the webhook's own writes do not. Not soft-deleted (D9).
 
-### 8.18 `onboarding_manual_entries` (migration `0007`, B89)
+### 8.18 `onboarding_manual_entries` (migration `0007`, B89; `cycle_id` from `0008`, B90)
 
 ```sql
 CREATE TABLE onboarding_manual_entries (
@@ -1543,12 +1545,25 @@ CREATE TABLE onboarding_manual_entries (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ```
 
+Migration `0008` (B90):
+
+```sql
+ALTER TABLE onboarding_manual_entries
+  ADD COLUMN cycle_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER inbound_email_id,
+  ADD KEY ix_onboarding_manual_entries_cycle (cycle_id, airport_id),
+  ADD CONSTRAINT fk_ome_cycle FOREIGN KEY (cycle_id, airport_id) REFERENCES onboarding_cycles (id, airport_id),
+  ADD CONSTRAINT ck_ome_one_source CHECK (inbound_email_id IS NULL OR cycle_id IS NULL);
+```
+
 - One opening of the hosted form by a person from the airport page (API §21b): the link is single-use, lives 2 hours,
   and its token is stored only as `token_hash` (SHA-256, like the email tokens). `user_id` = who opened it (a Node
   `Admins.userId`; their permission is checked again on every request of the link).
 - `based_on_answer_set_id` = the airport's current answer set when the link was made: the form is pre-filled from it,
   and a submission is refused (`stale`) once another set has become current. `inbound_email_id` = the reply the
-  answers are typed from (optional; matched to this airport when chosen).
+  answers are typed from (optional; matched to this airport when chosen). `cycle_id` (B90) = the cycle awaiting the
+  airport's answer that the entry answers, when the airport answered outside email and the forms: the set is linked
+  to it and closes it. A reply or a cycle, not both (`ck_ome_one_source`); neither = not from an email, and the open
+  cycle stays open.
 - `used_at` and `answer_set_id` are set together by the one successful submission (`ck_ome_used_iff_answer_set`);
   a used or expired link is refused. Uploads of the link are stored under `form-uploads/<id>` (API §21.3 rules).
 - Not soft-deleted (D9); rows are kept as the record of who opened which entry.

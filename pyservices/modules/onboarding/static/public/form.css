@@ -165,6 +165,48 @@ body {
   color: var(--navy);
 }
 
+/* B92: the thank-you note shown in place of the form once the answers are received */
+.card.thanks {
+  margin-top: 32px;
+  padding: 36px 28px 30px;
+  text-align: center;
+}
+
+.thanks-mark {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: #dcfce7 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2316a34a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 28px no-repeat;
+}
+
+.card.thanks h1 {
+  font-size: 1.4rem;
+}
+
+.card.thanks p {
+  margin: 6px auto 0;
+  max-width: 460px;
+  color: var(--label);
+  line-height: 1.5;
+}
+
+.card.thanks .thanks-ref {
+  display: inline-block;
+  margin-top: 16px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--navy);
+  font-size: 0.9rem;
+}
+
+.card.thanks .muted {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 .question {
   border: 0;
   border-top: 1px solid var(--border);
@@ -948,6 +990,7 @@ body:not(.past-title):not(.has-status) .footer-bar {
 
 /* B89: a person's entry, shown in a frame of the airport page (no top bar; the page scrolls inside the frame) */
 .manual .page {
+  max-width: 1120px; /* the frame is wider than a phone or laptop window the airports use */
   padding-top: 0;
 }
 
@@ -1016,4 +1059,127 @@ body:not(.past-title):not(.has-status) .footer-bar {
   height: 16px;
   margin: 2px 0 0;
   accent-color: var(--blue);
+}
+
+/* B91: the confirmation asked on Submit (Save and confirm), both forms: a centred card over a dimmed page */
+.affirm-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 24px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 20px 50px rgb(15 23 42 / 0.25);
+}
+
+.affirm-dialog::backdrop {
+  background: rgb(15 23 42 / 0.45);
+}
+
+.affirm-dialog h2 {
+  margin: 0 0 14px;
+  color: var(--navy);
+  font-size: 1.1rem;
+}
+
+.affirm-dialog .affirm {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  line-height: 1.45;
+}
+
+.affirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.affirm-actions .submit {
+  min-width: 0;
+  padding: 9px 22px;
+}
+
+.affirm-actions .submit:disabled {
+  cursor: not-allowed;
+}
+
+.cancel {
+  padding: 9px 18px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--label);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cancel:hover {
+  background: var(--panel);
+}
+
+/*
+ * B90: in the airport page's frame, the admin app's slim scrollbars (its onboarding scrollbars.css, as on the Emails
+ * page): 8px, no arrows, a transparent track, a rounded thumb that shows only while anything scrolls or while the mouse
+ * is over the frame, darker on the thumb itself. Chrome paints the page's own scrollbar with <body>'s rules and does
+ * not repaint it on :hover, so form.js marks <html> instead: data-scrolling for 0.9 s after each scroll, data-pointer
+ * while the mouse is over the page. The page's track ends 12px from the top and bottom, clear of the frame's rounded
+ * corners (12px). Firefox gets scrollbar-color.
+ */
+.manual::-webkit-scrollbar,
+.manual ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.manual::-webkit-scrollbar-track,
+.manual ::-webkit-scrollbar-track,
+.manual::-webkit-scrollbar-corner,
+.manual ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.manual::-webkit-scrollbar-track {
+  margin: 12px 0;
+}
+
+.manual::-webkit-scrollbar-button,
+.manual ::-webkit-scrollbar-button {
+  display: none;
+}
+
+.manual::-webkit-scrollbar-thumb,
+.manual ::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: transparent;
+}
+
+html[data-scrolling] .manual::-webkit-scrollbar-thumb,
+html[data-scrolling] .manual ::-webkit-scrollbar-thumb,
+html[data-pointer] .manual::-webkit-scrollbar-thumb,
+.manual *:hover::-webkit-scrollbar-thumb {
+  background-color: rgb(100 116 139 / 0.45); /* slate-500 */
+}
+
+.manual::-webkit-scrollbar-thumb:hover,
+.manual ::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(71 85 105 / 0.65); /* slate-600 */
+}
+
+@supports (-moz-appearance: none) {
+  html:has(> body.manual),
+  .manual * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  html[data-scrolling]:has(> body.manual),
+  html[data-pointer]:has(> body.manual),
+  html[data-scrolling] .manual *,
+  .manual *:hover {
+    scrollbar-color: rgb(100 116 139 / 0.45) transparent;
+  }
 }

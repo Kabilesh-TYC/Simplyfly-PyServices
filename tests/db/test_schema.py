@@ -41,7 +41,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0007"  # 0007_manual_entries (B89)
+HEAD = "0008"  # 0008_manual_entry_cycle (B90)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -339,11 +339,14 @@ ONBOARDING_CONSTRAINTS = {
         "ix_onboarding_manual_entries_based_on",
         "ix_onboarding_manual_entries_inbound",
         "ix_onboarding_manual_entries_answer_set",
+        "ix_onboarding_manual_entries_cycle",  # 0008 (B90)
         "fk_ome_airport",
         "fk_ome_based_on",
         "fk_ome_inbound",
         "fk_ome_answer_set",
+        "fk_ome_cycle",  # 0008 (B90)
         "ck_ome_used_iff_answer_set",
+        "ck_ome_one_source",  # 0008 (B90)
     },
 }
 CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS
@@ -838,6 +841,30 @@ def test_manual_entry_used_iff_answer_set(db_session: Session):
         id=new_id(), airport_id=airport.id, token_hash=b"n" * 32, user_id="7", expires_at=now, used_at=now
     )
     _assert_refused(db_session, entry, "ck_ome_used_iff_answer_set")
+
+
+def test_manual_entry_cycle_is_the_prd_ddl(alembic_config: Config):
+    """0008 (B90): the ALTER of DB §8.18, verbatim; it follows 0007."""
+    module = ScriptDirectory.from_config(alembic_config).get_revision("0008").module
+    assert module.down_revision == "0007"
+    assert f"{module.ALTER};" in PRD_DATABASE.read_text(encoding="utf-8")
+
+
+def test_manual_entry_reply_or_cycle(db_session: Session):
+    """0008 (B90): a link is typed from a reply or answers a cycle, not both (the CHECK fires before the keys)."""
+    airport = _airport("VZZO")
+    cycle = _cycle(airport)
+    _add(db_session, airport, cycle)
+    entry = OnboardingManualEntry(
+        id=new_id(),
+        airport_id=airport.id,
+        token_hash=b"o" * 32,
+        user_id="7",
+        expires_at=clock.utcnow(),
+        inbound_email_id=new_id(),
+        cycle_id=cycle.id,
+    )
+    _assert_refused(db_session, entry, "ck_ome_one_source")
 
 
 # --- Refusals (onboarding part) -------------------------------------------------------------------

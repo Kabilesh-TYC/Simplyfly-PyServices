@@ -148,6 +148,7 @@ def test_ms9_demo(
         "answers": [{"questionKey": "ppr_mandatory", "value": True}],
         "contacts": {"aocc": [{"organizationName": "AOCC", "email": "aocc@example.com"}]},
         "submittedByEmail": "director@example.org",
+        "affirmed": True,
     }
     submitted = client.post(f"{BASE}/public/forms/{token}", json=body)
     assert submitted.status_code == 201, submitted.text

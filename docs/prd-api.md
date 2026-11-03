@@ -2,11 +2,29 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89); 2.3.45 = a manual entry for the request the airport did not answer (B90); 2.3.46 = the affirmation asked on submit (B91); 2.3.47 = the thank-you note (B92) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.47 (2026-10-30, decision B92; no schema change)
+
+- §21.4: on 201 the page replaces the form with a thank-you note (the airport, the reference, when received).
+
+### Changes in v2.3.46 (2026-10-30, decision B91; no schema change)
+
+- §21.4: the body takes `affirmed: bool` (true, else 422 `affirmed`, before any other effect): the airport confirms
+  its answers are correct and complete. The page asks for it in a dialog once the inputs pass their checks (§21b.2
+  likewise, with its own wording, instead of the card always shown).
+
+### Changes in v2.3.45 (2026-10-30, decision B90; migration `0008`, DB §8.18)
+
+- §21b.1: `GET …/manual-entry/replies` also returns `awaitingCycle` (the airport's open cycle while
+  `awaiting_answer`, else null); `POST …/manual-entry` takes `cycleId?` (that cycle; not with `inboundEmailId`).
+- §21b token lookup: a link for a cycle → 409 `request_closed` once the cycle no longer awaits an answer.
+- §21b.2: the page names the request; §21b.4: a set for the cycle is linked to it and closes it; answers from a
+  reply close the open cycle as before; answers from neither leave it open.
 
 ### Changes in v2.3.44 (2026-10-29, decision B89; migration `0007`, DB §8.18)
 
@@ -2318,9 +2336,16 @@ delete_after=now + 1 day)` (`purpose` ∈ `ck_cf_purpose`: `attachment`, `raw_em
 ### 21.4 `POST /public/forms/{token}` — submit
 
 Body `{ answers?: AnswerInput[], contacts?: ContactsInput, bankAccounts?: BankInput[], files?: [{ fileId: Id,
-questionKey: string, position?: int (1-10) }] (≤ 20), submittedByEmail?: Email }` (rules of §11.1; `files[].fileId`
+questionKey: string, position?: int (1-10) }] (≤ 20), submittedByEmail?: Email, affirmed: bool }` (rules of §11.1; `files[].fileId`
 must be under this email's `form-uploads/<email_id>/` prefix and unused, else 422; B78: `files[].position` only for a
 bank question and only of an account in `bankAccounts` (kept ones included), else 422 `files.<i>.position`).
+B91: `affirmed` true, else 422 `affirmed` ("confirm that these answers are correct and complete"), checked after the
+token and before the files and the effects; the page asks for it in a dialog on Submit, once its own checks pass
+("I confirm these answers are correct and complete to the best of my knowledge."), and sends nothing before it is
+ticked. It is kept in `raw_payload` only (no column: every set saved through §21.4 from v2.3.46 on was confirmed).
+B92: on 201 the page hides the form and its title card and shows a thank-you note: "Thank you", the airport, the
+`reference` and `receivedAt` (Asia/Kolkata), and that the link can be used again to send changed answers. Not on
+§21b (the airport page takes over there).
 **Effects (one transaction):**
 1. Earlier `needs_review` sets of this airport with channel `hosted_form` → `rejected`, note `replaced by a newer
    submission`, reviewer NULL (system).
@@ -2438,27 +2463,33 @@ its person again** (`user_id`): a live Node `Admins` row with role admin or supe
 `answers.review` (403 otherwise; the page shows "No access"). Token lookup (every endpoint under
 `/public/manual-entries/{token}`): the token shape as §21 (404 before hashing); `token_hash(token)` =
 `token_hash` of a row, else 404; airport deleted → 404; `used_at` set → 410 `link_used`; `expires_at <= now` → 410
-`link_expired`; the airport's `current_answer_set_id` ≠ the row's `based_on_answer_set_id` → 409 `stale`.
+`link_expired`; the airport's `current_answer_set_id` ≠ the row's `based_on_answer_set_id` → 409 `stale`; a row
+with `cycle_id` (B90) whose cycle is no longer the airport's open cycle in `awaiting_answer` → 409 `request_closed`
+(checked again under the cycle's lock on submit).
 
 ### 21b.1 `GET /airports/{id}/manual-entry/replies`, `POST /airports/{id}/manual-entry` — `answers.review`
 
 **Open replies** (the only ones the answers may be copied from): `match_status = 'matched'` to this airport, `kind`
 `reply`, `auto_reply` or `other` (a bounce or a forward request is not a reply), `content_deleted_at IS NULL` (the
 person reads the email first) and **no answer set from it `confirmed`** (its answers were taken in already; a set
-waiting for review or rejected leaves it open). `GET …/manual-entry/replies` → **200** `{ items: ReplyListItem[] }`,
-newest first, at most 100; 404 for an unknown or deleted airport. The frontend shows the chosen reply (§14.2, §14.3
-text, its files with previews) before the form opens, and folded above the form.
+waiting for review or rejected leaves it open). **Awaiting cycle** (B90): the airport's open cycle while its status
+is `awaiting_answer` (no answer came in by email, the hosted form or Zoho). `GET …/manual-entry/replies` → **200**
+`{ items: ReplyListItem[], awaitingCycle: Cycle | null }`, items newest first, at most 100; 404 for an unknown or
+deleted airport. The frontend offers the awaiting cycle first and shows the chosen reply (§14.2, §14.3 text, its
+files with previews), or the cycle's emails (§9.5), before the form opens, and folded above the form.
 
-`POST` body `{ inboundEmailId?: Id }`: an open reply, else 422 `inboundEmailId`.
+`POST` body `{ inboundEmailId?: Id, cycleId?: Id }`, not both (422): an open reply, else 422 `inboundEmailId`; the
+awaiting cycle, else 422 `cycleId`.
 404 for an unknown or deleted airport. A new row: `token_hash` of a random token (`secrets.token_urlsafe(32)`, 43
-characters), `user_id`, `based_on_answer_set_id` = the airport's current set, `inbound_email_id`, `expires_at =
+characters), `user_id`, `based_on_answer_set_id` = the airport's current set, `inbound_email_id`, `cycle_id`, `expires_at =
 now + 2 hours`. **201** `{ url: PUBLIC_BASE_URL + "/api/v1/onboarding/public/manual-entries/<token>", expiresAt }`.
 Opening the form again makes a new link (an unused one simply expires).
 
 ### 21b.2 `GET /public/manual-entries/{token}` — the page
 
 §21.1's page, pre-filled from the current set, with these differences: no top bar and no "Your email ID" field; a note
-"You are entering these answers as <name>…" and the reply (sender, received, subject); **Files from the reply**: the
+"You are entering these answers as <name>…" and the reply (sender, received, subject), or the request ("For the
+revalidation request of 16 Oct 2026 (cycle 2), answered outside email and the forms"); **Files from the reply**: the
 reply's attachments still stored and not part of a confirmed set (an attachment belongs to one set), each with a
 **Preview** and a question select ("No question", the non-bank questions with attachments and, with `bank.reveal`,
 "4.1 Cheque, account 1" …); bank questions without `bank.reveal`: each current account "Account ending 1234 — kept",
@@ -2468,7 +2499,8 @@ account has a hidden one (shown after a 409 `mismatch_ack_required`). Each chose
 uploaded first, §21b.3, and the upload is reused on Save). A required checkbox "I confirm these are the airport's
 answers as they sent them, and I have checked them." enables **Save and confirm**. Headers as §21.1 except
 `frame-ancestors <origin of FRONTEND_URL>` (the airport page frames it; the airports' own form keeps `'none'`). An
-unknown, used, expired or stale link, or a person without access, gets a page saying so (404, 410, 410, 409, 403),
+unknown, used, expired or stale link, a request no longer waiting, or a person without access, gets a page saying so
+(404, 410, 410, 409, 409, 403),
 framed the same way. On **201** the page posts `{ type: "onboarding-manual-entry-saved", answerSetId }` to its parent
 with `targetOrigin` = that origin.
 
@@ -2483,8 +2515,8 @@ written as §13.2 (an `access` change set as the person). Both: PDF / PNG / JPEG
 
 ### 21b.4 `POST /public/manual-entries/{token}` — save and confirm
 
-Body: §21.4's body without `submittedByEmail` (must be absent or null) plus `affirmed: bool` (true, else 422
-`affirmed`), `replyFiles?: [{ attachmentId, questionKey?: string, position?: int (1-10) }]` (≤ 100, each file once)
+Body: §21.4's body without `submittedByEmail` (must be absent or null), with `affirmed: bool` required (true,
+else 422 `affirmed`; asked in the dialog of §21.4, B91, with this form's wording), `replyFiles?: [{ attachmentId, questionKey?: string, position?: int (1-10) }]` (≤ 100, each file once)
 and `bankMismatchAcks?: [{ purpose, position, reason (1-500) }]` (each account once). Without `bank.reveal`:
 `bankAccounts` must be exactly the current accounts as `keepCurrent` and no file may be on a bank question (403).
 `replyFiles`: each a listed file of the reply (422), `questionKey` a question with attachments or null, `position`
@@ -2492,10 +2524,12 @@ only for a bank question and of an account in the submission (422); a bank quest
 listed file not sent keeps its question (its position only while that account is in the submission).
 **Effects (one transaction; lock order: the airport, the link, the open cycle and the cycles of the reply's sets
 waiting for review, the reply, those sets):**
-1. The reply must still be matched to this airport (409 `wrong_state`). Its `needs_review` sets → rejected, note
+1. For a cycle (B90): it must still be the open cycle in `awaiting_answer` (409 `request_closed`). The reply must
+   still be matched to this airport (409 `wrong_state`). Its `needs_review` sets → rejected, note
    `replaced by a manual entry`, reviewer the person; the reply → `processing_status = 'answer_set_created'` (the
    inbox reader parses only `received`), `kind = 'reply'` when it was `other` / `auto_reply`.
-2. The set via `create_answer_set` (§23.5): `channel='admin_edit'`, `parse_method='manual'`, no cycle and no email,
+2. The set via `create_answer_set` (§23.5): `channel='admin_edit'`, `parse_method='manual'`, the link's cycle (B90;
+   else none) and no email,
    `inbound_email_id` = the reply, `submitted_by_email` = the reply's sender, `raw_payload` = the request JSON,
    `created_by` the person; the airport's whole answer as §21.4 (a part left empty is cleared), the parts sent
    `admin` / `high`.
@@ -2505,7 +2539,8 @@ waiting for review, the reply, those sets):**
    `[{ field: "bankAccounts.<index>", message }]`.
 4. Uploads → `form_upload` attachments (`delete_after = NULL`); every listed reply file → the new set with its
    question and position.
-5. Confirmed: §11.5 steps 3 and 5-9 (version, current set, **the open cycle closed**, the no-response pause ended,
+5. Confirmed: §11.5 steps 3 and 5-9 (version, current set, the open cycle closed **when the answers are from a
+   reply or for the cycle** (B90; from neither it stays open and its reminders go on), the no-response pause ended,
    mailing recalculated, the set's files kept), then the differences to the previous set (B5).
 6. The link: `used_at = now`, `answer_set_id`.
 Steps 1-6 use one recorder: `admin_edit`, the person as actor (with the IP), reason "Entered by hand from the

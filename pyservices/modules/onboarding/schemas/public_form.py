@@ -16,7 +16,7 @@ from pyservices.modules.onboarding.schemas.answers import (
     Contact,
     ContactsInput,
 )
-from pyservices.modules.onboarding.schemas.common import DateTimeZ
+from pyservices.modules.onboarding.schemas.common import Cycle, DateTimeZ
 from pyservices.modules.onboarding.schemas.platform import MetaQuestion
 from pyservices.modules.onboarding.schemas.replies import ReplyListItem
 
@@ -61,13 +61,14 @@ class FileReference(RequestModel):
 
 
 class FormSubmission(RequestModel):
-    """§21.4 (the §11.1 rules apply)."""
+    """§21.4 (the §11.1 rules apply); ``affirmed``: the sender confirmed the answers (B91, true, else 422)."""
 
     answers: list[AnswerInput] | None = None
     contacts: ContactsInput | None = None
     bank_accounts: list[BankInput] | None = None
     files: Annotated[list[FileReference], Field(max_length=MAX_FILES)] | None = None
     submitted_by_email: EmailAddress | None = None
+    affirmed: bool = False
 
     @model_validator(mode="after")
     def _no_repeats(self) -> "FormSubmission":
@@ -89,9 +90,17 @@ class FormReceived(CamelModel):
 
 
 class ManualEntryCreate(RequestModel):
-    """§21b.1: the reply the answers are typed from (optional; matched to this airport)."""
+    """§21b.1: the reply the answers are typed from (matched to this airport), or the cycle awaiting the airport's
+    answer that they answer (B90); neither: not from an email."""
 
     inbound_email_id: uuid.UUID | None = None
+    cycle_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "ManualEntryCreate":
+        if self.inbound_email_id is not None and self.cycle_id is not None:
+            raise ValueError("inboundEmailId or cycleId, not both")
+        return self
 
 
 class ManualEntryLink(CamelModel):
@@ -102,9 +111,11 @@ class ManualEntryLink(CamelModel):
 
 
 class ManualEntryReplies(CamelModel):
-    """§21b.1: the airport's replies whose answers are still to be entered, newest first (at most 100)."""
+    """§21b.1: the airport's replies whose answers are still to be entered, newest first (at most 100), and its cycle
+    awaiting an answer (B90; null when it has none)."""
 
     items: list[ReplyListItem]
+    awaiting_cycle: Cycle | None
 
 
 class ReplyFileInput(RequestModel):
@@ -128,7 +139,7 @@ class ManualSubmission(FormSubmission):
     reply's files and acknowledgements of name mismatches."""
 
     submitted_by_email: None = None
-    affirmed: bool
+    affirmed: bool  # required here (B89)
     reply_files: Annotated[list[ReplyFileInput], Field(max_length=100)] | None = None
     bank_mismatch_acks: list[AccountAckInput] | None = None
 

@@ -776,7 +776,8 @@ class OnboardingZohoSubmission(StandardColumns, Base):
 
 class OnboardingManualEntry(StandardColumns, Base):
     """A single-use link to the hosted form for a person who enters an airport's answers (B89, migration ``0007``):
-    who opened it, the current answer set it was opened on, the reply it was typed from and the set it created."""
+    who opened it, the current answer set it was opened on, the reply it was typed from or the cycle awaiting an answer
+    it answers (B90, ``0008``) and the set it created."""
 
     __tablename__ = "onboarding_manual_entries"
     __table_args__ = (
@@ -785,6 +786,7 @@ class OnboardingManualEntry(StandardColumns, Base):
         Index("ix_onboarding_manual_entries_based_on", "based_on_answer_set_id", "airport_id"),
         Index("ix_onboarding_manual_entries_inbound", "inbound_email_id"),
         Index("ix_onboarding_manual_entries_answer_set", "answer_set_id", "airport_id"),
+        Index("ix_onboarding_manual_entries_cycle", "cycle_id", "airport_id"),
         ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_ome_airport"),
         ForeignKeyConstraint(
             ["based_on_answer_set_id", "airport_id"],
@@ -793,11 +795,17 @@ class OnboardingManualEntry(StandardColumns, Base):
         ),
         ForeignKeyConstraint(["inbound_email_id"], ["onboarding_inbound_emails.id"], name="fk_ome_inbound"),
         ForeignKeyConstraint(
+            ["cycle_id", "airport_id"],
+            ["onboarding_cycles.id", "onboarding_cycles.airport_id"],
+            name="fk_ome_cycle",
+        ),
+        ForeignKeyConstraint(
             ["answer_set_id", "airport_id"],
             ["onboarding_answer_sets.id", "onboarding_answer_sets.airport_id"],
             name="fk_ome_answer_set",
         ),
         Check("(used_at IS NULL) = (answer_set_id IS NULL)", "ck_ome_used_iff_answer_set"),
+        Check("inbound_email_id IS NULL OR cycle_id IS NULL", "ck_ome_one_source"),
     )
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
@@ -806,6 +814,7 @@ class OnboardingManualEntry(StandardColumns, Base):
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     based_on_answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
     inbound_email_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    cycle_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)

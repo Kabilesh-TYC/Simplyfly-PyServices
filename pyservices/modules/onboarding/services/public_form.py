@@ -393,8 +393,10 @@ def submit(
     ``reject_answer_set`` (note ``replaced by a newer submission``, reviewer NULL); (2) the new set through
     ``create_answer_set`` (``hosted_form`` / ``form``, this email and its cycle, the request JSON as raw payload);
     (3) the files as ``form_upload`` attachments of the set, ``delete_after = NULL``. Lock order (§3.6): the airport,
-    the cycle, the email, then the answer sets."""
+    the cycle, the email, then the answer sets. 422 ``affirmed`` without the sender's confirmation (B91)."""
     form = find_form(session, token, now)
+    if body.affirmed is not True:
+        raise _invalid("affirmed", "confirm that these answers are correct and complete")
     airport = lock_airport(session, form.airport.id)
     cycle = (
         session.get(OnboardingCycle, form.email.cycle_id, with_for_update=True, populate_existing=True)

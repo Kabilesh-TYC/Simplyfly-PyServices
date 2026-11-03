@@ -64,6 +64,7 @@ MANUAL_STATES = {
     "link_expired": ("manual_expired", 410),
     "link_used": ("manual_used", 410),
     "stale": ("manual_stale", 409),
+    "request_closed": ("manual_request_closed", 409),
     "forbidden": ("manual_forbidden", 403),
 }
 

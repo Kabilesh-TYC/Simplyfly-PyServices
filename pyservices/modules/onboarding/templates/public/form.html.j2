@@ -5,8 +5,8 @@
     inputs, uploads the files one by one, then posts the answers as JSON and shows the reference. B89: with
     `manual` (a person's entry from the airport page, shown in a frame there) the page has no top bar or sender
     field; it shows who enters the answers, the reply's files (a question each, and a preview), bank accounts kept
-    as they are without bank.reveal, a reason box per account whose holder name does not match, and the
-    affirmation. -#}
+    as they are without bank.reveal, a reason box per account whose holder name does not match, and its own
+    affirmation wording (B91: both forms ask for it in a dialog on Submit). -#}
 {%- set FIELD = {
   "organizationName": ("Organization name", "text", "organization_name", 200, ""),
   "contactPerson": ("Contact person", "text", "contact_person", 150, ""),
@@ -84,6 +84,7 @@
     "manual_used": ("These answers are saved", "This form was already submitted. Close it to see the airport's answers."),
     "manual_stale": ("The airport's answers changed", "Someone saved other answers for this airport after this form was opened. Close it and choose Enter answers again."),
     "manual_forbidden": ("No access", "You can no longer enter answers. Ask a superadmin for review access."),
+    "manual_request_closed": ("The request is no longer waiting", "The airport answered, or the request was closed or cancelled, after this form was opened. Close it and choose Manual Entry again."),
   } %}
   <section class="card message">
     <h1>{{ MESSAGES[state][0] }}</h1>
@@ -95,6 +96,7 @@
     {% if manual %}
     <p class="manual-note">You are entering these answers as <strong>{{ manual.by }}</strong>. Saving confirms them at once as the airport's current answers; anything left empty is cleared.</p>
     {% if manual.reply %}<p class="muted reply-line">From the reply{% if manual.reply.from %} of {{ manual.reply.from }}{% endif %}, received {{ manual.reply.received }}{% if manual.reply.subject %}: “{{ manual.reply.subject }}”{% endif %}</p>{% endif %}
+    {% if manual.request %}<p class="muted reply-line">For the {{ "revalidation" if manual.request.revalidation else "first" }} request of {{ manual.request.started }} (cycle {{ manual.request.number }}), answered outside email and the forms</p>{% endif %}
     {% else %}
     <p class="muted">Every question is optional; leave out what does not apply.</p>
     {% endif %}
@@ -212,11 +214,7 @@
       {% endfor %}
     </section>
   {% endfor %}
-    {% if manual %}
-    <section class="card affirm-card">
-      <label class="affirm"><input type="checkbox" id="affirm"> I confirm these are the airport's answers as they sent them, and I have checked them.</label>
-    </section>
-    {% else %}
+    {% if not manual %}
     <section class="card">
       <label class="field wide"><span>Your email ID (optional)</span><input type="email" id="submitted-by" maxlength="254" placeholder="name@example.com"></label>
     </section>
@@ -227,7 +225,27 @@
       <p id="form-status" class="status" role="status" aria-live="polite"></p>
       <button type="submit" class="submit">{% if manual %}Save and confirm{% else %}Submit{% endif %}</button>
     </div>
+    {#- B91: once the inputs pass their checks, Submit (Save and confirm) asks for the confirmation here; the answers
+        are sent only after it is ticked (the server refuses them without it) #}
+    <dialog id="affirm-dialog" class="affirm-dialog" aria-labelledby="affirm-title">
+      <h2 id="affirm-title">{% if manual %}Save and confirm the answers{% else %}Submit your answers{% endif %}</h2>
+      <label class="affirm"><input type="checkbox" id="affirm"> {% if manual %}I confirm these are the airport's answers as they sent them, and I have checked them.{% else %}I confirm these answers are correct and complete to the best of my knowledge.{% endif %}</label>
+      <div class="affirm-actions">
+        <button type="button" class="cancel" data-affirm-cancel>Cancel</button>
+        <button type="button" class="submit" data-affirm-confirm disabled>{% if manual %}Save and confirm{% else %}Submit{% endif %}</button>
+      </div>
+    </dialog>
   </form>
+  {% if not manual %}
+  {#- B92: shown by form.js in place of the form once the answers are received #}
+  <section class="card message thanks hidden" id="thanks" role="status" aria-live="polite">
+    <div class="thanks-mark" aria-hidden="true"></div>
+    <h1>Thank you</h1>
+    <p>Your answers for {{ airport.name }} ({{ airport.icao_code }}) have been received by SIMPLYFLY.AERO.</p>
+    <p class="thanks-ref">Reference <strong data-reference></strong> · <span data-received></span></p>
+    <p class="muted">You can close this page. If anything changes, open the link in the email again and send your answers once more.</p>
+  </section>
+  {% endif %}
 {% endif %}
 </main>
 </body>

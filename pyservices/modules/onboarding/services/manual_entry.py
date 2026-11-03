@@ -7,6 +7,10 @@ reply's own files into the answers (each under a question, or none) and preview 
 are confirmed at once as an ``admin_edit`` / ``manual`` set recorded as that person: the link's permission is checked
 again on every request (the form page has no login), the affirmation is required, and the airport's current set must
 still be the one the form was opened on. Bank details change only with ``bank.reveal`` (as §11.4 / §11.9).
+
+B90: when the airport did not answer the request at all (by email, the hosted form or Zoho), the person may enter
+the answers it gave some other way for the cycle awaiting its answer; the set is linked to that cycle and closes it.
+Answers from a reply close the open cycle too; answers "not from an email" leave it open.
 """
 
 import re
@@ -73,6 +77,7 @@ REPLACED_NOTE = "replaced by a manual entry"
 AFFIRMATION = "Entered by hand from the airport's reply; confirmed as the airport's answers"
 MSG_USED = "These answers were already saved with this link."
 MSG_STALE = "The airport's answers changed after this form was opened; open it again."
+MSG_REQUEST_CLOSED = "The request is no longer awaiting the airport's answer; open the form again."
 MSG_MISMATCH = "The account holder's name does not match; give the reason it is accepted."
 INLINE_TYPES = reply_service.INLINE_TYPES
 INBOUND_EMAILS = reply_service.INBOUND_EMAILS
@@ -127,6 +132,12 @@ def open_replies(session: Session, airport_id: str) -> list[OnboardingInboundEma
     return list(session.scalars(query))
 
 
+def awaiting_cycle(session: Session, airport_id: str) -> OnboardingCycle | None:
+    """B90: the airport's open cycle while it is still ``awaiting_answer`` (no answer came in by any channel)."""
+    cycle = open_cycle_of(session, airport_id)
+    return cycle if cycle is not None and cycle.status == "awaiting_answer" else None
+
+
 def _check_reply(session: Session, reply_id: str, airport_id: str, field: str) -> None:
     """422 unless the reply is one of the airport's open replies (``_open_reply_conditions``)."""
     query = select(OnboardingInboundEmail.id).where(
@@ -137,16 +148,27 @@ def _check_reply(session: Session, reply_id: str, airport_id: str, field: str) -
 
 
 def create_link(
-    session: Session, airport_id: str, inbound_email_id: str | None, user_id: str, public_base_url: str, now: datetime
+    session: Session,
+    airport_id: str,
+    inbound_email_id: str | None,
+    cycle_id: str | None,
+    user_id: str,
+    public_base_url: str,
+    now: datetime,
 ) -> tuple[str, datetime]:
     """§21b.1: 404 for an unknown or deleted airport; 422 for a reply that is not one of its open replies
-    (``open_replies``: matched to it, a reply, its text kept, no answer set from it confirmed). A new link (the token
-    only as its hash), valid for 2 hours; returns its URL and expiry."""
+    (``open_replies``: matched to it, a reply, its text kept, no answer set from it confirmed), or a cycle that is not
+    its cycle awaiting an answer (``awaiting_cycle``, B90); the schema refuses both. A new link (the token only as its
+    hash), valid for 2 hours; returns its URL and expiry."""
     airport = session.get(OnboardingAirport, airport_id)
     if airport is None or airport.deleted_at is not None:
         raise NotFound("airport not found")
     if inbound_email_id is not None:
         _check_reply(session, inbound_email_id, airport.id, "inboundEmailId")
+    if cycle_id is not None:
+        cycle = awaiting_cycle(session, airport.id)
+        if cycle is None or cycle.id != cycle_id:
+            raise invalid("cycleId", "not the cycle of this airport awaiting its answer")
     token = secrets.token_urlsafe(32)  # 43 characters of [A-Za-z0-9_-], as the form's tokens (TOKEN_RE)
     expires_at = now + LINK_LIFETIME
     session.add(
@@ -157,6 +179,7 @@ def create_link(
             user_id=user_id,
             based_on_answer_set_id=airport.current_answer_set_id,
             inbound_email_id=inbound_email_id,
+            cycle_id=cycle_id,
             expires_at=expires_at,
             created_by=user_id,
             updated_by=user_id,
@@ -168,8 +191,9 @@ def create_link(
 
 def find_entry(session: Session, token: str, now: datetime, *, for_update: bool = False) -> FormContext:
     """The link: 404 for a malformed (before hashing) or unknown token, or a deleted airport; 410 ``link_used`` once
-    it was submitted, ``link_expired`` after 2 hours; 409 ``stale`` once another answer set is current. With
-    ``for_update`` the airport is locked first (§3.6), then the link."""
+    it was submitted, ``link_expired`` after 2 hours; 409 ``stale`` once another answer set is current, and
+    ``request_closed`` once the cycle it answers is no longer awaiting an answer (B90). With ``for_update`` the
+    airport is locked first (§3.6), then the link (the submit checks the cycle again under its lock)."""
     if not TOKEN_RE.fullmatch(token):
         raise NotFound("form not found")
     entry = session.scalar(select(OnboardingManualEntry).where(OnboardingManualEntry.token_hash == token_hash(token)))
@@ -188,7 +212,16 @@ def find_entry(session: Session, token: str, now: datetime, *, for_update: bool 
         raise link_expired()
     if airport.current_answer_set_id != entry.based_on_answer_set_id:
         raise StaleRecord(MSG_STALE)
+    if entry.cycle_id is not None:
+        _check_cycle(entry, open_cycle_of(session, airport.id))
     return FormContext(None, airport, entry)
+
+
+def _check_cycle(entry: OnboardingManualEntry, cycle: OnboardingCycle | None) -> OnboardingCycle:
+    """409 ``request_closed`` unless ``cycle`` (the airport's open cycle) is the entry's and still awaits an answer."""
+    if cycle is None or cycle.id != entry.cycle_id or cycle.status != "awaiting_answer":
+        raise HttpError(409, "request_closed", MSG_REQUEST_CLOSED)
+    return cycle
 
 
 # --- The reply's files -----------------------------------------------------------------------------------------------
@@ -254,7 +287,8 @@ def manual_page_context(
     session: Session, form: FormContext, access: EntryAccess, parent_origin: str | None
 ) -> dict[str, Any]:
     """§21.1's page for the person: their name, the reply, its files (a bank question's only with ``bank.reveal``),
-    whether bank details may change, and the accounts whose name mismatch still needs a reason."""
+    the request it answers (B90), whether bank details may change, and the accounts whose name mismatch still needs
+    a reason."""
     entry = form.entry
     context = page_context(session, form)
     reply = session.get(OnboardingInboundEmail, entry.inbound_email_id) if entry.inbound_email_id else None
@@ -285,6 +319,7 @@ def manual_page_context(
             if account.validation_status == "name_mismatch" and account.mismatch_ack_at is None:
                 flagged.add(f"{account.purpose}:{account.position}")
     timezone = ZoneInfo(load_settings(session)["mailing.timezone"])
+    cycle = session.get(OnboardingCycle, entry.cycle_id) if entry.cycle_id else None
     context["manual"] = {
         "by": access.user.display_name,
         "bank": access.bank,
@@ -296,6 +331,15 @@ def manual_page_context(
                 "received": reply.received_at.astimezone(timezone).strftime("%d %b %Y, %H:%M"),
             }
             if reply is not None
+            else None
+        ),
+        "request": (
+            {
+                "revalidation": cycle.purpose == "revalidation",
+                "number": cycle.cycle_number,
+                "started": cycle.started_at.astimezone(timezone).strftime("%d %b %Y"),
+            }
+            if cycle is not None
             else None
         ),
         "files": files,
@@ -388,7 +432,8 @@ def submit(
     """§21b.4, one transaction and one ``admin_edit`` change set (the person, the affirmation as its reason). Lock
     order (§3.6): the airport, the link, the open cycle and the reply's pending sets' cycles, the reply, the sets.
 
-    1. 422 without the affirmation; 409 ``wrong_state`` when the reply was moved to another airport.
+    1. 422 without the affirmation; 409 ``wrong_state`` when the reply was moved to another airport,
+       ``request_closed`` when the cycle the entry answers no longer awaits an answer (B90).
     2. The reply's answer sets waiting for review are rejected (``replaced by a manual entry``); the reply becomes
        ``answer_set_created`` (so the inbox reader does not parse it again) and ``reply`` when it was ``other`` /
        ``auto_reply``.
@@ -396,13 +441,16 @@ def submit(
        airport's whole answer as on the form (§21.4); parts sent ``admin`` / ``high``. Kept accounts keep their
        acknowledgement (as §11.9); an acknowledgement sent is stored; 409 ``mismatch_ack_required`` for one missing.
     4. The uploads as ``form_upload`` attachments; the reply's files moved to the set with their question.
-    5. Confirmed (§11.5 steps 3 and 5-9, the open cycle closed), with the differences to the previous set (B5).
+    5. Confirmed (§11.5 steps 3 and 5-9), with the differences to the previous set (B5). The open cycle is closed
+       when the answers are from a reply or for the cycle (B90: the set is linked to it); "not from an email" leaves
+       it open.
     6. The link used."""
     form = find_entry(session, token, now, for_update=True)
     airport, entry = form.airport, form.entry
     if body.affirmed is not True:
         raise invalid("affirmed", "confirm that these are the airport's answers")
-    open_cycle_of(session, airport.id, for_update=True)
+    open_cycle = open_cycle_of(session, airport.id, for_update=True)
+    cycle = _check_cycle(entry, open_cycle) if entry.cycle_id is not None else None
     reply = None
     pending: list[OnboardingAnswerSet] = []
     if entry.inbound_email_id is not None:
@@ -479,7 +527,7 @@ def submit(
         submission=submission,
         channel="admin_edit",
         parse_method="manual",
-        cycle=None,
+        cycle=cycle,
         email_id=None,
         inbound_email=reply,
         submitted_at=now,
@@ -538,7 +586,8 @@ def submit(
     session.flush()
 
     bump(answer_set)
-    version = answer_service._confirm(session, airport, answer_set, recorder, settings, now, close_open_cycle=True)
+    close = cycle is not None or reply is not None
+    version = answer_service._confirm(session, airport, answer_set, recorder, settings, now, close_open_cycle=close)
     differences_label = f"{airport.icao_code}: answers v{version}"
     if based_on_id is not None:
         recorder.diff(
