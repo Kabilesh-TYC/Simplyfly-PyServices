@@ -26,11 +26,13 @@ from pyservices.modules.onboarding.schemas.common import EmailListItem, LocalDat
 from pyservices.modules.onboarding.schemas.emails import EmailAction, EmailDetail, EmailQueued
 from pyservices.modules.onboarding.services import emails as service
 from pyservices.modules.onboarding.services.mailing import load_settings
+from pyservices.modules.onboarding.settings import OnboardingSettings, company_settings
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
 Viewer = Annotated[AuthUser, Depends(require("view"))]
 MailingEditor = Annotated[AuthUser, Depends(require("airport_mailing.edit"))]
+Company = Annotated[OnboardingSettings, Depends(company_settings)]
 Sort = Literal[service.SORTS]  # type: ignore[valid-type]
 
 # §10.3: the preview page may show inline styles and images, nothing else (no script, no form, no frame).
@@ -115,6 +117,27 @@ def preview_email(
             "cannot_render",
             f"This email cannot be shown: it was stored without {', '.join(fields) or 'a value it needs'}.",
         ) from None
+    if format == "text":
+        return Response(content=rendered.text, media_type="text/plain; charset=utf-8")
+    return Response(
+        content=rendered.html,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Security-Policy": PREVIEW_CSP},
+    )
+
+
+@router.get("/templates/{template_key}/versions/{version}/preview")
+def preview_template(
+    template_key: str,
+    version: str,
+    session: DbSession,
+    user: Viewer,
+    company: Company,
+    format: Literal["html", "text"] = "html",
+) -> Response:
+    """B95: a template version (``latest`` = the newest) for a sample airport, as §10.3 shows a stored email: the
+    same placeholders and policy; nothing is stored. Unknown template or version → 404."""
+    rendered = service.preview_template(template_key, version, company)
     if format == "text":
         return Response(content=rendered.text, media_type="text/plain; charset=utf-8")
     return Response(

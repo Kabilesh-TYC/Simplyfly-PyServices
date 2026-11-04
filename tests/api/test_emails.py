@@ -10,6 +10,9 @@ from sqlalchemy.orm import Session
 from pyservices.core import clock
 from pyservices.core.crypto import Hmac
 from pyservices.modules.onboarding.models import OnboardingAirport, OnboardingEmail
+from pyservices.modules.onboarding.samples import SAMPLE
+from pyservices.modules.onboarding.services import emails as email_service
+from pyservices.modules.onboarding.settings import OnboardingSettings, company_settings
 
 from .conftest import bearer
 from .factory import Data
@@ -214,6 +217,74 @@ def test_preview_link_template(client: TestClient, admin: str, boss: str, data: 
     html = client.get(f"{BASE}/emails/{email.id}/preview", headers=bearer(admin)).text
     assert "https://••••" in html  # the form URL placeholder
     assert "/public/forms/" not in html
+
+
+# --- GET /templates/{key}/versions/{version}/preview (B95) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "version"),
+    [(key, version) for key in email_service.VERSIONED_TEMPLATES for version in email_service.TEMPLATES[key]],
+)
+def test_template_preview_every_version(client: TestClient, admin: str, db_session: Session, key, version) -> None:
+    url = f"{BASE}/templates/{key}/versions/{version}/preview"
+    response = client.get(url, headers=bearer(admin))
+    assert response.status_code == 200, response.text
+    assert_headers(response)
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert response.headers["Content-Security-Policy"] == PREVIEW_CSP
+    html = response.text
+    assert "Sample Airport" in html and "XXXX" in html
+    assert "TEST-CIN-0001" in html  # the company details the server has
+    assert "example.invalid" not in html  # the stand-ins only validate the context
+    assert "/public/forms/" not in html
+    text = client.get(f"{url}?format=text", headers=bearer(admin))
+    assert text.status_code == 200
+    assert text.headers["content-type"] == "text/plain; charset=utf-8"
+    assert "Sample Airport" in text.text
+    assert db_session.query(OnboardingEmail).count() == 0  # nothing is stored
+
+
+def test_template_preview_latest_is_the_newest(client: TestClient, admin: str) -> None:
+    for key in email_service.VERSIONED_TEMPLATES:
+        newest = email_service.newest_version(key)
+        latest = client.get(f"{BASE}/templates/{key}/versions/latest/preview", headers=bearer(admin))
+        same = client.get(f"{BASE}/templates/{key}/versions/{newest}/preview", headers=bearer(admin))
+        assert latest.status_code == 200 and latest.text == same.text
+
+
+def test_template_preview_shows_each_versions_content(client: TestClient, admin: str) -> None:
+    def html(key: str, version: str) -> str:
+        return client.get(f"{BASE}/templates/{key}/versions/{version}/preview", headers=bearer(admin)).text
+
+    assert "Information Required" in html("link", "2") and "Information Required" not in html("link", "3")
+    assert "Information Required" in html("zoho", "1") and "Information Required" not in html("zoho", "2")
+    assert "Information Required" in html("reply", "3") and "Information Required" not in html("reply", "4")
+    assert "Information Required" in html("forward", "2") and "Information Required" not in html("forward", "3")
+    assert "asked us to send our request to you" in html("forward", "3")
+    assert quote("••••@••••", safe="@+") in html("reply", "4")  # the reply address placeholder
+
+
+def test_template_preview_samples_missing_company_details(make_db_app, admin: str) -> None:
+    app = make_db_app()
+    app.dependency_overrides[company_settings] = lambda: OnboardingSettings(_env_file=None)
+    response = TestClient(app).get(f"{BASE}/templates/link/versions/latest/preview", headers=bearer(admin))
+    assert response.status_code == 200, response.text
+    assert SAMPLE["cin"] in response.text
+
+
+def test_template_preview_unknown(client: TestClient, admin: str) -> None:
+    for path in ("bank_notice/versions/1", "answers_followup/versions/latest", "nope/versions/1", "link/versions/9"):
+        assert_error(client.get(f"{BASE}/templates/{path}/preview", headers=bearer(admin)), 404, "not_found")
+    assert_error(
+        client.get(f"{BASE}/templates/link/versions/1/preview?format=pdf", headers=bearer(admin)),
+        422,
+        "validation_failed",
+    )
+
+
+def test_template_preview_needs_login(client: TestClient) -> None:
+    assert client.get(f"{BASE}/templates/link/versions/1/preview").status_code in (401, 403)
 
 
 # --- POST /emails/{id}/mark-sent (§10.4) ----------------------------------------------------------------------------

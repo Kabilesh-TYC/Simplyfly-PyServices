@@ -1,0 +1,12 @@
+{#- B103: small lines under the buttons, so the email still works when a mail gateway strips the HTML (buttons lose
+    their links). With `fallback_url` (the web form / Zoho button): the link written out; with `fallback_reply`
+    (the reply button): how to reply without it, which the text part replaces with its answer block; always: the
+    forward address (`forward_address`). Draft wording approved by the user (2026-11-04). Expects the `.fallback*`
+    styles in the template's `extra_styles`. -#}
+{% if fallback_url | default(none) %}
+<p class="fallback" data-text="skip">If the button does not work, copy this link into your browser:<br><a class="fallback-url" href="{{ fallback_url }}" target="_blank">{{ fallback_url }}</a></p>
+{% endif %}
+{% if fallback_reply | default(false) %}
+<p class="fallback" data-text="slot:answers">If the button does not work, reply to this email with your answers, numbered as in the questions.</p>
+{% endif %}
+<p class="fallback">To forward this request without the button, send an email to <a class="fallback-url" href="mailto:{{ forward_address }}">{{ forward_address }}</a> with your colleague's email address in it. We will send them this request.</p>

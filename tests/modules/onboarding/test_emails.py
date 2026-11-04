@@ -81,8 +81,10 @@ def test_form_variant_requires_action_url():
 
 
 def test_every_question_label_appears(rendered):
-    _, _, body = rendered
+    variant, _, body = rendered
     text = text_of(body)
+    if variant in ("link", "reply"):
+        pytest.skip("B93, B96: the link and reply emails list no questions (test_link_email_lists_no_questions)")
     for question in QUESTIONNAIRE.questions:
         assert question.label in text, question.key
     for section in QUESTIONNAIRE.sections:
@@ -93,13 +95,139 @@ def test_every_question_label_appears(rendered):
 
 
 def test_letter_text_verbatim(rendered):
-    text = text_of(rendered[2])
+    variant, _, body = rendered
+    text = text_of(body)
     assert "(CIN: TEST-CIN-1 | GSTIN: TEST-GSTIN-1)" in text
-    assert (
-        "We strongly compel you to direct this to the concerned Point of Contact and supply the following "
-        "information without delay:" in text
-    )
+    if variant == "link":  # B93: the two sentences that pointed at the question list point at the form
+        assert "provide the critical operational details through the secure online form linked in this email." in text
+        assert (
+            "We strongly compel you to direct this to the concerned Point of Contact and supply this information "
+            "through the button below without delay." in text
+        )
+        assert "listed below" not in text and "the following information" not in text
+    elif variant == "reply":  # B96: they point at the reply
+        assert "provide the critical operational details by replying to this email." in text
+        assert (
+            "We strongly compel you to direct this to the concerned Point of Contact and supply this information "
+            "through the button below without delay." in text
+        )
+        assert "listed below" not in text and "the following information" not in text
+    else:
+        assert "provide the critical operational details listed below." in text
+        assert (
+            "We strongly compel you to direct this to the concerned Point of Contact and supply the following "
+            "information without delay:" in text
+        )
     assert "your airport’s profile is updated instantly for the world to see." in text
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra"),
+    [
+        ("link", {}),
+        ("zoho", {"zoho_form_url": "https://forms.zohopublic.in/s/formperma/x?ref=r"}),
+        ("reply", {}),
+        ("forward", {"forwarded_by": "Ms Director"}),
+    ],
+)
+def test_link_email_lists_no_questions(variant, extra):
+    """B93, B96: the link, Zoho, reply and forward emails show no question list, only the banking note; both buttons
+    are kept."""
+    text = text_of(render_onboarding_email(variant, ctx(**extra))[1])
+    assert "Information Required" not in text
+    for section in QUESTIONNAIRE.sections:
+        assert section.title not in text, section.title
+    for question in QUESTIONNAIRE.questions:
+        assert question.label not in text, question.key
+    assert BANKING_NOTE in text
+    assert "answer-box" not in render_onboarding_email(variant, ctx(**extra))[1]
+    if variant in ("reply", "forward"):
+        assert text.count("Reply with Your Answers") == 2 and "Forward to a Colleague" in text
+    else:
+        assert text.count("Submit Airport Details") == 2
+
+
+@pytest.mark.parametrize(
+    ("variant", "template", "extra"),
+    [
+        ("link", "email/onboarding_link_2.html.j2", {}),
+        ("zoho", "email/onboarding_zoho.html.j2", {"zoho_form_url": "https://forms.zohopublic.in/s/formperma/x"}),
+        ("reply", "email/onboarding_reply_3.html.j2", {}),
+        ("forward", "email/onboarding_forward_2.html.j2", {"forwarded_by": "Ms Director"}),
+    ],
+)
+def test_released_versions_still_list_the_questions(variant, template, extra):
+    """B93, B96: link 2, zoho 1, reply 3 and forward 2 (emails already sent) render as they were sent: the questions
+    and the verbatim letter."""
+    text = text_of(render_onboarding_email(variant, ctx(**extra), template=template)[1])
+    assert "Information Required" in text and "listed below" in text
+    for question in QUESTIONNAIRE.questions:
+        assert question.label in text, question.key
+
+
+CARD_TITLES = ("One-time", "Every 60 days")
+CARD_PARAGRAPH = "this comprehensive data collection is a one-time exercise"
+ZOHO = {"zoho_form_url": "https://forms.zohopublic.in/s/formperma/x"}
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra"), [("link", {}), ("zoho", ZOHO), ("reply", {}), ("forward", {"forwarded_by": "Ms Director"})]
+)
+def test_newest_versions_have_no_stat_cards(variant, extra):
+    """B97: the newest link, Zoho, reply and forward emails leave out the One-time / Every 60 days cards; the
+    paragraph saying it stays."""
+    body = render_onboarding_email(variant, ctx(**extra))[1]
+    assert "stat-value" not in body
+    text = text_of(body)
+    assert CARD_PARAGRAPH in text
+    assert "One-time comprehensive data collection" not in text and "Every 60 days" not in text
+
+
+@pytest.mark.parametrize(
+    ("variant", "template", "extra"),
+    [
+        ("link", "email/onboarding_link_2.html.j2", {}),
+        ("zoho", "email/onboarding_zoho.html.j2", ZOHO),
+        ("reply", "email/onboarding_reply_3.html.j2", {}),
+        ("forward", "email/onboarding_forward_2.html.j2", {"forwarded_by": "Ms Director"}),
+        ("form", None, {}),
+    ],
+)
+def test_released_versions_keep_the_stat_cards(variant, template, extra):
+    """B97: emails already sent render as they were sent, with the cards."""
+    text = text_of(render_onboarding_email(variant, ctx(**extra), template=template)[1])
+    assert all(title in text for title in CARD_TITLES)
+
+
+def justified(html_body: str, css_class: str = "p") -> list[bool]:
+    """Whether each element of ``css_class`` is justified (its inlined style)."""
+    tags = re.findall(rf'<[a-z0-9]+ class="{css_class}"[^>]*>', html_body)
+    assert tags, css_class
+    return ["text-align: justify" in tag for tag in tags]
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra"), [("link", {}), ("zoho", ZOHO), ("reply", {}), ("forward", {"forwarded_by": "Ms Director"})]
+)
+def test_newest_versions_justify_every_paragraph(variant, extra):
+    """B98: every paragraph, heading, note and the signature are justified in the newest versions."""
+    body = render_onboarding_email(variant, ctx(**extra))[1]
+    for css_class in ("p", "h2", "signoff", "signature-name", "signature-meta", "callout", "notice notice-success"):
+        assert all(justified(body, css_class)), css_class
+
+
+@pytest.mark.parametrize(
+    ("variant", "template", "extra"),
+    [
+        ("link", "email/onboarding_link_2.html.j2", {}),
+        ("zoho", "email/onboarding_zoho.html.j2", ZOHO),
+        ("reply", "email/onboarding_reply_3.html.j2", {}),
+        ("forward", "email/onboarding_forward_2.html.j2", {"forwarded_by": "Ms Director"}),
+    ],
+)
+def test_released_versions_keep_their_alignment(variant, template, extra):
+    """B98: emails already sent keep their left-aligned paragraphs."""
+    assert not any(justified(render_onboarding_email(variant, ctx(**extra), template=template)[1]))
 
 
 def test_form_variant_has_one_input_per_field():
@@ -168,7 +296,7 @@ def test_client_safety(rendered):
 def test_styles_inlined_and_media_kept(rendered):
     _, _, body = rendered
     assert re.search(r'class="[^"]*\bcontainer\b[^"]*"[^>]*style="[^"]*width: ?640px', body)
-    assert 'style="' in body and body.count('style="') > 100
+    assert 'style="' in body and body.count('style="') > 50  # B93: the link email (no question list) has ~100
     assert "@media only screen and (max-width: 620px)" in body
     # Only @media rules remain in the main <style>; plain class rules were inlined and removed.
     main_style = re.findall(r"<style>(.*?)</style>", body, re.S)
@@ -228,8 +356,10 @@ def reply_mailtos(body: str) -> list[str]:
 
 
 def forward_mailtos(body: str) -> list[str]:
+    """The Forward to a Colleague buttons' drafts (B103: the forward address written out under the buttons is a plain
+    ``mailto:`` with no query)."""
     urls = [html.unescape(u) for u in re.findall(r'href="(mailto:[^"]+)"', body)]
-    return [u for u in urls if FORWARD_SUFFIX + "@" in u]
+    return [u for u in urls if FORWARD_SUFFIX + "@" in u and "?" in u]
 
 
 def draft_of(url: str) -> str:
@@ -273,6 +403,19 @@ def test_reply_buttons_open_a_prefilled_draft():
 
 def test_reply_hint_under_the_button():
     _, body = render_onboarding_email("reply", ctx())
+    text = text_of(body)  # B99: the "Other ways to respond" box, without the web form line (no Zoho link)
+    assert (
+        "Reply with Your Answers Forward to a Colleague If the button does not work, reply to this email with your "
+        "answers, numbered as in the questions. To forward this request without the button, send an email to "
+        "ops+onb-0123456789abcdef0123-fwd@simplyfly.test with your colleague's email address in it. We will send "
+        "them this request. Other ways to respond • Reply button: opens an email with the "
+        "questions ready to fill in. • Not the right person? Press Forward to a Colleague , add their email and send. "
+        "We will write to them directly. Please use this button rather than your mail app's Forward." in text
+    )
+    assert "Prefer a web form?" not in text and "Or simply press" not in text
+    zoho = text_of(render_onboarding_email("reply", ctx(zoho_form_url="https://forms.zohopublic.in/s/formperma/x"))[1])
+    assert "• Prefer a web form? Fill in the online form instead." in zoho
+    _, body = render_onboarding_email("reply", ctx(), template="email/onboarding_reply_3.html.j2")
     assert (
         "Reply with Your Answers Forward to a Colleague Or simply press Reply and type your answers in the boxes "
         "below each question." in text_of(body)
@@ -303,6 +446,58 @@ def test_forward_template_has_the_note_after_the_greeting():
     assert len(forward_mailtos(body)) == 1 and len(reply_mailtos(body)) == 2
 
 
+@pytest.mark.parametrize(
+    ("variant", "extra", "button"),
+    [
+        ("link", {}, FULL["form_url"]),
+        ("zoho", ZOHO, ZOHO["zoho_form_url"]),
+        ("forward_link", {"forwarded_by": "Ms Director"}, FULL["form_url"]),
+        ("forward_zoho", {"forwarded_by": "Ms Director", **ZOHO}, ZOHO["zoho_form_url"]),
+    ],
+)
+def test_form_emails_have_the_forward_button(variant, extra, button):
+    """B101: the web form and Zoho emails and their forwards have "Forward to a Colleague" beside the form button and
+    the "Other ways to respond" box with its forward point only; no reply draft button."""
+    body = render_onboarding_email(variant, ctx(**extra))[1]
+    [url] = forward_mailtos(body)
+    assert unquote(urlsplit(url).path) == FULL["reply_to_address"].replace("@", "-fwd@")
+    assert reply_mailtos(body) == [] and "Reply with Your Answers" not in body
+    # the button, the closing button, and B103's link written out under the buttons (its href and its text)
+    assert html.unescape(body).count(button) == 4
+    text = text_of(body)
+    assert "Other ways to respond • Not the right person? Press Forward to a Colleague" in text
+    assert "Reply button:" not in text and "Prefer a web form?" not in text
+    if variant.startswith("forward"):
+        assert "asked us to send our request to you" in text and "As the concerned Point of Contact" in text
+    else:
+        assert "We strongly compel you to direct this to the concerned Point of Contact" in text
+
+
+def test_form_emails_need_the_reply_address():
+    for variant in ("link", "forward_link"):
+        with pytest.raises(ValueError, match="reply_to_address"):
+            render_onboarding_email(variant, ctx(reply_to_address=None))
+
+
+def test_forward_callout_addresses_the_point_of_contact():
+    """B100: forward 3 asks the colleague, named as the right person, to supply the information; the other emails
+    keep the letter's callout."""
+    forward = text_of(render_onboarding_email("forward", ctx(forwarded_by="Ms Director"))[1])
+    assert (
+        "As the concerned Point of Contact, please supply this information through the button below without delay."
+        in forward
+    )
+    assert "direct this to the concerned Point of Contact" not in forward
+    reply = text_of(render_onboarding_email("reply", ctx())[1])
+    assert (
+        "We strongly compel you to direct this to the concerned Point of Contact and supply this information" in reply
+    )
+    released = render_onboarding_email(
+        "forward", ctx(forwarded_by="Ms Director"), template="email/onboarding_forward_2.html.j2"
+    )
+    assert "We strongly compel you to direct this to the concerned Point of Contact" in text_of(released[1])
+
+
 def test_no_note_without_forwarded_by():
     for variant in (*VARIANTS, "forward"):
         _, body = render_onboarding_email(variant, ctx())
@@ -322,7 +517,8 @@ def answer_boxes(body: str) -> list[str]:
 
 
 def test_reply_answer_boxes():
-    _, body = render_onboarding_email("reply", ctx())
+    """Reply 3 (B96: reply 4 has no question list and no boxes)."""
+    _, body = render_onboarding_email("reply", ctx(), template="email/onboarding_reply_3.html.j2")
     expected = []
     for q in QUESTIONNAIRE.questions:
         expected += list(q.reply_fields) or [q.answer_hint]
@@ -343,7 +539,8 @@ def test_reply_answer_boxes():
 
 
 def test_reply_variant_keeps_the_banking_section_and_note():
-    _, body = render_onboarding_email("reply", ctx())
+    """Reply 3 (B96: reply 4 keeps the note only, test_link_email_lists_no_questions)."""
+    _, body = render_onboarding_email("reply", ctx(), template="email/onboarding_reply_3.html.j2")
     text = text_of(body)
     for section in QUESTIONNAIRE.sections:
         assert section.title in text

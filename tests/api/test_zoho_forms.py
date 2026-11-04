@@ -3,6 +3,7 @@ files, carry-over, failures), the admin list and assign, and the Zoho link in qu
 example.com addresses, fake bank numbers, a test secret."""
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -35,6 +36,7 @@ from .answer_data import HOLDER, IFSC, NUMBER, make_set, submission
 from .conftest import COMPANY, PDF, bearer
 from .factory import Data
 from .test_airports import assert_error, assert_headers
+from .test_files import inbound
 
 BASE = "/api/v1/onboarding"
 URL = f"{BASE}/webhooks/zoho-forms"
@@ -714,11 +716,15 @@ def test_zoho_template_buttons_open_the_zoho_form(db_session: Session, data: Dat
     data.setting("zoho_forms.form_url", ZOHO_URL + "?lang=en")
     data.setting("template.active", "zoho")
     email = _queue(db_session, data)
-    assert (email.template_key, email.template_version) == ("zoho", "1")
+    assert (email.template_key, email.template_version) == ("zoho", "2")  # B93 (1: B74)
     assert email.render_context["zohoFormUrl"] == ZOHO_URL + "?lang=en"  # no token in render_context
     rendered = email_service.render_stored(email, form_url=HOSTED, reply_to=REPLY_TO, zoho_ref=REF)
-    assert rendered.html.count(f"{ZOHO_URL}?lang=en&amp;ref={REF}") == 2  # the top and the bottom button
-    assert HOSTED not in rendered.html and "mailto:" not in rendered.html.split("signature-meta")[0]
+    # the top and the bottom button, and B103's link written out under the buttons (its href and its text)
+    assert rendered.html.count(f"{ZOHO_URL}?lang=en&amp;ref={REF}") == 4
+    assert HOSTED not in rendered.html
+    mailtos = re.findall(r'href="mailto:([^"?]+)', rendered.html.split("signature-meta")[0])
+    # B101: only Forward to a Colleague, no reply draft; B103: and the forward address written out under the buttons
+    assert mailtos == [REPLY_TO.replace("@", "-fwd@")] * 2
     assert "Submit Airport Details" in rendered.html
     preview = email_service.render_stored(email, preview=True)
     assert REF not in preview.html and ZOHO_URL not in preview.html and "https://••••" in preview.html
@@ -726,7 +732,7 @@ def test_zoho_template_buttons_open_the_zoho_form(db_session: Session, data: Dat
         email_service.render_stored(email, form_url=HOSTED, reply_to=REPLY_TO)  # the reference is required
 
 
-@pytest.mark.parametrize(("template", "version", "button"), [("reply", "3", "mailto:"), ("link", "2", HOSTED)])
+@pytest.mark.parametrize(("template", "version", "button"), [("reply", "4", "mailto:"), ("link", "3", HOSTED)])
 def test_reply_and_link_templates_have_no_zoho_link(
     db_session: Session, data: Data, template: str, version: str, button: str
 ) -> None:
@@ -737,7 +743,49 @@ def test_reply_and_link_templates_have_no_zoho_link(
     assert (email.template_key, email.template_version) == (template, version)
     assert "zohoFormUrl" not in email.render_context
     rendered = email_service.render_stored(email, form_url=HOSTED, reply_to=REPLY_TO, zoho_ref=REF)
-    assert ZOHO_URL not in rendered.html and "Fill in the Online Form" not in rendered.html and button in rendered.html
+    html = rendered.html
+    assert ZOHO_URL not in html and "Fill in the Online Form" not in html and "Prefer a web form?" not in html
+    assert button in html
+
+
+def test_version_settings_offer_every_released_version() -> None:
+    """B94: each template.version.* setting offers `latest` and exactly the versions of TEMPLATES."""
+    from pyservices.modules.onboarding.settings_defs import ONBOARDING_SETTINGS
+
+    versions = {d.key.removeprefix("template.version."): d for d in ONBOARDING_SETTINGS if "template.version." in d.key}
+    assert set(versions) == {"reply", "link", "zoho", "forward"}
+    for key, definition in versions.items():
+        assert definition.default == "latest"
+        assert definition.choices == ("latest", *sorted(email_service.TEMPLATES[key], key=int)), key
+
+
+@pytest.mark.parametrize(
+    ("template", "chosen", "version"),
+    [("link", "latest", "3"), ("link", "2", "2"), ("link", "1", "1"), ("zoho", "1", "1"), ("reply", "2", "2")],
+)
+def test_version_setting_rolls_new_emails_back(
+    db_session: Session, data: Data, template: str, chosen: str, version: str
+) -> None:
+    """B94: template.version.<key> picks the version new emails use (`latest` = the newest); it is in the snapshot."""
+    data.setting("zoho_forms.form_url", ZOHO_URL)
+    data.setting("template.active", template)
+    data.setting(f"template.version.{template}", chosen)
+    email = _queue(db_session, data)
+    assert (email.template_key, email.template_version) == (template, version)
+    assert email.settings_snapshot[f"template.version.{template}"] == chosen
+    rendered = email_service.render_stored(email, form_url=HOSTED, reply_to=REPLY_TO, zoho_ref=REF)
+    assert ("Information Required" in rendered.html) == (version != "3" or template == "reply")  # B93: link 3
+
+
+def test_version_setting_applies_to_new_emails_only(db_session: Session, data: Data) -> None:
+    """B94: an email keeps the version it was queued with after the setting changes."""
+    data.setting("template.active", "link")
+    data.setting("template.version.link", "2")
+    first = _queue(db_session, data)
+    data.setting("template.version.link", "latest")
+    second = _queue(db_session, data)
+    assert (first.template_version, second.template_version) == ("2", "3")
+    assert "Information Required" in email_service.render_stored(first, form_url=HOSTED, reply_to=REPLY_TO).html
 
 
 def test_zoho_template_needs_the_url(
@@ -794,6 +842,35 @@ def test_change_sets_have_no_personal_data(zclient: TestClient, sent_email: Call
     deliver(zclient, fields())
     change_sets = db_session.scalars(select(CoreChangeSet).where(CoreChangeSet.timeline_id == email.airport_id)).all()
     assert all(c.actor_email is None and c.actor_name is None for c in change_sets)
+
+
+def test_a_forward_ref_creates_the_answer_set(zclient: TestClient, data: Data, db_session: Session) -> None:
+    """B101: a Zoho entry from the Zoho forward sent to a colleague (its own reply token in ``ref``) is matched to that
+    forward; the set belongs to the airport's cycle and waits for review."""
+    airport = data.airport()
+    cycle = data.cycle(airport)
+    request = inbound(data, airport, kind="forward_request")
+    colleague = data.recipient(
+        airport, email="ops.manager@example.org", mail_role="cc", source="forwarded", source_inbound_email_id=request.id
+    )
+    forward = data.email(
+        airport,
+        cycle,
+        kind="forward",
+        template_key="forward_zoho",
+        forward_recipient_id=colleague.id,
+        forward_inbound_email_id=request.id,
+        status="sent",
+        sent_at=NOW,
+        reply_token_hash=token_hash(REF),
+    )
+    data.commit()
+    response = deliver(zclient, fields())
+    assert response.json() == {"status": "answer_set_created"}
+    [row] = rows(db_session)
+    answer_set = db_session.get(OnboardingAnswerSet, row.answer_set_id)
+    assert (row.email_id, answer_set.email_id, answer_set.cycle_id) == (forward.id, forward.id, cycle.id)
+    assert (answer_set.channel, answer_set.status) == ("zoho_form", "needs_review")
 
 
 def test_a_followup_ref_creates_the_answer_set(zclient: TestClient, data: Data, db_session: Session) -> None:

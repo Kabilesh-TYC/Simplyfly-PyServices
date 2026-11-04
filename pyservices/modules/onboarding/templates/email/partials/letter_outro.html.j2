@@ -1,7 +1,9 @@
 {#- Closing of the letter. Copy is verbatim from "Airport Letter v3.docx".
-    Expects `cta_label`; `cta_href` is optional and defaults to `form_url`. -#}
+    Expects `cta_label`; `cta_href` is optional and defaults to `form_url`. With `no_stat_cards` (B97: link 3, zoho 2,
+    reply 4, forward 3) the One-time / Every 60 days cards are left out; the paragraph that says it stays. -#}
 {% import "email/macros.html.j2" as ui %}
 {% call ui.row("block-tight") %}
+{% if not no_stat_cards | default(false) %}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
   <tr><td class="block">
 {{ ui.cards([
@@ -10,6 +12,7 @@
 ], style="card-outline", title_class="stat-value") }}
   </td></tr>
 </table>
+{% endif %}
             <p class="p">We understand that you manage highly demanding operations, and this request may initially seem like an additional task. However, please be assured that this comprehensive data collection is a one-time exercise. Moving forward, our automated system will simply send a brief revalidation email once every 60 days. This ensures that if any of your procedures or contacts change, your airport’s profile is updated instantly for the world to see.</p>
             <p class="p">We respectfully, yet urgently, request that you do not set this aside. Your immediate response and support are the absolute cornerstones of our mission to create a unified system of communication between airport operators and aircraft operators. Thank you for your precious time, your vital contribution to the nation's economy, and for taking immediate action to help us make the Indian skies soar.</p>
 {% endcall %}

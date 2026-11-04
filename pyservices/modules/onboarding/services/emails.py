@@ -6,7 +6,8 @@
 - ``render_stored`` (§24.3): the one render function of the sender and the preview. A stored email is rendered from
   ``TEMPLATES[template_key][template_version]``, its ``render_context`` and the questionnaire it recorded
   (``questions.get``, never ``CURRENT``); the text part is the ``.txt.j2`` beside the template where it exists
-  (``bank_notice``, ``answers_followup``), else ``html_to_text`` of the HTML (B30).
+  (``bank_notice``, ``answers_followup``), the HTML laid out for reading for the templates in
+  ``TEXT_LAYOUT_TEMPLATES`` (B103), else ``html_to_text`` of the HTML (B30).
 - §10.1-§10.5: list, detail, preview, mark-sent, requeue.
 
 ``template_key`` / ``template_version`` are recorded only (E3): nothing here branches on them except the choice of the
@@ -40,7 +41,7 @@ from pyservices.core.mailer import FILE_BACKEND_FROM, MailerNotConfiguredError
 from pyservices.core.module import API_PREFIX
 from pyservices.core.templates import html_to_text, render_email
 from pyservices.modules.onboarding import emails as onboarding_emails
-from pyservices.modules.onboarding import options, questions
+from pyservices.modules.onboarding import options, questions, samples
 from pyservices.modules.onboarding.context import OnboardingEmailContext, missing_company_details
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
@@ -63,17 +64,35 @@ EMAILS = "onboarding_emails"
 # §24.1: template key -> version -> file. A released version's file is never edited (copy to a new file and add a
 # version).
 TEMPLATES: dict[str, dict[str, str]] = {
-    "reply": {  # 2: B66; 3: B73 (the Zoho Forms link)
+    "reply": {  # 2: B66; 3: B73 (the Zoho Forms link); 4: B96 (no question list)
         "1": "email/onboarding_reply.html.j2",
         "2": "email/onboarding_reply_2.html.j2",
         "3": "email/onboarding_reply_3.html.j2",
+        "4": "email/onboarding_reply_4.html.j2",
     },
-    "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2"},  # B67; 2: B73
-    "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},  # 2: B73
-    "zoho": {"1": "email/onboarding_zoho.html.j2"},  # B74: the Zoho Forms email
-    "bank_notice": {"1": "email/bank_notice.html.j2"},
-    "answers_followup": {"1": "email/answers_followup.html.j2"},  # B75
+    "forward": {  # B67; 2: B73; 3: B96 (no question list)
+        "1": "email/onboarding_forward.html.j2",
+        "2": "email/onboarding_forward_2.html.j2",
+        "3": "email/onboarding_forward_3.html.j2",
+    },
+    "link": {  # 2: B73; 3: B93 (no question list)
+        "1": "email/onboarding_link.html.j2",
+        "2": "email/onboarding_link_2.html.j2",
+        "3": "email/onboarding_link_3.html.j2",
+    },
+    "zoho": {"1": "email/onboarding_zoho.html.j2", "2": "email/onboarding_zoho_2.html.j2"},  # B74; 2: B93
+    "forward_link": {"1": "email/onboarding_forward_link.html.j2"},  # B101
+    "forward_zoho": {"1": "email/onboarding_forward_zoho.html.j2"},  # B101
+    "bank_notice": {"1": "email/bank_notice.html.j2", "2": "email/bank_notice_2.html.j2"},  # 2: B98 (centred)
+    "answers_followup": {  # B75; 2: B98 (centred)
+        "1": "email/answers_followup.html.j2",
+        "2": "email/answers_followup_2.html.j2",
+    },
 }
+
+# B103: the template files whose text part is laid out for reading (``onboarding_emails.render_onboarding_text``)
+# and whose HTML is tidied; the older versions keep ``html_to_text`` of their HTML (B30), as sent.
+TEXT_LAYOUT_TEMPLATES = onboarding_emails.LAYOUT_TEMPLATES
 
 EMAIL_KINDS = ("request", "reminder", "bank_validation_notice", "forward", "answers_followup")
 EMAIL_STATUSES = ("awaiting_approval", "queued", "sending", "sent", "failed", "unknown", "discarded")
@@ -81,7 +100,10 @@ TRIGGERS = ("system", "admin")
 CYCLE_EMAIL_KINDS = ("request", "reminder")
 FORWARD_KIND = "forward"  # B66: the request sent to a colleague named in a forward request
 CYCLE_BOUND_KINDS = (*CYCLE_EMAIL_KINDS, FORWARD_KIND)  # withdrawn when their cycle closes
-FORWARD_TEMPLATE = "forward"  # B67: the template of every forward email
+FORWARD_TEMPLATE = "forward"  # B67: the forward email of the reply email (B101: and of anything else)
+FORWARD_LINK_TEMPLATE = "forward_link"  # B101: the forward email of the web form email
+FORWARD_ZOHO_TEMPLATE = "forward_zoho"  # B101: the forward email of the Zoho Forms email
+FORWARD_TEMPLATES = (FORWARD_TEMPLATE, FORWARD_LINK_TEMPLATE, FORWARD_ZOHO_TEMPLATE)
 FORWARD_RECIPIENT_NAME = "Sir/Madam"  # B66: the greeting of a forward email whose recipient has no name
 NOTICE_KIND = "bank_validation_notice"
 NOTICE_TEMPLATE = "bank_notice"
@@ -136,6 +158,28 @@ def newest_version(template_key: str) -> str:
     return max(TEMPLATES[template_key], key=int)
 
 
+LATEST_VERSION = "latest"
+
+
+def chosen_version(template_key: str, settings: Mapping[str, Any]) -> str:
+    """B94: the version new emails of ``template_key`` use: the setting ``template.version.<key>`` (a released
+    version, to roll back) or the newest for ``latest`` and for the templates without such a setting."""
+    chosen = settings.get(f"template.version.{template_key}", LATEST_VERSION)
+    return newest_version(template_key) if chosen == LATEST_VERSION else chosen
+
+
+def forward_template_for(original_key: str | None, settings: Mapping[str, Any]) -> str:
+    """B101: the template of a forward email, the same kind as the email whose "Forward to a Colleague" button was
+    used: a web form email (or its forward) → ``forward_link``; a Zoho Forms email (or its forward) →
+    ``forward_zoho`` while ``zoho_forms.form_url`` is usable, else ``forward``; anything else (the reply email, its
+    forward, an unknown email) → ``forward``."""
+    if original_key in ("link", FORWARD_LINK_TEMPLATE):
+        return FORWARD_LINK_TEMPLATE
+    if original_key in (ZOHO_TEMPLATE, FORWARD_ZOHO_TEMPLATE) and zoho_form_base(settings) is not None:
+        return FORWARD_ZOHO_TEMPLATE
+    return FORWARD_TEMPLATE
+
+
 def new_message_id() -> str:
     """``<{uuid4 hex}@pyservices.simplyfly>`` — generated once per email and never changed (B9)."""
     return f"<{uuid.uuid4().hex}@{MESSAGE_ID_DOMAIN}>"
@@ -146,7 +190,7 @@ def settings_snapshot(settings: Mapping[str, Any], ignore_window: bool) -> dict[
     values = {
         key: value
         for key, value in settings.items()
-        if key.startswith(("mailing.", "reminders.")) or key == "template.active"
+        if key.startswith(("mailing.", "reminders.", "template."))  # B94: template.active and template.version.*
     }
     return {**values, "ignoreWindow": ignore_window}
 
@@ -273,6 +317,7 @@ def queue_email(
     forward_recipient: OnboardingRecipient | None = None,
     forward_inbound_email_id: str | None = None,
     forwarded_by: str | None = None,
+    forward_template: str = FORWARD_TEMPLATE,
     triggered_by: Literal["system", "admin"],
     user_id: str | None,
     ignore_window: bool,
@@ -304,7 +349,9 @@ def queue_email(
         render_context = build_render_context(session, airport, company)
         subject = subject_for(kind)
     elif kind == FORWARD_KIND and cycle is not None and forward_recipient is not None and forward_inbound_email_id:
-        template_key = FORWARD_TEMPLATE
+        if forward_template not in FORWARD_TEMPLATES:
+            raise ValueError("a forward uses one of the forward templates (forward_template_for)")
+        template_key = forward_template  # B101
         name = forward_recipient.name or FORWARD_RECIPIENT_NAME
         render_context = {
             **build_render_context(session, airport, company),
@@ -314,7 +361,7 @@ def queue_email(
         subject = subject_for("request")
     else:
         raise ValueError("a request, reminder or forward belongs to a cycle (a forward also to a recipient)")
-    if template_key == ZOHO_TEMPLATE:  # B74: only the Zoho Forms email links to Zoho
+    if template_key in (ZOHO_TEMPLATE, FORWARD_ZOHO_TEMPLATE):  # B74: only the Zoho Forms emails link to Zoho
         zoho = zoho_form_base(settings)
         if zoho is None:
             raise ValueError("the zoho template needs zoho_forms.form_url (checked by require_template_ready)")
@@ -331,7 +378,7 @@ def queue_email(
         triggered_by=triggered_by,
         triggered_by_user_id=user_id,
         template_key=template_key,
-        template_version=newest_version(template_key),
+        template_version=chosen_version(template_key, settings),  # B94
         render_context=render_context,
         subject=subject,
         form_token_hash=token_hash(hmac.email_token(email_id, "form")),
@@ -520,9 +567,10 @@ def render_stored(
     preview: bool = False,
 ) -> RenderedEmail:
     """Renders a stored email: ``TEMPLATES[template_key][template_version]`` with ``render_context`` and
-    ``questions.get(render_context.questionnaireVersion)``. Request / reminder: the text part is the converted HTML
-    (B30). Bank notice: its ``.txt.j2``; it has no form link or reply address in its text and its ``render_context``
-    holds masked values only, so the preview renders it the same way.
+    ``questions.get(render_context.questionnaireVersion)``. Request / reminder / forward: the text part is the HTML
+    laid out for reading for the templates in ``TEXT_LAYOUT_TEMPLATES`` (B103), else the converted HTML (B30). Bank
+    notice: its ``.txt.j2``; it has no form link or reply address in its text and its ``render_context`` holds masked
+    values only, so the preview renders it the same way.
 
     ``preview=True`` (§10.3, B30): the context is validated with valid stand-ins, then the placeholders
     ``https://••••`` / ``••••@••••`` are put in with ``model_copy`` — no real token or address is computed.
@@ -550,7 +598,54 @@ def render_stored(
         zoho_url = zoho_form_link(zoho_base, zoho_ref) if zoho_base else None
         context = _context(email.render_context, form_url, reply_to, zoho_url)
     _, html = onboarding_emails.render_onboarding_email(email.template_key, context, questionnaire, template=template)
-    return RenderedEmail(subject=email.subject, html=html, text=html_to_text(html))
+    if template in TEXT_LAYOUT_TEMPLATES:
+        text = onboarding_emails.render_onboarding_text(email.template_key, html, context.airport_name, questionnaire)
+    else:
+        text = html_to_text(html)
+    return RenderedEmail(subject=email.subject, html=html, text=text)
+
+
+# --- B95: a template version previewed with sample values ----------------------------------------------------------
+
+VERSIONED_TEMPLATES = ("reply", "link", "zoho", "forward")  # the templates with a ``template.version.*`` setting
+SAMPLE_AIRPORT_NAME = "Sample Airport"
+SAMPLE_ICAO_CODE = "XXXX"
+
+
+def preview_template(template_key: str, version: str, company: OnboardingSettings) -> RenderedEmail:
+    """B95: ``TEMPLATES[template_key][version]`` (``latest`` = the newest) rendered as a §10.3 preview for a sample
+    airport, with the company details (samples for those not set) and the current questionnaire. Nothing is stored;
+    an unknown template or version → ``NotFound``."""
+    if template_key not in VERSIONED_TEMPLATES:
+        raise NotFound("template not found")
+    resolved = newest_version(template_key) if version == LATEST_VERSION else version
+    if resolved not in TEMPLATES[template_key]:
+        raise NotFound("template version not found")
+    details = {key: value or samples.SAMPLE[key] for key, value in company.model_dump().items()}
+    render_context: dict[str, Any] = {
+        "questionnaireVersion": questions.CURRENT.QUESTIONNAIRE_VERSION,
+        "airportName": SAMPLE_AIRPORT_NAME,
+        "icaoCode": SAMPLE_ICAO_CODE,
+        "recipientName": DEFAULT_RECIPIENT_NAME,
+        "cin": details["cin"],
+        "gstin": details["gstin"],
+        "senderName": details["sender_name"],
+        "contactEmail": details["contact_email"],
+        "contactPhone": details["contact_phone"],
+        "websiteUrl": details["website_url"],
+    }
+    if template_key == FORWARD_TEMPLATE:
+        render_context |= {"recipientName": FORWARD_RECIPIENT_NAME, "forwardedBy": DEFAULT_RECIPIENT_NAME}
+    if template_key == ZOHO_TEMPLATE:
+        render_context["zohoFormUrl"] = STAND_IN_ZOHO_URL  # replaced by the placeholder
+    email = OnboardingEmail(
+        kind=FORWARD_KIND if template_key == FORWARD_TEMPLATE else "request",
+        template_key=template_key,
+        template_version=resolved,
+        render_context=render_context,
+        subject=subject_for("request"),
+    )
+    return render_stored(email, preview=True)
 
 
 # --- §10.1 list, §10.2 detail ----------------------------------------------------------------------------------------

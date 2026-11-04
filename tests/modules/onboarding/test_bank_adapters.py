@@ -2,6 +2,7 @@
 network; invented values only."""
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -156,6 +157,17 @@ def test_notice_renders_with_the_wording() -> None:
     assert "Regards,\nTest Sender · onboarding@example.com · +91 00000 00000" in rendered.text
     assert 'name="color-scheme" content="light only"' in rendered.html and "bgcolor=" in rendered.html
     assert "12345678904321" not in rendered.html + rendered.text and "ABCD0123456" not in rendered.html
+
+
+def test_notice_paragraphs_justified_from_version_2() -> None:
+    """B98: version 2 justifies the paragraphs and the note; version 1 (notices already sent) does not."""
+    newest = stored_notice()
+    newest.template_version = "2"
+    html = email_service.render_stored(newest).html
+    for tag in re.findall(r'<[a-z0-9]+ class="(?:p|note|signoff|signature-meta)"[^>]*>', html):
+        assert "text-align: justify" in tag, tag
+    assert "text-align: justify" not in email_service.render_stored(stored_notice()).html
+    assert email_service.render_stored(newest).text == email_service.render_stored(stored_notice()).text
 
 
 def test_notice_strict_undefined() -> None:

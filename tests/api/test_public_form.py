@@ -34,6 +34,7 @@ from .answer_data import bank, make_set, submission
 from .conftest import PDF
 from .factory import Data
 from .test_airports import assert_error, assert_headers
+from .test_files import inbound
 
 BASE = "/api/v1/onboarding"
 NOW = datetime(2026, 10, 7, 6, 30, tzinfo=UTC)
@@ -517,3 +518,41 @@ def test_submit_without_a_current_set_and_files_refused(
     assert [detail["field"] for detail in assert_error(again, 422, "validation_failed")["details"]] == [
         "files.0.fileId"
     ]
+
+
+def test_a_colleague_submits_the_form_of_a_forward(
+    client: TestClient, data: Data, db_session: Session, blob_store: LocalBlobStore
+) -> None:
+    """B101: the web form forward sent to a colleague opens their own form; what they submit is an answer set of the
+    airport's cycle, linked to the forward email, waiting for review like any other."""
+    airport = data.airport(name="Forward Test Airport")
+    current_set(db_session, airport)  # its confirmed answers (the body keeps the current bank account)
+    cycle = data.cycle(airport)
+    colleague = data.recipient(
+        airport,
+        email="ops.manager@example.org",
+        mail_role="cc",
+        source="forwarded",
+        source_inbound_email_id=inbound(data, airport, kind="forward_request").id,
+    )
+    forward = data.email(
+        airport,
+        cycle,
+        kind="forward",
+        template_key="forward_link",
+        forward_recipient_id=colleague.id,
+        forward_inbound_email_id=colleague.source_inbound_email_id,
+        status="sent",
+        sent_at=NOW,
+        link_expires_at=NOW + timedelta(days=30),
+    )
+    token = crypto.get_hmac().email_token(forward.id, "form")
+    forward.form_token_hash = token_hash(token)
+    data.commit()
+    assert client.get(f"{BASE}/public/forms/{token}").status_code == 200
+    response = client.post(f"{BASE}/public/forms/{token}", json=BODY)
+    assert response.status_code == 201, response.text
+    db_session.expire_all()
+    answer_set = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == forward.id)).one()
+    assert (answer_set.airport_id, answer_set.cycle_id) == (airport.id, cycle.id)
+    assert (answer_set.channel, answer_set.status) == ("hosted_form", "needs_review")

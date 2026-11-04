@@ -40,6 +40,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingCycle,
     OnboardingEmail,
     OnboardingInboundEmail,
+    OnboardingRecipient,
 )
 from pyservices.modules.onboarding.schemas.answers import (
     AnswerComparison,
@@ -643,6 +644,23 @@ def _has_low_confidence() -> Any:
     return func.json_search(OnboardingAnswerSet.field_meta, "one", "low", None, "$.*.confidence").is_not(None)
 
 
+def submitted_by_unknown(session: Session, answer_set: OnboardingAnswerSet) -> bool:
+    """B102: the set was sent from an address (the reply's sender, the email typed on the hosted form, Zoho's
+    submitter) that is not a live contact of its airport, e.g. a colleague the email was forwarded to with the mail
+    app's own Forward. False without an address. Read live: adding the address as a contact clears it."""
+    address = (answer_set.submitted_by_email or "").strip().lower()
+    if not address:
+        return False
+    known = session.scalar(
+        select(OnboardingRecipient.id).where(
+            OnboardingRecipient.airport_id == answer_set.airport_id,
+            OnboardingRecipient.email_normalized == address,
+            OnboardingRecipient.deleted_at.is_(None),
+        )
+    )
+    return known is None
+
+
 def flags_of(session: Session, answer_set: OnboardingAnswerSet, current_answer_set_id: str | None) -> AnswerSetFlags:
     """§4.5 ``AnswerSetFlags``."""
     statuses = session.scalars(
@@ -669,6 +687,7 @@ def flags_of(session: Session, answer_set: OnboardingAnswerSet, current_answer_s
         )
     field_meta = answer_set.field_meta or {}
     return AnswerSetFlags(
+        submitted_by_unknown=submitted_by_unknown(session, answer_set),
         bank_warnings=sum(status in WARNING_STATUSES for status in statuses),
         low_confidence_fields=sum(_meta(field_meta, key).get("confidence") == "low" for key in field_meta),
         data_changed_since_arrival=answer_set.status == "needs_review"

@@ -4,25 +4,36 @@ from types import ModuleType
 from typing import Literal
 from urllib.parse import quote
 
-from pyservices.core.templates import render_email
+from pyservices.core.templates import html_to_layout_text, render_email, tidy_layout_whitespace
 from pyservices.modules.onboarding import questions
 from pyservices.modules.onboarding.context import OnboardingEmailContext
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 Variant = Literal["link", "form", "reply"]
-TemplateKind = Literal["link", "form", "reply", "forward", "zoho"]  # B67: "forward" for forward emails; B74: "zoho"
+# B67: "forward" for forward emails; B74: "zoho"; B101: the forward emails of the web form and Zoho emails
+TemplateKind = Literal["link", "form", "reply", "forward", "zoho", "forward_link", "forward_zoho"]
 VARIANTS: tuple[Variant, ...] = ("link", "form", "reply")
 
 SUBJECT = "Partnering in India’s Aviation Boom: Showcasing Your Airport on the Simplyfly Global Portal"
 
 _TEMPLATES: dict[TemplateKind, str] = {
-    "link": "email/onboarding_link_2.html.j2",  # B73: the newest versions (services.emails.TEMPLATES)
+    "link": "email/onboarding_link_3.html.j2",  # B93: the newest versions (services.emails.TEMPLATES)
     "form": "email/onboarding_form.html.j2",
-    "reply": "email/onboarding_reply_3.html.j2",  # B73 (version 2: B66)
-    "forward": "email/onboarding_forward_2.html.j2",  # B73 (version 1: B67)
-    "zoho": "email/onboarding_zoho.html.j2",  # B74: buttons open the Zoho Forms questionnaire
+    "reply": "email/onboarding_reply_4.html.j2",  # B96 (3: B73, 2: B66)
+    "forward": "email/onboarding_forward_3.html.j2",  # B96 (2: B73, 1: B67)
+    "zoho": "email/onboarding_zoho_2.html.j2",  # B74: buttons open the Zoho Forms questionnaire; 2: B93
+    "forward_link": "email/onboarding_forward_link.html.j2",  # B101
+    "forward_zoho": "email/onboarding_forward_zoho.html.j2",  # B101
 }
+# The variants with a "Forward to a Colleague" button (B66; B101: also the web form and Zoho emails), which need
+# the reply address; the reply and forward emails also have the reply draft button.
+FORWARD_BUTTON_VARIANTS = ("reply", "forward", "link", "zoho", "forward_link", "forward_zoho")
+REPLY_BUTTON_VARIANTS = ("reply", "forward")
+ZOHO_VARIANTS = ("zoho", "forward_zoho")
+# B103: the newest template files. Their HTML has no whitespace around its layout tags (``tidy_layout_whitespace``)
+# and their text part is laid out for reading (``render_onboarding_text``); older versions render as they were sent.
+LAYOUT_TEMPLATES = frozenset(_TEMPLATES[kind] for kind in FORWARD_BUTTON_VARIANTS)
 
 # Longer mailto: links can be truncated (e.g. by Outlook on Windows) or rejected by some clients.
 MAILTO_MAX_CHARS = 2000
@@ -101,6 +112,30 @@ def build_forward_mailto(reply_address: str, subject: str) -> str:
     return f"mailto:{address}?subject={subject_part}&body={quote(FORWARD_DRAFT, safe='')}"
 
 
+# B103: the answer block of the text part of the reply and forward emails, in place of the reply button.
+ANSWERS_HEADING = "YOUR ANSWERS"
+ANSWERS_INTRO = (
+    "To reply by plain email: copy the lines below to the top of your reply, write each answer after its colon, "
+    "and send."
+)
+
+
+def answers_block(airport_name: str, questionnaire: ModuleType | None = None) -> str:
+    """B103: the heading, how to answer, and the reply draft (``reply_draft_body`` at its full level, so the reply
+    parser reads the answers typed after its colons)."""
+    draft = reply_draft_body(airport_name, 0, questionnaire).replace("\r\n", "\n")
+    return f"{ANSWERS_HEADING}\n\n{ANSWERS_INTRO}\n\n{draft}"
+
+
+def render_onboarding_text(
+    variant: TemplateKind, html: str, airport_name: str, questionnaire: ModuleType | None = None
+) -> str:
+    """B103: the text part laid out for reading (``core.templates.html_to_layout_text``) of a template that marks
+    itself for it; the reply and forward emails get ``answers_block`` where their reply button is."""
+    slots = {"answers": answers_block(airport_name, questionnaire)} if variant in REPLY_BUTTON_VARIANTS else {}
+    return html_to_layout_text(html, slots)
+
+
 def render_onboarding_email(
     variant: TemplateKind,
     context: OnboardingEmailContext,
@@ -117,19 +152,22 @@ def render_onboarding_email(
         raise ValueError(f"unknown variant {variant!r}; expected one of {VARIANTS}")
     if variant == "form" and context.form_action_url is None:
         raise ValueError("the 'form' variant requires form_action_url")
-    if variant in ("reply", "forward") and context.reply_to_address is None:
+    if variant in FORWARD_BUTTON_VARIANTS and context.reply_to_address is None:
         raise ValueError(f"the {variant!r} variant requires reply_to_address")
-    if variant == "zoho" and context.zoho_form_url is None:
-        raise ValueError("the 'zoho' variant requires zoho_form_url")
+    if variant in ZOHO_VARIANTS and context.zoho_form_url is None:
+        raise ValueError(f"the {variant!r} variant requires zoho_form_url")
 
     extra = {}
-    if variant in ("reply", "forward"):
+    if variant in REPLY_BUTTON_VARIANTS:
         extra["reply_mailto"] = build_reply_mailto(
             context.reply_to_address, SUBJECT, context.airport_name, questionnaire
         )
+    if variant in FORWARD_BUTTON_VARIANTS:
         extra["forward_mailto"] = build_forward_mailto(context.reply_to_address, SUBJECT)
+        extra["forward_address"] = forward_address(context.reply_to_address)  # B103: written out under the buttons
+    template = template or _TEMPLATES[variant]
     html = render_email(
-        template or _TEMPLATES[variant],
+        template,
         {
             **context.model_dump(),
             "subject": SUBJECT,
@@ -139,4 +177,6 @@ def render_onboarding_email(
         },
         template_dirs=[TEMPLATE_DIR],
     )
+    if template in LAYOUT_TEMPLATES:
+        html = tidy_layout_whitespace(html)
     return SUBJECT, html

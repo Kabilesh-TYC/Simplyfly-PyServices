@@ -41,7 +41,7 @@ from pyservices.modules.onboarding.services.airports import (
     recipient_label,
     recipient_values,
 )
-from pyservices.modules.onboarding.services.emails import FORWARD_KIND, queue_email
+from pyservices.modules.onboarding.services.emails import FORWARD_KIND, forward_template_for, queue_email
 from pyservices.modules.onboarding.services.recipients import apply_recipient_rules
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
@@ -193,6 +193,7 @@ def process_forward_request(
                 result["outcome"] = "limit_reached"
                 continue
             recipient = _add_recipient(session, airport, address, inbound.id, recorder)
+            original = session.get(OnboardingEmail, inbound.matched_email_id) if inbound.matched_email_id else None
             email = queue_email(
                 session,
                 kind=FORWARD_KIND,
@@ -201,6 +202,7 @@ def process_forward_request(
                 forward_recipient=recipient,
                 forward_inbound_email_id=inbound.id,
                 forwarded_by=forwarded_by(inbound),
+                forward_template=forward_template_for(original.template_key if original else None, settings),  # B101
                 triggered_by="system",
                 user_id=None,
                 ignore_window=False,

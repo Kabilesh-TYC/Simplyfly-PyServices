@@ -82,6 +82,7 @@ FLAG_KEYS = {
     "bankValidationPending",
     "bankNoticeAwaitingApproval",
     "aiSkippedBudget",
+    "submittedByUnknown",
 }
 BANK_KEYS = {
     "id",
@@ -255,6 +256,7 @@ def test_queue_success_filters_and_sorts(client: TestClient, admin: str, data: D
         "bankValidationPending": 1,  # ifsc_lookup queued on arrival
         "bankNoticeAwaitingApproval": False,
         "aiSkippedBudget": False,
+        "submittedByUnknown": True,  # B102: director@example.org is no contact of this airport
     }
     by_id = {entry["id"]: entry for entry in body["items"]}
     assert by_id[warned.id]["flags"]["bankWarnings"] == 1
@@ -1201,3 +1203,27 @@ def test_admin_edit_bank_entries_permissions_and_404(
     db_session.expire_all()
     mailing = data.mailing(airport)
     assert mailing.next_send_due_at == NOW + timedelta(days=60)  # recalculated on every confirmation
+
+
+def test_submitted_by_unknown(client: TestClient, admin: str, data: Data, db_session: Session) -> None:
+    """B102: flagged while the sender is no live contact of the airport (e.g. a colleague the email was forwarded to
+    with the mail app's Forward); adding the address as a contact clears it; any case; no address, no flag."""
+    airport = data.airport()
+    answer_set = make_set(db_session, airport)  # sent by director@example.org
+
+    def flag() -> bool:
+        detail = ok(client.get(f"{BASE}/answer-sets/{answer_set.id}", headers=bearer(admin)))
+        return detail["flags"]["submittedByUnknown"]
+
+    assert flag() is True
+    data.recipient(data.airport(), email="director@example.org")  # a contact of another airport does not count
+    assert flag() is True
+    contact = data.recipient(airport, email="Director@Example.org")
+    data.commit()
+    assert flag() is False
+    contact.deleted_at = clock.utcnow()
+    data.commit()
+    assert flag() is True
+    answer_set.submitted_by_email = None
+    data.commit()
+    assert flag() is False

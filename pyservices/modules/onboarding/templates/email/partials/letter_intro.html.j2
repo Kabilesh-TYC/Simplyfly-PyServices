@@ -1,4 +1,7 @@
-{#- Letter text up to the questionnaire. Copy is verbatim from "Airport Letter v3.docx". -#}
+{#- Letter text up to the questionnaire. Copy is verbatim from "Airport Letter v3.docx", except with `points_to_form`
+    (B93: link 3, zoho 2, which list no questions): the two sentences that pointed at the list point at the form;
+    with `points_to_reply` (B96: reply 4, forward 3) at the reply. With `as_point_of_contact` (B100: forward 3, sent to
+    the colleague named as the right person) the callout addresses them as the Point of Contact. -#}
 {% import "email/macros.html.j2" as ui %}
 {% call ui.row("block-first") %}
             <p class="p">Dear {{ recipient_name }},</p>
@@ -26,8 +29,8 @@
 ]) }}
 {% endcall %}
 {% call ui.row("block-tight") %}
-            <p class="p">To successfully showcase your esteemed airport on this global platform, we absolutely depend on your immediate cooperation. We urgently implore your office to provide the critical operational details listed below. Without this essential data, your airport risks being entirely unrepresented to the world's premium business operators who are actively seeking to fly into your city. Supplying this information is not merely a request; it is a critical necessity to ensure your facility captures its rightful share of this booming international market and integrates seamlessly into the national grid.</p>
+            <p class="p">To successfully showcase your esteemed airport on this global platform, we absolutely depend on your immediate cooperation. We urgently implore your office to provide the critical operational details {% if points_to_form | default(false) %}through the secure online form linked in this email{% elif points_to_reply | default(false) %}by replying to this email{% else %}listed below{% endif %}. Without this essential data, your airport risks being entirely unrepresented to the world's premium business operators who are actively seeking to fly into your city. Supplying this information is not merely a request; it is a critical necessity to ensure your facility captures its rightful share of this booming international market and integrates seamlessly into the national grid.</p>
 {% endcall %}
 {% call ui.row() %}
-{% call ui.callout() %}We strongly compel you to direct this to the concerned Point of Contact and supply the following information without delay:{% endcall %}
+{% call ui.callout() %}{% if as_point_of_contact | default(false) %}As the concerned Point of Contact, please supply this information through the button below without delay.{% else %}We strongly compel you to direct this to the concerned Point of Contact and supply {% if points_to_form | default(false) or points_to_reply | default(false) %}this information through the button below without delay.{% else %}the following information without delay:{% endif %}{% endif %}{% endcall %}
 {% endcall %}

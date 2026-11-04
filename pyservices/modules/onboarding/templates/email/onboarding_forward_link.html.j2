@@ -1,0 +1,41 @@
+{#- Forward email of the web form (B101), version 1: sent to a colleague named in a forward request (B66) when the
+    request they forward is a web form email. As link 3, with the note naming who asked us to write (`forwarded_by`)
+    and the callout addressing the colleague as the Point of Contact (`as_point_of_contact`, B100).
+    B103: no preheader; the fallback lines under the buttons (partials/button_fallback.html.j2); the text part laid
+    out for reading (services.emails.TEXT_LAYOUT_TEMPLATES). -#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block extra_styles %}
+.zoho-link { color: {{ colors.saffron }}; font-weight: bold; }
+.btn-pair { padding: 4px 6px; }
+.btn-cell-alt { border: 2px solid {{ colors.saffron }}; border-radius: 6px; background: {{ colors.white }}; }
+.btn-alt { display: inline-block; padding: 12px 30px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.saffron }}; text-decoration: none; border-radius: 6px; font-family: Arial, Helvetica, sans-serif; }
+.ways { margin-top: 20px; }
+.ways-cell { padding: 14px 18px; border: 1px solid {{ colors.border }}; border-radius: 6px; background: {{ colors.panel }}; text-align: left; font-family: Arial, Helvetica, sans-serif; }
+.ways-title { margin: 0 0 8px 0; font-size: 14px; line-height: 20px; font-weight: bold; color: {{ colors.navy }}; text-align: left; }
+.ways-item { margin: 0 0 6px 0; font-size: 13px; line-height: 20px; color: {{ colors.text }}; text-align: left; }
+{#- B103: the fallback lines under the buttons -#}
+.fallback { margin: 10px 0 0 0; font-size: 12px; line-height: 18px; color: {{ colors.muted }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.fallback-url { color: {{ colors.muted }}; overflow-wrap: anywhere; word-break: break-word; }
+{#- B98: every paragraph justified -#}
+.p, .h2, .small, .callout, .notice, .signoff, .signature-name, .signature-meta { text-align: justify; }
+{% endblock %}
+{% block content %}
+{% with points_to_form = true, as_point_of_contact = true %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% endwith %}
+{% call ui.row() %}
+{% with primary_href = form_url, primary_label = "Submit Airport Details" %}
+{% include "email/partials/forward_pair.html.j2" %}
+{% endwith %}
+{% with ways_reply = false %}
+{% include "email/partials/other_ways.html.j2" %}
+{% endwith %}
+{% endcall %}
+{% include "email/partials/banking_note.html.j2" %}
+{% with cta_label = "Submit Airport Details", no_stat_cards = true %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

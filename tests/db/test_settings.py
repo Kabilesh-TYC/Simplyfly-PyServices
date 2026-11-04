@@ -51,7 +51,7 @@ def _constraints(cell: str) -> dict[str, object]:
         found["min"], found["max"] = int(match[1]), int(match[2])
     elif match := re.search(r"max_length=(\d+)", cell):
         found["max_length"] = int(match[1])
-    elif names := re.findall(r"`([a-z_]+)`", cell.split(" + ", 1)[0]):
+    elif names := re.findall(r"`([a-z0-9_]+)`", cell.split(" + ", 1)[0]):  # B94: template versions are numbers
         found["choices"] = tuple(names)
     return found
 

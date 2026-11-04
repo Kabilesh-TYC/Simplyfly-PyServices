@@ -1,0 +1,62 @@
+{#-
+  Reply variant, version 4 (B96): version 3 without the question list and its answer boxes (as link 3 and zoho 2,
+  B93): the letter points at the reply (`points_to_reply`), the banking note stays under the buttons, and the reply
+  hint no longer mentions the boxes. Without the One-time / Every 60 days cards of the closing (B97, `no_stat_cards`). Every
+    paragraph justified (B98). The hints under the buttons are the "Other ways to respond" box (B99). Version 3 (B73): version 2 plus, under the reply hints, a link to the Zoho Forms questionnaire
+  when `zoho_form_url` is set (partials/zoho_link.html.j2). Version 2 (B66): version 1 plus a "Forward to a
+  Colleague" button next to the reply button.
+  The Reply-To header is a per-airport plus address; `reply_mailto` opens a pre-filled draft to it, and
+  `forward_mailto` opens a draft to the same address with "-fwd" (the inbox reader sends the request to the
+  addresses typed there).
+  No <form>/<input>/<textarea> elements (Outlook strips them): the answer boxes are plain table cells.
+  B103: no preheader; the fallback lines under the buttons (partials/button_fallback.html.j2); the text part laid
+  out for reading (services.emails.TEXT_LAYOUT_TEMPLATES).
+-#}
+{% extends "email/base.html.j2" %}
+{% import "email/macros.html.j2" as ui %}
+{% block hero_title %}Partnering in India’s Aviation Boom{% endblock %}
+{% block hero_subtitle %}Showcasing <strong class="hero-strong">{{ airport_name }}{% if icao_code %} ({{ icao_code }}){% endif %}</strong> on the Simplyfly Global Portal{% endblock %}
+{% block extra_styles %}
+.btn-pair { padding: 4px 6px; }
+.btn-cell-alt { border: 2px solid {{ colors.saffron }}; border-radius: 6px; background: {{ colors.white }}; }
+.btn-alt { display: inline-block; padding: 12px 30px; font-size: 15px; line-height: 20px; font-weight: bold; color: {{ colors.saffron }}; text-decoration: none; border-radius: 6px; font-family: Arial, Helvetica, sans-serif; }
+.zoho-link { color: {{ colors.saffron }}; font-weight: bold; }
+.ways { margin-top: 20px; }
+.ways-cell { padding: 14px 18px; border: 1px solid {{ colors.border }}; border-radius: 6px; background: {{ colors.panel }}; text-align: left; font-family: Arial, Helvetica, sans-serif; }
+.ways-title { margin: 0 0 8px 0; font-size: 14px; line-height: 20px; font-weight: bold; color: {{ colors.navy }}; text-align: left; }
+.ways-item { margin: 0 0 6px 0; font-size: 13px; line-height: 20px; color: {{ colors.text }}; text-align: left; }
+{#- B103: the fallback lines under the buttons -#}
+.fallback { margin: 10px 0 0 0; font-size: 12px; line-height: 18px; color: {{ colors.muted }}; text-align: center; font-family: Arial, Helvetica, sans-serif; }
+.fallback-url { color: {{ colors.muted }}; overflow-wrap: anywhere; word-break: break-word; }
+{#- B98: every paragraph justified -#}
+.p, .h2, .small, .callout, .notice, .signoff, .signature-name, .signature-meta { text-align: justify; }
+{% endblock %}
+{% block content %}
+{% with points_to_reply = true %}
+{% include "email/partials/letter_intro.html.j2" %}
+{% endwith %}
+{% call ui.row() %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-pair stack" align="center">{{ ui.button(reply_mailto, "Reply with Your Answers") }}</td>
+    <td class="btn-pair stack" align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-cell-alt" align="center" bgcolor="{{ colors.white }}">
+      <a class="btn-alt" href="{{ forward_mailto }}" target="_blank">Forward to a Colleague</a>
+    </td>
+  </tr>
+</table>
+    </td>
+  </tr>
+</table>
+{% with fallback_reply = true %}
+{% include "email/partials/button_fallback.html.j2" %}
+{% endwith %}
+{% include "email/partials/other_ways.html.j2" %}
+{% endcall %}
+{% include "email/partials/banking_note.html.j2" %}
+{% with cta_label = "Reply with Your Answers", cta_href = reply_mailto, no_stat_cards = true %}
+{% include "email/partials/letter_outro.html.j2" %}
+{% endwith %}
+{% endblock %}

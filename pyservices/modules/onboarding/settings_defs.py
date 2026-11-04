@@ -187,6 +187,44 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         "(the Zoho Forms link of `zoho_forms.form_url`, B74); recorded on each email and never drives logic (E3).",
         choices=("reply", "link", "zoho"),
     ),
+    # B94: the version of each request template that new emails use; `latest` = the newest. The choices are
+    # `latest` plus the released versions of services.emails.TEMPLATES (a test keeps them equal).
+    SettingDef(
+        "template.version.reply",
+        "enum",
+        "latest",
+        "mailing",
+        "Version of the `reply` template for new requests and reminders: `latest` (the newest) or a released version, "
+        "to roll back (B94). Emails already queued keep their version.",
+        choices=("latest", "1", "2", "3", "4"),
+    ),
+    SettingDef(
+        "template.version.link",
+        "enum",
+        "latest",
+        "mailing",
+        "Version of the `link` template for new requests and reminders: `latest` (the newest) or a released version, "
+        "to roll back (B94). Emails already queued keep their version.",
+        choices=("latest", "1", "2", "3"),
+    ),
+    SettingDef(
+        "template.version.zoho",
+        "enum",
+        "latest",
+        "mailing",
+        "Version of the `zoho` template for new requests and reminders: `latest` (the newest) or a released version, "
+        "to roll back (B94). Emails already queued keep their version.",
+        choices=("latest", "1", "2"),
+    ),
+    SettingDef(
+        "template.version.forward",
+        "enum",
+        "latest",
+        "mailing",
+        "Version of the `forward` template for new forwards: `latest` (the newest) or a released version, to roll "
+        "back (B94). Emails already queued keep their version.",
+        choices=("latest", "1", "2", "3"),
+    ),
     SettingDef(
         "zoho_forms.form_url",
         "string",

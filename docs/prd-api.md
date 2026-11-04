@@ -2,11 +2,88 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89); 2.3.45 = a manual entry for the request the airport did not answer (B90); 2.3.46 = the affirmation asked on submit (B91); 2.3.47 = the thank-you note (B92) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89); 2.3.45 = a manual entry for the request the airport did not answer (B90); 2.3.46 = the affirmation asked on submit (B91); 2.3.47 = the thank-you note (B92); 2.3.48 = no question list in the link and Zoho emails (B93); 2.3.49 = a version setting per request template (B94); 2.3.50 = a preview per template version (B95); 2.3.51 = no question list in the reply and forward emails (B96); 2.3.52 = no One-time / Every 60 days cards (B97); 2.3.53 = justified paragraphs (B98); 2.3.54 = the "Other ways to respond" box (B99); 2.3.55 = the forward callout (B100); 2.3.56 = Forward to a Colleague in the web form and Zoho emails (B101); 2.3.57 = answers from an address that is not a contact (B102); 2.3.58 = emails that read well as plain text (B103) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.58 (2026-11-04, decision B103; no schema change)
+
+- §24.3: the newest templates (reply 4, forward 3, link 3, `zoho` 2, `forward_link` 1, `forward_zoho` 1) get a text
+  part laid out for reading (with the reply draft as an answer block in reply 4 and forward 3), the fallback lines
+  under their buttons, and no preheader. Older versions are unchanged.
+
+### Changes in v2.3.57 (2026-11-03, decision B102; no schema change)
+
+- §4.5: `AnswerSetFlags.submittedByUnknown` (bool): `submitted_by_email` is set and is not the address (any case) of a
+  live recipient of the set's airport. Read live, so adding the address as a recipient (§8.2) clears it. The module
+  shows "Not a contact" next to the sender with "Add as contact" (`airports.edit`; §8.2 with the address filled in).
+- §24.3: the forward point of `partials/other_ways.html.j2` adds "Please use this button rather than your mail app's
+  Forward." (reply 4, forward 3, link 3, zoho 2, forward_link 1, forward_zoho 1).
+
+### Changes in v2.3.56 (2026-11-03, decision B101; no schema change)
+
+- §24.1, §24.3: link 3 and `zoho` 2 have the "Forward to a Colleague" button beside "Submit Airport Details"
+  (`partials/forward_pair.html.j2`, a `mailto:` to the email's reply address with `-fwd`, as B66) and the "Other ways
+  to respond" box with its forward point only. They now need the reply address (the sender always passes it).
+- §24.1, B66: the forward email is the same kind as the email whose button was used
+  (`forward_template_for`): a web form email or its forward → new template `forward_link` 1 (link 3 with the
+  forwarded-by note and the B100 callout; its button opens the colleague's own hosted form), a Zoho Forms email or its
+  forward → new template `forward_zoho` 1 (zoho 2 likewise; `render_context.zohoFormUrl` set, `?ref=` its own reply
+  token) while `zoho_forms.form_url` is usable, anything else → `forward`. The hosted form and the Zoho webhook already
+  accept forward emails (§21, §21a). No version setting for the two new templates (one version each).
+
+### Changes in v2.3.55 (2026-11-03, decision B100; no schema change)
+
+- §24.3: in forward 3 the callout above the buttons reads "As the concerned Point of Contact, please supply this
+  information through the button below without delay." (`letter_intro` with `as_point_of_contact`); the other emails
+  keep the letter's "We strongly compel you to direct this to the concerned Point of Contact…".
+
+### Changes in v2.3.54 (2026-11-03, decision B99; no schema change)
+
+- §24.3: in reply 4 and forward 3 the hint lines under the buttons and the Zoho line are one box,
+  `partials/other_ways.html.j2`: "Other ways to respond" with "Reply button: opens an email with the questions ready to
+  fill in.", "Not the right person? Press Forward to a Colleague, add their email and send. We will write to them
+  directly." and, only when `zoho_form_url` is set, "Prefer a web form? Fill in the online form instead." (draft
+  wording, client approval needed).
+
+### Changes in v2.3.53 (2026-11-03, decision B98; no schema change)
+
+- §24.1, §24.3-§24.5: every paragraph, heading, callout, notice and the signature are justified in link 3, `zoho` 2,
+  reply 4 and forward 3, and in the new versions `bank_notice` 2 and `answers_followup` 2 (`TEMPLATES`; their text
+  parts are unchanged). Older versions keep their alignment.
+
+### Changes in v2.3.52 (2026-11-03, decision B97; no schema change)
+
+- §24.3: link 3, `zoho` 2, reply 4 and forward 3 leave out the two cards "One-time · comprehensive data collection"
+  and "Every 60 days · a brief automated revalidation email" at the top of the letter's closing
+  (`partials/letter_outro.html.j2` with `no_stat_cards`); the paragraph that says the same stays. Older versions keep
+  them.
+
+### Changes in v2.3.51 (2026-11-03, decision B96; no schema change)
+
+- §24.1, §24.3: reply 4 and forward 3 = the previous versions without the question list and its answer boxes, as
+  B93 did for link and Zoho: the banking note stays under the buttons, the letter points at the reply, and the hint
+  reads "Or simply press Reply and type your answers." Both buttons stay. DB §11: the version settings offer them.
+
+### Changes in v2.3.50 (2026-11-03, decision B95; no schema change)
+
+- §10, §10.6: `GET /templates/{key}/versions/{version}/preview` (`view`): a template version for a sample airport,
+  rendered and served as §10.3 previews are; the module's Settings page shows it beside each version setting.
+
+### Changes in v2.3.49 (2026-11-03, decision B94; no schema change)
+
+- §24.1: `template_version` = `chosen_version(template_key, settings)`: the setting `template.version.<key>` (DB §11:
+  reply, link, zoho, forward) when it names a released version, else the newest (`latest`, and bank notice / answers
+  follow-up, which have no setting). Setting a released version rolls new emails back to it; emails already queued
+  keep theirs. `settings_snapshot` holds every `template.*` value.
+
+### Changes in v2.3.48 (2026-11-03, decision B93; no schema change)
+
+- §24.1: `link` 3 and `zoho` 2 = the previous versions without the question list (the form asks the questions):
+  the banking note stays under the first button, and the letter's two sentences that pointed at the list point at
+  the form. New requests and reminders use them; link 2 and zoho 1 keep rendering as sent.
 
 ### Changes in v2.3.47 (2026-10-30, decision B92; no schema change)
 
@@ -836,7 +913,7 @@ EmailDetail = EmailListItem + {
 ```
 AnswerItem   { questionKey: AnswerKey, value: bool|string|null, source: "form"|"rules"|"ai"|"admin"|"carried"?, confidence: "high"|"low"? }
 Contact      { category: ContactCategory, position: int, organizationName: string?, contactPerson: string?, email: string?, phone: string? }
-AnswerSetFlags { bankWarnings: int, lowConfidenceFields: int, dataChangedSinceArrival: bool, bankValidationPending: int, bankNoticeAwaitingApproval: bool, aiSkippedBudget: bool }
+AnswerSetFlags { bankWarnings: int, lowConfidenceFields: int, dataChangedSinceArrival: bool, bankValidationPending: int, bankNoticeAwaitingApproval: bool, aiSkippedBudget: bool, submittedByUnknown: bool }
 AnswerSetListItem {
   id: Id, airport: AirportRef, status: "needs_review"|"confirmed"|"rejected", channel: string, parseMethod: string,
   versionNumber: int?, submittedAt: DateTime?, submittedByEmail: string?, cycleId: Id?,
@@ -1434,6 +1511,7 @@ Effects: queue reminder (§24.1, `sequence_in_cycle` = count of the cycle's requ
 | `GET /emails/{id}/preview` | `view` |
 | `POST /emails/{id}/mark-sent` | `airport_mailing.edit` |
 | `POST /emails/{id}/requeue` | `airport_mailing.edit` |
+| `GET /templates/{key}/versions/{version}/preview` | `view` |
 
 ### 10.1 `GET /emails`
 
@@ -1475,6 +1553,16 @@ when the airport is deleted, or (request/reminder) the cycle is not open. Sets `
 `last_error=NULL`, `settings_snapshot.ignoreWindow=false`. The email keeps its tokens and `message_id` (DB F3, B9),
 so a copy that did arrive earlier keeps working and the airport may receive the same email twice. **202**
 `{ emailId: Id }`. Change set.
+
+### 10.6 `GET /templates/{key}/versions/{version}/preview` (B95)
+
+`key` = `reply` | `link` | `zoho` | `forward` (the templates with a `template.version.*` setting, DB §11); `version` =
+a version in `TEMPLATES[key]` or `latest` (the newest). Anything else → 404 `not_found`. Renders that version as §10.3
+renders a stored request (a forward for `forward`) from a context built like §24.2 for a sample airport: `airportName`
+"Sample Airport", `icaoCode` "XXXX", `recipientName` "Airport Director" (forward: "Sir/Madam", `forwardedBy`
+"Airport Director"), the server's company details (the `samples.SAMPLE` value for each one not set), the current
+questionnaire, `https://••••` / `••••@••••` for the form, Zoho and reply links. Same responses as §10.3 (HTML with the
+`Content-Security-Policy` header, `?format=text`). Nothing is stored or logged as access.
 
 ---
 
@@ -3065,16 +3153,17 @@ link_validity_days` (provisional; the sender resets it at every attempt); `messa
 f"<{uuid4().hex}@pyservices.simplyfly>"` (once, never changed); `status` `queued` (`queued_at=now`) or `awaiting_approval` for notices;
 `settings_snapshot` = all `mailing.*`, `reminders.*`, `template.active` values + `ignoreWindow`.
 
-`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2", "3": "email/onboarding_reply_3.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2"}, "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2"},
-"zoho": {"1": "email/onboarding_zoho.html.j2"}, "bank_notice": {"1": "email/bank_notice.html.j2"},
-"answers_followup": {"1": "email/answers_followup.html.j2"}}` (B75: the follow-up, §24.5; B73: reply 3,
+`TEMPLATES = {"reply": {"1": "email/onboarding_reply.html.j2", "2": "email/onboarding_reply_2.html.j2", "3": "email/onboarding_reply_3.html.j2", "4": "email/onboarding_reply_4.html.j2"}, "forward": {"1": "email/onboarding_forward.html.j2", "2": "email/onboarding_forward_2.html.j2", "3": "email/onboarding_forward_3.html.j2"}, "link": {"1": "email/onboarding_link.html.j2", "2": "email/onboarding_link_2.html.j2", "3": "email/onboarding_link_3.html.j2"},
+"zoho": {"1": "email/onboarding_zoho.html.j2", "2": "email/onboarding_zoho_2.html.j2"}, "forward_link": {"1": "email/onboarding_forward_link.html.j2"}, "forward_zoho": {"1": "email/onboarding_forward_zoho.html.j2"}, "bank_notice": {"1": "email/bank_notice.html.j2", "2": "email/bank_notice_2.html.j2"},
+"answers_followup": {"1": "email/answers_followup.html.j2", "2": "email/answers_followup_2.html.j2"}}` (B75: the follow-up, §24.5; B73: reply 3,
 forward 2, link 2 = the previous version plus an optional Zoho line, shown only when `zohoFormUrl` is in the
-context, which B74 sets for `zoho` emails only; B74: `zoho` 1 = the link email with its buttons on Zoho, §24.3) — a released version's file is never edited (copy to a new file
+context, which B74 sets for `zoho` emails only; B74: `zoho` 1 = the link email with its buttons on Zoho, §24.3; B93: link 3, `zoho` 2 = the previous version without the question list, §24.3; B96: reply 4, forward 3, the same) — a released version's file is never edited (copy to a new file
 and add a version).
 
 `template_key`/`template_version` are **recorded only** (E3): no business logic branches on them — the scheduler,
 sender, inbox reader, matching and parser behave the same for every template (the sender only uses them to pick the
-file to render).
+file to render). One exception (B101): a forward email's template is picked from the template of the email whose
+"Forward to a Colleague" button was used (`forward_template_for`).
 
 ### 24.2 `render_context` keys
 
@@ -3117,6 +3206,32 @@ right person to answer it. We are writing to you at their request."
   now only in the two test emails of 2026-10-17 — reply 3, forward 2 and link 2 show under their buttons: "Prefer a web form? **Fill in the Online Form**
   instead — it asks the same questions." (`partials/zoho_link.html.j2`; draft wording, client approval needed).
   The preview puts `https://••••` in its place.
+- **B93 (v2.3.48):** link 3 and `zoho` 2 list no questions: `partials/questions_list.html.j2` is replaced by
+  `partials/banking_note.html.j2` (the banking note alone), and `letter_intro` with `points_to_form` reads "…provide
+  the critical operational details through the secure online form linked in this email." and "…supply this
+  information through the button below without delay." (instead of "listed below" / "the following information
+  without delay:"). Both "Submit Airport Details" buttons stay.
+- **B96 (v2.3.51):** reply 4 and forward 3 list no questions either: `partials/questions_reply.html.j2` (the
+  question list with its answer boxes) is replaced by `partials/banking_note.html.j2`, and `letter_intro` with
+  `points_to_reply` reads "…provide the critical operational details by replying to this email." and "…supply this
+  information through the button below without delay." The hint under the buttons reads "Or simply press Reply and
+  type your answers." (it named the boxes). The reply draft of the "Reply with Your Answers" button is unchanged and
+  still lists the numbered questions. Both buttons and the Zoho line stay.
+- **B103 (v2.3.58):** the newest templates (reply 4, forward 3, link 3, `zoho` 2, `forward_link` 1,
+  `forward_zoho` 1; `services.emails.TEXT_LAYOUT_TEMPLATES`) have no preheader and, under their buttons, small lines
+  for when a mail gateway strips the HTML (`partials/button_fallback.html.j2`): under a web form / Zoho button "If the
+  button does not work, copy this link into your browser:" and the link; under the reply button "If the button does
+  not work, reply to this email with your answers, numbered as in the questions."; under every Forward button "To
+  forward this request without the button, send an email to <reply address with -fwd> with your colleague's email
+  address in it. We will send them this request." Their text part is the HTML laid out for reading
+  (`core.templates.html_to_layout_text`, via `onboarding_emails.render_onboarding_text`): headings and paragraphs one
+  line each with no underlining (the mail program wraps it), a web button as its label in capitals with its link on the next
+  line, `mailto:` buttons left out, the "Other ways to respond" box only with its web form point, the footer's legal
+  line only (its contacts repeat the signature's). In the reply and forward emails the reply button's place holds "YOUR ANSWERS", "To reply by plain
+  email: copy the lines below to the top of your reply, write each answer after its colon, and send." and the reply
+  draft (`reply_draft_body`, full level), which the rules parser reads (§23.5). Their HTML has no whitespace around its layout tags and none holding a line break (`core.templates.tidy_layout_whitespace`; nothing shown changes), so a gateway that deletes the tags leaves no indented lines. Template markers: `data-text="skip"`,
+  `data-text="slot:answers"`. Older versions keep `html_to_text` of their HTML (B30) and their preheader. The text
+  parts are pinned by `tests/modules/onboarding/golden/text/`.
 - `form_url = f"{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}"`;
   `reply_to = plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, f"onb-{reply_token}")` (existing `core.addressing`).
 - request/reminder: existing `render_onboarding_email(variant=template_key, OnboardingEmailContext(...))` with the

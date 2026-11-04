@@ -1,0 +1,6 @@
+{#- B93: the banking note alone (the end of questions_list.html.j2), for the templates that list no questions.
+    Expects `banking_note`. -#}
+{% import "email/macros.html.j2" as ui %}
+{% call ui.row() %}
+{% call ui.notice("success") %}&#128274;&nbsp; {{ banking_note }}{% endcall %}
+{% endcall %}

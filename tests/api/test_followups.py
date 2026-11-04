@@ -2,6 +2,7 @@
 approve, discard, the rules and errors, the history rows and the preview. Invented values only (example.org
 addresses)."""
 
+import re
 from collections.abc import Callable
 
 import pytest
@@ -72,7 +73,7 @@ def test_draft_waits_for_approval(client: TestClient, admin: str, data: Data, db
         None,
         answer_set.id,
     )
-    assert (body["templateKey"], body["templateVersion"]) == ("answers_followup", "1")
+    assert (body["templateKey"], body["templateVersion"]) == ("answers_followup", "2")  # B98 (1: B75)
     assert body["subject"] == "Some of your answers need attention – Follow-up Airport"
     assert body["triggeredBy"]["type"] == "admin" and body["addresses"] == []  # written at send time
     email = drafted_email(db_session, body["id"])
@@ -348,6 +349,8 @@ def test_preview(client: TestClient, admin: str, data: Data, db_session: Session
         assert "Update Airport Details" not in html.text and "reply to this email" in text.text
     else:
         assert "Update Airport Details" in html.text and "https://••••" in html.text
+    paragraphs = re.findall(r'<p class="p"[^>]*>', html.text)  # B98: justified from version 2
+    assert paragraphs and all("text-align: justify" in tag for tag in paragraphs)
 
 
 def test_approve_refuses_after_newer_answers(client: TestClient, admin: str, data: Data, db_session: Session) -> None:

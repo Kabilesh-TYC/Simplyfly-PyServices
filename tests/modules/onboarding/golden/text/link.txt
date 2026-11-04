@@ -1,0 +1,49 @@
+Simplyfly – Global Business Aviation Portal
+
+Partnering in India’s Aviation Boom
+
+Showcasing Chennai International Airport (VOMM) on the Simplyfly Global Portal
+
+Dear Airport Director,
+
+Greetings from Simplyfly!
+
+As India experiences an unprecedented era of economic expansion, with billions of dollars in investment flowing into our emergent markets, we recognize the unsung heroes behind this success: our airport operators. Every seamless landing, every efficiently managed slot, and every aircraft you handle directly and indirectly fuels India's booming economy. The general and business aviation sector is a critical engine of this growth, and it relies entirely on your tireless efforts and exceptional leadership. Simply put, you are solely responsible for the monumental growth of business aviation in India today.
+
+Keeping in purview the "Viksit Bharat" vision of our Honorable Prime Minister, Shri Narendra Modi, and the Honorable Minister of Civil Aviation, Shri Kinjarapu Ram Mohan Naidu, we are proud to introduce Simplyfly. Officially registered as SIMPLYFLY LLP, we are a fully compliant Indian company incorporated by the Ministry of Corporate Affairs in India (CIN: TEST-CIN-1 | GSTIN: TEST-GSTIN-1). We earnestly seek the proactive encouragement and immediate support of your esteemed office so that we can successfully work in the exact lines and visionary mandates required by our Prime Minister and our Honorable Minister of Civil Aviation.
+
+CIN: TEST-CIN-1
+GSTIN: TEST-GSTIN-1
+
+About Simplyfly
+
+Simplyfly is an Indian-founded, AI-backed technology platform designed to bring seamless ease of access to domestic and international business aviation operators. Our mission is to bridge the service gaps in the underserved general aviation market by listing all aviation services—from slot applications to ground handling and catering—under one unified, globally accessible portal. Furthermore, we are developing a seamless payment ecosystem, similar to UPI, enabling operators to pay airport charges instantly and across the counter. Our platform aims to eliminate language barriers for international operators and drastically reduce the repetitive administrative inquiries your office receives.
+
+- One unified portal: Slots, ground handling, catering and more — in one place.
+- UPI-like payments: Operators pay airport charges instantly and across the counter.
+- Fewer inquiries: No language barriers, fewer repetitive administrative inquiries.
+
+To successfully showcase your esteemed airport on this global platform, we absolutely depend on your immediate cooperation. We urgently implore your office to provide the critical operational details through the secure online form linked in this email. Without this essential data, your airport risks being entirely unrepresented to the world's premium business operators who are actively seeking to fly into your city. Supplying this information is not merely a request; it is a critical necessity to ensure your facility captures its rightful share of this booming international market and integrates seamlessly into the national grid.
+
+We strongly compel you to direct this to the concerned Point of Contact and supply this information through the button below without delay.
+
+SUBMIT AIRPORT DETAILS
+https://simplyfly.test/onboarding/form?token=abc123&x=1
+
+To forward this request without the button, send an email to ops+onb-0123456789abcdef0123-fwd@simplyfly.test with your colleague's email address in it. We will send them this request.
+
+🔒 The Validation is done through RBI approved banking channels and uses SIMPLYFLY LLP banking services only
+
+We understand that you manage highly demanding operations, and this request may initially seem like an additional task. However, please be assured that this comprehensive data collection is a one-time exercise. Moving forward, our automated system will simply send a brief revalidation email once every 60 days. This ensures that if any of your procedures or contacts change, your airport’s profile is updated instantly for the world to see.
+
+We respectfully, yet urgently, request that you do not set this aside. Your immediate response and support are the absolute cornerstones of our mission to create a unified system of communication between airport operators and aircraft operators. Thank you for your precious time, your vital contribution to the nation's economy, and for taking immediate action to help us make the Indian skies soar.
+
+SUBMIT AIRPORT DETAILS
+https://simplyfly.test/onboarding/form?token=abc123&x=1
+
+Warmest regards,
+Test Sender
+Simplyfly Team · SIMPLYFLY LLP
+team@simplyfly.test · +91 11111 22222 · simplyfly.test
+
+SIMPLYFLY LLP · CIN: TEST-CIN-1 · GSTIN: TEST-GSTIN-1

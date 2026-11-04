@@ -1,0 +1,21 @@
+{#- B99: the other ways to respond, under the reply and forward buttons of reply 4 and forward 3 (it replaces their
+    hint lines and partials/zoho_link.html.j2). The web form line shows only when `zoho_form_url` is set. Expects the
+    `.ways*` and `.zoho-link` styles in the template's `extra_styles`. Draft wording (client approval needed).
+    B102: the forward point asks for the button rather than the mail app's Forward (whose copy answers as the original
+    recipient and is flagged in review). B101: `ways_reply = false` leaves out the reply button point and `ways_web_form = false` the web form point (the web
+    form and Zoho emails, whose main button is the form). B103: the text part has no buttons, so it leaves out the
+    reply and forward points (it has the answer block and the forward line instead), and the whole box when no web
+    form point is left. -#}
+{% set ways_in_text = zoho_form_url and ways_web_form | default(true) %}
+<table role="presentation" class="ways" width="100%" cellpadding="0" cellspacing="0" border="0"{% if not ways_in_text %} data-text="skip"{% endif %}>
+  <tr><td class="ways-cell" bgcolor="{{ colors.panel }}">
+            <p class="ways-title">Other ways to respond</p>
+{% if ways_reply | default(true) %}
+            <p class="ways-item" data-text="skip">&bull;&nbsp; <strong>Reply button:</strong> opens an email with the questions ready to fill in.</p>
+{% endif %}
+            <p class="ways-item" data-text="skip">&bull;&nbsp; <strong>Not the right person?</strong> Press <strong>Forward to a Colleague</strong>, add their email and send. We will write to them directly. Please use this button rather than your mail app's Forward.</p>
+{% if ways_in_text %}
+            <p class="ways-item">&bull;&nbsp; <strong>Prefer a web form?</strong> <a class="zoho-link" href="{{ zoho_form_url }}" target="_blank">Fill in the online form</a> instead.</p>
+{% endif %}
+  </td></tr>
+</table>

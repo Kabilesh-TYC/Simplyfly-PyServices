@@ -58,6 +58,7 @@ class AnswerSetFlags(CamelModel):
     bank_validation_pending: int
     bank_notice_awaiting_approval: bool
     ai_skipped_budget: bool
+    submitted_by_unknown: bool  # B102: sent from an address that is not one of the airport's contacts
 
 
 class AnswerSetListItem(CamelModel):

@@ -1,0 +1,22 @@
+{#- B101: the main button with "Forward to a Colleague" beside it (as in reply 2+), for the web form and Zoho emails
+    and their forward emails. Expects `primary_href`, `primary_label`, `forward_mailto` and the `.btn-pair`,
+    `.btn-cell-alt`, `.btn-alt` styles in the template's `extra_styles`. B103: the fallback lines under them
+    (partials/button_fallback.html.j2, `forward_address` and the `.fallback*` styles). -#}
+{% import "email/macros.html.j2" as ui %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-pair stack" align="center">{{ ui.button(primary_href, primary_label) }}</td>
+    <td class="btn-pair stack" align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td class="btn-cell-alt" align="center" bgcolor="{{ colors.white }}">
+      <a class="btn-alt" href="{{ forward_mailto }}" target="_blank">Forward to a Colleague</a>
+    </td>
+  </tr>
+</table>
+    </td>
+  </tr>
+</table>
+{% with fallback_url = primary_href %}
+{% include "email/partials/button_fallback.html.j2" %}
+{% endwith %}

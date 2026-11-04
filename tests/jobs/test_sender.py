@@ -120,7 +120,9 @@ def test_sends_a_queued_email(
     reply_token = test_hmac.email_token(email.id, "reply")
     local, domain = SENDER_ADDRESS.split("@")
     assert outgoing.reply_to == f"{local}+onb-{reply_token}@{domain}"
-    assert outgoing.text == html_to_text(outgoing.html) and airport.name in outgoing.text
+    # B103: the newest template's text part is laid out for reading, with the answer block of the reply email
+    assert outgoing.text.startswith("Simplyfly – Global Business Aviation Portal\n") and airport.name in outgoing.text
+    assert "YOUR ANSWERS" in outgoing.text and outgoing.text != html_to_text(outgoing.html)
     email = reload(db_session, email)
     assert (email.status, email.sent_at, email.sending_started_at, email.attempt_count) == ("sent", NOW, NOW, 1)
     assert email.html_size_bytes == len(outgoing.html.encode()) and email.last_error is None

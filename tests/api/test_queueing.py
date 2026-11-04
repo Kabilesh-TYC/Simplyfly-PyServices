@@ -58,7 +58,7 @@ def mailable(data: Data, **values) -> OnboardingAirport:
 def assert_queued_email(email: OnboardingEmail, test_hmac: Hmac, *, kind: str, sequence: int, user: str) -> None:
     assert (email.kind, email.sequence_in_cycle, email.status, email.queued_at) == (kind, sequence, "queued", NOW)
     assert (email.triggered_by, email.triggered_by_user_id) == ("admin", user)
-    assert (email.template_key, email.template_version) == ("reply", "3")  # B73 (2: B66)
+    assert (email.template_key, email.template_version) == ("reply", "4")  # B96 (3: B73, 2: B66)
     assert email.subject == (SUBJECT if kind == "request" else "Reminder: " + SUBJECT)
     # DB F3 / B9: the tokens are derived from the email id; only their hashes are stored.
     assert email.form_token_hash == token_hash(test_hmac.email_token(email.id, "form"))
@@ -70,7 +70,7 @@ def assert_queued_email(email: OnboardingEmail, test_hmac: Hmac, *, kind: str, s
         email.settings_snapshot["mailing.daily_limit"] == 150 and email.settings_snapshot["template.active"] == "reply"
     )
     assert all(
-        key.startswith(("mailing.", "reminders.")) or key in ("template.active", "ignoreWindow")
+        key.startswith(("mailing.", "reminders.", "template.")) or key == "ignoreWindow"  # B94: template.version.*
         for key in email.settings_snapshot
     )
     assert set(email.render_context) == RENDER_CONTEXT_KEYS

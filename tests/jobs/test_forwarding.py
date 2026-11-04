@@ -11,6 +11,7 @@ from fakes import FakeImap, FakeMailer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pyservices.core import crypto
 from pyservices.core.exceptions import WrongState
 from pyservices.core.history import Actor, ChangeRecorder
 from pyservices.core.http import HttpError
@@ -23,8 +24,9 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 from pyservices.modules.onboarding.schemas.replies import ReplyAssign
-from pyservices.modules.onboarding.services.emails import requeue
+from pyservices.modules.onboarding.services.emails import forward_template_for, requeue
 from pyservices.modules.onboarding.services.forwarding import forwarded_by, typed_addresses
+from pyservices.modules.onboarding.services.public_form import find_form
 from pyservices.modules.onboarding.services.replies import assign_reply
 
 from .conftest import ALL_MAIL, NOW
@@ -131,7 +133,7 @@ def test_a_forward_request_adds_cc_recipients_and_queues_a_forward_to_each(
         ("queued", request_email.cycle_id, None, "system")
     }
     assert emails[0].render_context["recipientName"] == "Sir/Madam"
-    assert (emails[0].template_key, emails[0].template_version) == ("forward", "2")  # B73 (1: B67)
+    assert (emails[0].template_key, emails[0].template_version) == ("forward", "3")  # B96 (2: B73, 1: B67)
     assert emails[0].render_context["forwardedBy"] == "Ms Director (director@example.org)"
     assert emails[0].settings_snapshot["ignoreWindow"] is False
     assert (run.summary["forwardRequests"], run.summary["forwardRequestsForwarded"]) == (1, 1)
@@ -139,6 +141,72 @@ def test_a_forward_request_adds_cc_recipients_and_queues_a_forward_to_each(
         select(CoreChangeSet).where(CoreChangeSet.related_type == "inbound_email", CoreChangeSet.related_id == row.id)
     ).all()
     assert (change_set.source, change_set.actor_type, change_set.timeline_id) == ("system", "system", airport.id)
+
+
+ZOHO_URL = "https://forms.zohopublic.in/example/form/Test/formperma/abc"
+
+
+@pytest.mark.parametrize(
+    ("original", "zoho_url", "expected"),
+    [
+        ("link", None, "forward_link"),
+        ("forward_link", None, "forward_link"),
+        ("zoho", ZOHO_URL, "forward_zoho"),
+        ("forward_zoho", ZOHO_URL, "forward_zoho"),
+        ("zoho", None, "forward"),  # the Zoho link removed since: the colleague answers by reply
+        ("forward_zoho", None, "forward"),
+        ("reply", ZOHO_URL, "forward"),
+        ("forward", None, "forward"),
+        (None, None, "forward"),
+    ],
+)
+def test_forward_template_for(original: str | None, zoho_url: str | None, expected: str) -> None:
+    """B101: a forward is the same kind as the email whose button was used (a forward's forward too)."""
+    assert forward_template_for(original, {"zoho_forms.form_url": zoho_url}) == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "zoho_url", "expected"),
+    [("link", None, "forward_link"), ("zoho", ZOHO_URL, "forward_zoho"), ("reply", ZOHO_URL, "forward")],
+)
+def test_the_forward_is_the_same_kind_as_the_forwarded_email(
+    imap: FakeImap,
+    run_inbox: Callable,
+    run_sender: Callable,
+    mailer: FakeMailer,
+    data: Data,
+    db_session: Session,
+    airport: OnboardingAirport,
+    original: str,
+    zoho_url: str | None,
+    expected: str,
+) -> None:
+    """B101: a forward request from a web form email queues a web form forward, from a Zoho Forms email a Zoho one,
+    from the reply email the reply-style forward; each is sent with its own links and forward button."""
+    if zoho_url:
+        data.setting("zoho_forms.form_url", zoho_url)
+    forwarded_email = sent_email(data, airport, data.cycle(airport), template_key=original)
+    to = forward_address(reply_token(forwarded_email))
+    imap.add(ALL_MAIL, message(body=DRAFT.format(addresses=COLLEAGUE), to=to, subject="Please forward: Partnering"))
+    run_inbox()
+    [email] = forwards(db_session, airport)
+    assert (email.template_key, email.template_version) == (expected, "3" if expected == "forward" else "1")
+    assert ("zohoFormUrl" in email.render_context) == (expected == "forward_zoho")
+    run_sender()
+    db_session.refresh(email)
+    [sent] = mailer.sent
+    assert (email.status, sent.to) == ("sent", [COLLEAGUE])
+    html = sent.html
+    assert "asked us to send our request to you" in html  # the note naming who asked
+    assert f"{reply_address(reply_token(email)).split('@')[0]}-fwd@" in html  # its own forward button
+    if expected == "forward_link":
+        assert "/api/v1/onboarding/public/forms/" in html and "As the concerned Point of Contact" in html
+        form = find_form(db_session, crypto.get_hmac().email_token(email.id, "form"), NOW)  # the colleague's form
+        assert (form.email.id, form.email.cycle_id) == (email.id, forwarded_email.cycle_id)
+    elif expected == "forward_zoho":
+        assert "forms.zohopublic.in/example/form/Test/formperma/abc?ref=" + reply_token(email) in html
+    else:
+        assert "Reply with Your Answers" in html
 
 
 def test_the_sender_sends_a_forward_to_its_recipient_only(
@@ -266,6 +334,19 @@ def test_refused_requests_change_nothing(
     assert outcomes(db_session) == (refused, [])
     assert (forwarded(db_session, airport), forwards(db_session, airport)) == ([], [])
     assert inbound(db_session).processing_status == "parsed"
+
+
+def test_a_forward_typed_by_hand_is_forwarded(
+    imap: FakeImap, run_inbox: Callable, db_session: Session, airport: OnboardingAirport, request_email: OnboardingEmail
+) -> None:
+    """B103: the line under the buttons gives the forward address for when the button does not work; an email typed
+    to it by hand, with its own subject and only the colleague's address in a sentence, is a forward request too."""
+    to = forward_address(reply_token(request_email))
+    body = f"Hello, please send your request to our operations manager {COLLEAGUE}. Thanks\n"
+    imap.add(ALL_MAIL, message(body=body, to=to, sender="Ms Director <director@example.org>", subject="Colleague"))
+    run_inbox()
+    assert outcomes(db_session) == (None, [(COLLEAGUE, "forwarded")])
+    assert [e.status for e in forwards(db_session, airport)] == ["queued"]
 
 
 def test_no_address_typed(ask: Callable, run_inbox: Callable, db_session: Session) -> None:

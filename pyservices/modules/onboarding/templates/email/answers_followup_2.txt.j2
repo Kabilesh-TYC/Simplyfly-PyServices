@@ -1,0 +1,27 @@
+{#- Text part of answers_followup version 1 (PRD API §24.5, B75); rendered without HTML escaping, StrictUndefined. -#}
+Dear {{ recipient_name }},
+
+Thank you for sharing the details of {{ airport_name }} ({{ icao_code }}). Some of the answers we received need your attention:
+
+{% for item in items %}
+- {{ item.label }}{% if item.position %}, account {{ item.position }}{% endif %} — {{ item.problem_text }}
+{% endfor %}
+
+{% if note %}
+A note from our team: {{ note }}
+
+{% endif %}
+{% if answer_by == "link" %}
+Please open the form below. It shows your current answers: correct these questions and submit it.
+
+Update Airport Details: {{ action_url }}
+{% elif answer_by == "zoho" %}
+Please fill in the online form below. You only need to answer these questions: your other answers stay as they are.
+
+Update Airport Details: {{ action_url }}
+{% else %}
+Please reply to this email with the answers to these questions only. Your other answers stay as they are.
+{% endif %}
+
+Regards,
+{{ sender_name }} · {{ contact_email }} · {{ contact_phone }}
