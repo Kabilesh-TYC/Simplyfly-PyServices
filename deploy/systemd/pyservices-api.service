@@ -1,0 +1,27 @@
+# PyServices API (P9, P14). Install as /etc/systemd/system/pyservices-api.service.
+[Unit]
+Description=PyServices API (uvicorn)
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
+
+[Service]
+User=pyservices
+Group=pyservices
+WorkingDirectory=/opt/pyservices
+Environment=TZ=UTC
+Environment=PYSERVICES_ENV_FILE=/etc/pyservices/pyservices.env
+# 127.0.0.1 only: Apache is the only way in. Two processes: 2 x (10 + 10) database connections at most.
+ExecStart=/opt/pyservices/.venv/bin/uvicorn pyservices.main:create_app --factory \
+    --host 127.0.0.1 --port 8080 --workers 2 \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pyservices /var/log/pyservices
+
+[Install]
+WantedBy=multi-user.target

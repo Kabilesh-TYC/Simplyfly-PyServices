@@ -1,0 +1,27 @@
+# PyServices worker: the only process that runs jobs (P9). Install as /etc/systemd/system/pyservices-worker.service.
+[Unit]
+Description=PyServices worker (jobs: sending, inbox, reminders, ...)
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
+
+[Service]
+User=pyservices
+Group=pyservices
+WorkingDirectory=/opt/pyservices
+Environment=TZ=UTC
+Environment=PYSERVICES_ENV_FILE=/etc/pyservices/pyservices.env
+ExecStart=/opt/pyservices/.venv/bin/pyservices-worker
+# SIGTERM lets the current job finish before the worker exits.
+KillSignal=SIGTERM
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=10
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pyservices /var/log/pyservices
+
+[Install]
+WantedBy=multi-user.target

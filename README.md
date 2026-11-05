@@ -146,6 +146,9 @@ create the history triggers while binary logging is on.
 
 ### On a server
 
+The company VM's full installation (Apache, systemd, settings, these steps with its names) is in
+[`deploy/README.md`](deploy/README.md).
+
 The server's database administrator runs sections 1, 2 and 4 (never 3), with the production Node database name and
 the host the app connects from instead of `localhost`, and strong passwords kept outside the repository. The
 administrator also creates the tables, once per release, before the new version starts:
