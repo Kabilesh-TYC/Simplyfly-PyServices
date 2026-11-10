@@ -1,0 +1,21 @@
+# SimplyFly Node backend on port 3100 (P17). Install as /etc/systemd/system/simplyfly-backend.service.
+# Not PyServices code: the Node app belongs to the Node team. This file only keeps the copy in
+# ~/SimplyFly/Backend running (simplyfly-backend.tychons.com), instead of `nohup npm start` in a terminal.
+[Unit]
+Description=SimplyFly Node backend (3100)
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
+
+[Service]
+User=edukondalud
+Group=edukondalud
+WorkingDirectory=/home/edukondalud/SimplyFly/Backend
+# The backend reads .env from this folder by itself. systemd does not load a login shell: if `command -v node`
+# shows a path under ~/.nvm, put that full path here.
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+# No ProtectSystem: where the Node app writes (uploads, invoices, PDFs) is the Node team's to define.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,11 +1,15 @@
-# `apache/simplyfly-py.conf`: the Apache site
+# `apache/simplyfly-py.conf` and `simplyfly-py-le-ssl.conf`: the Apache site
 
 The VM's Apache already serves `simplyfly.tychons.com`, `simplyfly-backend.tychons.com` and the two dev sites, each
-from its own file in `/etc/apache2/sites-available/`. This file adds one more site, for
-`simplyfly-py.tychons.com`, and changes none of theirs (P14, P15). It is installed in step 8 of
-[`../README.md`](../README.md). The file has three parts.
+from two files in `/etc/apache2/sites-available/`: `<name>.conf` for port 80 and `<name>-le-ssl.conf` for port 443
+(the name certbot gives the HTTPS copy it writes). These two files add one more site, for
+`simplyfly-py.tychons.com`, the same way, and change none of theirs (P14, P15, P17). They are installed in step 6 of
+[`../README.md`](../README.md). Together they have three parts: the log formats (part 1, at the top of each file),
+the HTTP site (part 2, `simplyfly-py.conf`) and the HTTPS site (part 3, `simplyfly-py-le-ssl.conf`).
 
 ## 1. The access-log formats
+
+Both files define the formats they use (defining the same one twice is harmless):
 
 ```apache
 LogFormat "%h %t \"%m %U %H\" %>s %B %Dus" pyservices_path
@@ -35,7 +39,7 @@ Why not Apache's standard format:
   the token from a log could open and submit that airport's form. `pyservices_masked` writes
   `[token path masked]` instead of the path (see part 3 for when it is used).
 
-## 2. The HTTP site (port 80)
+## 2. The HTTP site (port 80): `simplyfly-py.conf`
 
 ```apache
 <VirtualHost *:80>
@@ -44,8 +48,10 @@ Why not Apache's standard format:
     RewriteEngine On
     RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
     RewriteRule ^ https://simplyfly-py.tychons.com%{REQUEST_URI} [R=301,L]
+    SetEnvIf Request_URI "^/api/v1/onboarding/public/(forms|manual-entries)/" token_path
     ErrorLog ${APACHE_LOG_DIR}/simplyfly-py-error.log
-    CustomLog ${APACHE_LOG_DIR}/simplyfly-py-access.log pyservices_path
+    CustomLog ${APACHE_LOG_DIR}/simplyfly-py-access.log pyservices_path env=!token_path
+    CustomLog ${APACHE_LOG_DIR}/simplyfly-py-access.log pyservices_masked env=token_path
 </VirtualHost>
 ```
 
@@ -58,10 +64,15 @@ Why not Apache's standard format:
   the domain by fetching a small file that certbot puts in `/var/www/html/.well-known/acme-challenge/`, over plain
   HTTP. If that were redirected too, the renewal could fail. `DocumentRoot /var/www/html` is where it is served
   from.
+- A form link opened over plain `http://` is logged on port 80 before it is redirected, so this part masks token
+  paths too, the same way as part 3 ("Which log format is used").
 - `ErrorLog` and `CustomLog` keep this site's logs separate from the other sites':
   `/var/log/apache2/simplyfly-py-error.log` and `simplyfly-py-access.log`.
 
-## 3. The HTTPS site (port 443)
+## 3. The HTTPS site (port 443): `simplyfly-py-le-ssl.conf`
+
+The whole site is wrapped in `<IfModule mod_ssl.c>`, like the other sites' HTTPS files: if Apache's SSL module were
+ever switched off, Apache skips the block instead of refusing to start.
 
 ### The certificate
 
@@ -73,8 +84,12 @@ Include /etc/letsencrypt/options-ssl-apache.conf
 ```
 
 - `SSLEngine on` makes this an HTTPS site.
-- The two files are the certificate and its private key, which certbot creates in step 7. They belong to this
-  domain only.
+- The two files are the certificate and its private key, which certbot creates in step 5.
+- **A certificate of its own** (the paths above, preferred) or **the shared one**: the VM has one certificate,
+  `simplyfly.tychons.com`, that covers the four existing names. `simplyfly-py.tychons.com` can be added to it
+  instead; then both paths become `/etc/letsencrypt/live/simplyfly.tychons.com/…`. Both work. A separate one is
+  preferred because names on one certificate are renewed together: if any one of them fails Let's Encrypt's check at
+  renewal, the renewal fails for all of them, and the live sites' certificate would expire with ours.
 - `options-ssl-apache.conf` is certbot's shared settings file, already used by the other sites: TLS 1.2 and 1.3
   only, weak ciphers off. The PRD requires TLS 1.2 or newer.
 
@@ -87,7 +102,7 @@ Header always set Strict-Transport-Security "max-age=31536000"
 Every response tells the browser to use only HTTPS for this site for a year (31,536,000 seconds). After the first
 visit, the browser turns any `http://` link into `https://` itself, so later visits never send an unencrypted
 request that someone on the network could intercept. It needs Apache's `headers` module, which was off on the VM;
-step 8 turns it on with `a2enmod headers`.
+step 6 turns it on with `a2enmod headers`.
 
 ### Forwarding to the API
 

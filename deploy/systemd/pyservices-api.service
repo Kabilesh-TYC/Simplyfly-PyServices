@@ -1,17 +1,17 @@
-# PyServices API (P9, P14). Install as /etc/systemd/system/pyservices-api.service.
+# PyServices API (P9, P14, P17). Install as /etc/systemd/system/pyservices-api.service.
 [Unit]
-Description=PyServices API (uvicorn)
+Description=PyServices API (uvicorn, 127.0.0.1:8080)
 After=network-online.target mysql.service
 Wants=network-online.target mysql.service
 
 [Service]
-User=pyservices
-Group=pyservices
-WorkingDirectory=/opt/pyservices
+User=edukondalud
+Group=edukondalud
+WorkingDirectory=/home/edukondalud/SimplyFly/PyServices
+# The app reads .env from this folder by itself (no PYSERVICES_ENV_FILE).
 Environment=TZ=UTC
-Environment=PYSERVICES_ENV_FILE=/etc/pyservices/pyservices.env
 # 127.0.0.1 only: Apache is the only way in. Two processes: 2 x (10 + 10) database connections at most.
-ExecStart=/opt/pyservices/.venv/bin/uvicorn pyservices.main:create_app --factory \
+ExecStart=/home/edukondalud/SimplyFly/PyServices/.venv/bin/uvicorn pyservices.main:create_app --factory \
     --host 127.0.0.1 --port 8080 --workers 2 \
     --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header
 Restart=on-failure
@@ -19,9 +19,9 @@ RestartSec=5
 
 NoNewPrivileges=true
 PrivateTmp=true
+# The whole disk read-only, the code included; it writes only its logs and its stored files.
 ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/pyservices /var/log/pyservices
+ReadWritePaths=/home/edukondalud/SimplyFly/PyServices/logs /home/edukondalud/SimplyFly/PyServices/out
 
 [Install]
 WantedBy=multi-user.target

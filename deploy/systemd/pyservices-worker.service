@@ -1,16 +1,16 @@
-# PyServices worker: the only process that runs jobs (P9). Install as /etc/systemd/system/pyservices-worker.service.
+# PyServices worker: the only process that runs jobs (P9, P17). Install as
+# /etc/systemd/system/pyservices-worker.service. Exactly one copy.
 [Unit]
-Description=PyServices worker (jobs: sending, inbox, reminders, ...)
+Description=PyServices worker (sending, inbox, reminders, clean-up)
 After=network-online.target mysql.service
 Wants=network-online.target mysql.service
 
 [Service]
-User=pyservices
-Group=pyservices
-WorkingDirectory=/opt/pyservices
+User=edukondalud
+Group=edukondalud
+WorkingDirectory=/home/edukondalud/SimplyFly/PyServices
 Environment=TZ=UTC
-Environment=PYSERVICES_ENV_FILE=/etc/pyservices/pyservices.env
-ExecStart=/opt/pyservices/.venv/bin/pyservices-worker
+ExecStart=/home/edukondalud/SimplyFly/PyServices/.venv/bin/pyservices-worker
 # SIGTERM lets the current job finish before the worker exits.
 KillSignal=SIGTERM
 TimeoutStopSec=90
@@ -20,8 +20,7 @@ RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/pyservices /var/log/pyservices
+ReadWritePaths=/home/edukondalud/SimplyFly/PyServices/logs /home/edukondalud/SimplyFly/PyServices/out
 
 [Install]
 WantedBy=multi-user.target
