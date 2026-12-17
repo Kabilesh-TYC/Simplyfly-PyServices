@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import Engine, event, text
 
 from pyservices.core import node_admins as node_admins_module
-from pyservices.core.node_admins import NodeAdminDirectory
+from pyservices.core.node_admins import NodeAdmin, NodeAdminDirectory
 
 AddAdmin = Callable[..., str]
 
@@ -35,9 +35,15 @@ def test_live_admin_found(test_engine: Engine, node_db_name: str, node_admins: A
     assert admin.display_name == "Ravi Kumar"
 
 
-def test_display_name_falls_back_to_user_id(test_engine: Engine, node_db_name: str, node_admins: AddAdmin):
-    user_id = node_admins(first_name=None, last_name=None)
-    assert _directory(test_engine, node_db_name).lookup_live(user_id).display_name == user_id
+def test_display_name_falls_back_to_email(test_engine: Engine, node_db_name: str, node_admins: AddAdmin):
+    """B106: a nameless account shows its email, not a long id."""
+    user_id = node_admins(first_name=None, last_name=None, email="nameless@example.org")
+    assert _directory(test_engine, node_db_name).lookup_live(user_id).display_name == "nameless@example.org"
+
+
+def test_display_name_falls_back_to_user_id_without_email():
+    admin = NodeAdmin("u-1", None, None, None, "admin", False)
+    assert admin.display_name == "u-1"
 
 
 def test_deleted_admin_is_none(test_engine: Engine, node_db_name: str, node_admins: AddAdmin):

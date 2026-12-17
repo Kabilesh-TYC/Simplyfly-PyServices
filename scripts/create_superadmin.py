@@ -1,7 +1,9 @@
 """Creates the first PyServices superadmin for ``AUTH_SOURCE=local`` (B104). Run once per environment; every other
 admin is meant to be created later from the Access page.
 
-    uv run python scripts/create_superadmin.py <email>
+    uv run python scripts/create_superadmin.py <email> [--first-name <name>] [--last-name <name>]
+
+Without names, the app shows the account by its email (B106).
 
 The password is asked twice at a hidden prompt, never taken as an argument, so it stays out of the shell history.
 In one transaction the script inserts the ``accounts_admins`` row (bcrypt, Node's format) and confirms the
@@ -32,6 +34,7 @@ from pyservices.core.logging import db_error_summary
 PASSWORD_MIN = 12
 PASSWORD_MAX_BYTES = 72  # bcrypt ignores anything after 72 bytes
 EMAIL_MAX = 254  # accounts_admins.email VARCHAR(254)
+NAME_MAX = 255  # accounts_admins.first_name / last_name VARCHAR(255)
 CREATED_BY = "script:create_superadmin"
 REASON = "first superadmin, created by scripts/create_superadmin.py"
 
@@ -42,6 +45,14 @@ def _email(value: str) -> str:
     if not at or not local or "." not in domain or " " in email or len(email) > EMAIL_MAX:
         raise argparse.ArgumentTypeError("not a valid email address")
     return email
+
+
+def _name(value: str) -> str | None:
+    """Trimmed; blank means no name."""
+    name = value.strip()
+    if len(name) > NAME_MAX:
+        raise argparse.ArgumentTypeError(f"must be at most {NAME_MAX} characters")
+    return name or None
 
 
 def _password() -> str:
@@ -55,7 +66,7 @@ def _password() -> str:
     return password
 
 
-def create(email: str) -> str:
+def create(email: str, first_name: str | None = None, last_name: str | None = None) -> str:
     """Creates the superadmin; returns its user ID."""
     if get_settings().auth_source != "local":
         raise Refused("accounts are used only with AUTH_SOURCE=local")
@@ -71,6 +82,8 @@ def create(email: str) -> str:
             AccountsAdmin(
                 id=new_id(),
                 user_id=user_id,
+                first_name=first_name,
+                last_name=last_name,
                 email=email,
                 password_hash=password_hash,
                 role="superadmin",
@@ -91,9 +104,11 @@ def create(email: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Create the first PyServices superadmin (AUTH_SOURCE=local).")
     parser.add_argument("email", type=_email)
+    parser.add_argument("--first-name", type=_name)
+    parser.add_argument("--last-name", type=_name)
     args = parser.parse_args()
     try:
-        user_id = create(args.email)
+        user_id = create(args.email, args.first_name, args.last_name)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

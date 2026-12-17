@@ -1986,7 +1986,7 @@ class AuthUser:
     @property
     def role(self) -> Literal["admin", "superadmin"]     # "superadmin" only if node_role == superadmin and confirmed
     @property
-    def display_name(self) -> str                        # "first last".strip() or user_id
+    def display_name(self) -> str                        # "first last".strip() or email or user_id (B106)
 
 class PermissionService:
     def __init__(self, session: Session, module: str, defs: Sequence[PermissionDef]) -> None
@@ -2020,7 +2020,7 @@ class NodeAdmin:
     role: str
     deleted: bool
     @property
-    def display_name(self) -> str        # "first last".strip() or user_id
+    def display_name(self) -> str        # "first last".strip() or email or user_id (B106)
 
 class NodeAdminDirectory:
     def __init__(self, engine: Engine, node_db: str, ttl_seconds: int = 60) -> None

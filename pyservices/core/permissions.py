@@ -60,7 +60,8 @@ class AuthUser:
 
     @property
     def display_name(self) -> str:
-        return f"{self.first_name or ''} {self.last_name or ''}".strip() or self.user_id
+        """First and last name; else the email; else the user id (B106)."""
+        return f"{self.first_name or ''} {self.last_name or ''}".strip() or self.email or self.user_id
 
 
 @dataclass(frozen=True)
