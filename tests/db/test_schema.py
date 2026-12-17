@@ -1,4 +1,5 @@
-"""Schema tests (PRD database §14.2 ``test_schema.py``): the 29 tables of §7–§9, the migration, refusals and UTC."""
+"""Schema tests (PRD database §14.2 ``test_schema.py``): the 29 tables of §7–§9 and the four login tables of 0009
+(B104), the migration, refusals and UTC."""
 
 import os
 import re
@@ -15,6 +16,7 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.orm import Session
 
+from pyservices.accounts import models as _accounts_models  # noqa: F401 - registers the accounts_* tables (B104)
 from pyservices.core import clock
 from pyservices.core.config import PROJECT_ROOT
 from pyservices.core.db import SQL_MODE, VERSION_TABLE
@@ -41,7 +43,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0008"  # 0008_manual_entry_cycle (B90)
+HEAD = "0009"  # 0009_local_login (B104)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -102,6 +104,13 @@ CORE_CONSTRAINTS = {
         "ck_cjr_manual_has_user",
     },
     "core_superadmins": {"uq_core_superadmins_user"},
+}
+# 0009 (B104): PyServices' own login, the ``accounts`` package.
+ACCOUNTS_CONSTRAINTS = {
+    "accounts_admins": {"uq_accounts_admins_user", "uq_accounts_admins_email", "ck_aa_role", "ck_aa_email_lower"},
+    "accounts_refresh_tokens": {"uq_accounts_refresh_tokens_user", "uq_accounts_refresh_tokens_token"},
+    "accounts_password_otps": {"uq_accounts_password_otps_email", "ck_apo_attempts"},
+    "accounts_login_failures": {"ix_accounts_login_failures_email"},
 }
 # Every constraint and index name of §8 and §9, per table (PRIMARY KEY excluded).
 ONBOARDING_CONSTRAINTS = {
@@ -349,7 +358,7 @@ ONBOARDING_CONSTRAINTS = {
         "ck_ome_one_source",  # 0008 (B90)
     },
 }
-CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS
+CONSTRAINTS = CORE_CONSTRAINTS | ONBOARDING_CONSTRAINTS | ACCOUNTS_CONSTRAINTS
 TABLES = set(CONSTRAINTS)
 
 _MYSQL = mysql.dialect()
@@ -450,7 +459,7 @@ def _model_foreign_keys() -> set[tuple[str, str]]:
 
 
 def _assert_full_schema(connection, *extra_tables: str) -> None:
-    """All 29 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
+    """All 33 tables (plus ``extra_tables``), every foreign key, the 6 history triggers and version ``HEAD``."""
     assert _db_tables(connection) == TABLES | {VERSION_TABLE, *extra_tables}
     assert _db_foreign_keys(connection) == _model_foreign_keys()  # includes the four §9 keys
     assert _db_trigger_count(connection) == 6
@@ -460,8 +469,8 @@ def _assert_full_schema(connection, *extra_tables: str) -> None:
 # --- Tables, columns, constraints ----------------------------------------------------------------
 
 
-def test_29_tables_exist(test_engine: Engine):
-    assert len(TABLES) == 29
+def test_33_tables_exist(test_engine: Engine):
+    assert len(TABLES) == 33  # 29, and the four login tables of 0009 (B104)
     with test_engine.connect() as connection:
         _assert_full_schema(connection)
     assert set(Base.metadata.tables) == TABLES

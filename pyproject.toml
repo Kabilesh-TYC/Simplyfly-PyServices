@@ -29,6 +29,7 @@ dependencies = [
     "anthropic>=0.40",
     "openai>=1.55",
     "nh3>=0.2",
+    "bcrypt>=4.2",
 ]
 
 [project.scripts]

@@ -45,6 +45,9 @@ DAILY_AT: Mapping[str, time] = {"retention_cleanup": time(2, 0)}  # the first ti
 RETENTION_RETRY = timedelta(minutes=60)  # a failed day is retried at most hourly (B17)
 STUCK_SENDING = timedelta(minutes=10)
 REQUIRED_KEYS = ("DATABASE_URL", "NODE_DB_NAME", "ENCRYPTION_KEYS", "HMAC_KEYS")
+# NODE_DB_NAME only while Node signs people in (AUTH_SOURCE=node). No job reads Node; with AUTH_SOURCE=local the key may
+# be absent (B104).
+NODE_ONLY_KEYS = ("NODE_DB_NAME",)
 
 JobFunction = Callable[[JobContext], None]
 
@@ -279,8 +282,10 @@ class Worker:
 
 
 def missing_config(settings: Settings) -> list[str]:
-    """The required keys (DB §3, B16) that are not set or not readable; names only, never values."""
-    missing = [key for key in REQUIRED_KEYS if getattr(settings, key.lower()) is None]
+    """The required keys (DB §3, B16) that are not set or not readable; names only, never values. ``NODE_DB_NAME`` is
+    required only with ``AUTH_SOURCE=node`` (B104)."""
+    required = [k for k in REQUIRED_KEYS if settings.auth_source == "node" or k not in NODE_ONLY_KEYS]
+    missing = [key for key in required if getattr(settings, key.lower()) is None]
     for key in ("ENCRYPTION_KEYS", "HMAC_KEYS"):
         if key not in missing:
             try:

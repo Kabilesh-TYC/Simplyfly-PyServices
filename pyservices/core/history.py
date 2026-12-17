@@ -48,6 +48,8 @@ CORE_SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
     "core_admin_permissions": frozenset(),
     "core_permission_defaults": frozenset(),
     "core_superadmins": frozenset(),
+    # B104, the accounts package (recorded under module "core"): names, email, role, deleted; never the password hash
+    "accounts_admins": frozenset(),
 }
 
 

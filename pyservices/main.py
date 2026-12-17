@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 from pyservices import __version__
 from pyservices.core import clock
 from pyservices.core.auth import CurrentUser, install_auth_handlers, resolve_node_admins
-from pyservices.core.config import Settings, check_settings, get_settings
+from pyservices.core.config import Settings, check_auth_settings, check_settings, get_settings
 from pyservices.core.db import get_engine
 from pyservices.core.errors import Utf8JSONResponse, install_error_handlers
 from pyservices.core.http import ApiRoute, CamelModel, install_http
@@ -130,7 +130,8 @@ def me(user: CurrentUser) -> Me:
 
 
 def _check_node_schema(app: FastAPI) -> None:
-    """``check_schema()`` through ``get_node_admins``; any failure (ConfigMissing included) is logged, never raised."""
+    """``check_schema()`` of the active admin directory (Node's ``Admins`` or ``accounts_admins``, B104) through
+    ``get_node_admins``; any failure (ConfigMissing included) is logged, never raised."""
     error: str | None = None
     try:
         readable = resolve_node_admins(app).check_schema()
@@ -142,9 +143,11 @@ def _check_node_schema(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Start-up checks (§5.1, B23, B24): a malformed key stops the start (``ValueError`` naming the key only); an
-    unreadable Node ``Admins`` schema is logged and the app still starts."""
+    """Start-up checks (§5.1, B23, B24): a malformed key stops the start (``ValueError`` naming the key only), and so
+    does a missing or unsafe key of PyServices' own login when ``AUTH_SOURCE=local`` (B104); an unreadable admin
+    directory is logged and the app still starts."""
     check_settings(app.state.settings)
+    check_auth_settings(app.state.settings)
     await run_in_threadpool(_check_node_schema, app)
     yield
 
@@ -168,6 +171,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_auth_handlers(app)
     install_http(app, settings)
     app.include_router(platform_router, prefix=API_PREFIX, tags=["platform"])
+    # PyServices' own login (B104): mounted only when it is the active login; with AUTH_SOURCE=node these paths don't
+    # exist (the app's ordinary 404) and nothing of the accounts package is read.
+    if settings.auth_source == "local":
+        from pyservices.accounts.router import router as accounts_router
+
+        app.include_router(accounts_router, prefix=f"{API_PREFIX}/accounts", tags=["accounts"])
 
     modules = [load_module(name) for name in settings.enabled_module_names]
     dev_mounted: list[str] = []
@@ -181,7 +190,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.modules = {m.name: m for m in modules}
 
-    logger.info("app created", extra={"environment": settings.environment, "modules": list(app.state.modules)})
+    logger.info(
+        "app created",
+        extra={
+            "environment": settings.environment,
+            "modules": list(app.state.modules),
+            "auth_source": settings.auth_source,  # B104: who signs people in (node / local)
+        },
+    )
     if dev_mounted:
         logger.info("dev routes mounted for: %s", ", ".join(dev_mounted), extra={"dev_routes": dev_mounted})
     else:

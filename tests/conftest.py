@@ -33,7 +33,7 @@ from pyservices.core.db import VERSION_TABLE, make_engine
 from pyservices.core.ids import new_id
 
 DB_TESTS_DIR = Path(__file__).resolve().parent / "db"
-_OURS = "^(core|onboarding)_"  # the tables (and their triggers) the migrations create
+_OURS = "^(core|onboarding|accounts)_"  # the tables (and their triggers) the migrations create
 
 
 class _NoNetworkSMTP:
@@ -201,7 +201,8 @@ def alembic_config() -> Config:
 
 
 def _drop_leftovers(url: str) -> None:
-    """Drops every ``core_*`` / ``onboarding_*`` trigger and table and empties the version table (test database only).
+    """Drops every ``core_*`` / ``onboarding_*`` / ``accounts_*`` trigger and table and empties the version table (test
+    database only).
 
     A migration that stopped part-way leaves what it created without a version row (MySQL commits each DDL statement),
     so neither ``downgrade`` nor ``upgrade`` can run. Nothing outside those prefixes is touched.

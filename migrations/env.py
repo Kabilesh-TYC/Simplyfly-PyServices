@@ -8,6 +8,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
+from pyservices.accounts import models as _accounts_models  # noqa: F401 - registers the accounts_* tables (B104)
 from pyservices.core.config import get_settings
 from pyservices.core.db import VERSION_TABLE, make_engine
 from pyservices.core.exceptions import ConfigMissing

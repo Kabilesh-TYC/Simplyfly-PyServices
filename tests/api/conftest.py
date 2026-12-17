@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
+import bcrypt
 import jwt
 import pytest
 from cryptography.fernet import Fernet
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from pyservices.accounts.models import AccountsAdmin
 from pyservices.core import clock
 from pyservices.core import crypto as crypto_module
 from pyservices.core.auth import get_node_admins
@@ -49,6 +51,18 @@ COMPANY = OnboardingSettings(
     contact_phone="+91 00000 00000",
     website_url="https://example.com",
 )
+
+
+# PyServices' own login (AUTH_SOURCE=local, B104): invented test secrets, never real keys.
+LOCAL_ACCESS = "local-access-secret-for-tests-only-" + "a1" * 16
+LOCAL_REFRESH = "local-refresh-secret-for-tests-only-" + "b2" * 16
+API_KEY = "api-secret-key-for-tests-only"
+LOCAL = {
+    "auth_source": "local",
+    "local_access_token_secret": LOCAL_ACCESS,
+    "local_refresh_token_secret": LOCAL_REFRESH,
+    "api_secret_key": API_KEY,
+}
 
 
 def make_settings(**values: Any) -> Settings:
@@ -146,6 +160,68 @@ def make_db_app(
 @pytest.fixture
 def db_app(make_db_app: Callable[..., FastAPI]) -> FastAPI:
     return make_db_app()
+
+
+# --- PyServices' own login (AUTH_SOURCE=local, B104) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def local_app(db_session: Session, test_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    """A local-mode app with the real directory selection: no ``get_node_admins`` override and no ``NODE_DB_NAME``;
+    the directory is built on the test engine and bound to the rolled-back test session. Its accounts routes are
+    mounted (``/api/v1/accounts``)."""
+    monkeypatch.setattr("pyservices.core.auth.get_engine", lambda: test_engine)
+
+    def override_session() -> Iterator[Session]:
+        try:
+            yield db_session
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            raise
+
+    app = create_app(make_settings(**LOCAL))
+    app.dependency_overrides[get_session] = override_session
+    return app
+
+
+@pytest.fixture
+def local_admin(db_session: Session) -> Callable[..., str]:
+    """Adds an ``accounts_admins`` row (rolled back with the test); returns its user id. ``password`` is hashed with
+    bcrypt (cost 4 to keep tests fast; any cost verifies)."""
+
+    def add(
+        user_id: str | None = None,
+        *,
+        role: str = "admin",
+        email: str | None = None,
+        password: str | None = None,
+        deleted: bool = False,
+        first_name: str = "Lata",
+        last_name: str = "Iyer",
+    ) -> str:
+        user_id = user_id or f"local-{new_id()}"
+        password_hash = (
+            bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=4)).decode("ascii")
+            if password is not None
+            else "$2b$10$not-a-real-hash"
+        )
+        db_session.add(
+            AccountsAdmin(
+                id=new_id(),
+                user_id=user_id,
+                first_name=first_name,
+                last_name=last_name,
+                email=email or f"{user_id}@example.org",
+                password_hash=password_hash,
+                role=role,
+                deleted_at=clock.utcnow() if deleted else None,
+            )
+        )
+        db_session.commit()  # a savepoint
+        return user_id
+
+    return add
 
 
 @pytest.fixture

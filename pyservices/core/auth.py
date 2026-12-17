@@ -1,9 +1,14 @@
 """Authentication and permissions (PRD API §3.2, B24).
 
-``current_user`` verifies Node's access token exactly like Node (HS256 only, ``exp`` required, ``userId`` a string,
-``type == "access"``), looks the admin up in Node's ``Admins`` table (live rows only, roles ``admin`` / ``superadmin``)
-and builds the ``AuthUser``. An expired token -> 401 ``{"error":"expired token"}`` (Node's exact body); anything else
--> 403. Only the ``Authorization: Bearer`` header is read, never a cookie. Nothing here logs a token.
+``current_user`` verifies the access token exactly like Node (HS256 only, ``exp`` required, ``userId`` a string,
+``type == "access"``), looks the admin up in the active admin directory (live rows only, roles ``admin`` /
+``superadmin``) and builds the ``AuthUser``. An expired token -> 401 ``{"error":"expired token"}`` (Node's exact body);
+anything else -> 403. Only the ``Authorization: Bearer`` header is read, never a cookie. Nothing here logs a token.
+
+``AUTH_SOURCE`` (B104) picks the directory and the secret: ``node`` = Node's ``Admins`` table and Node's
+``ACCESS_TOKEN_SECRET``; ``local`` = PyServices' ``accounts_admins`` and ``LOCAL_ACCESS_TOKEN_SECRET``. Each mode
+refuses the other's tokens, because they are signed with different secrets. The names ``get_node_admins`` /
+``NodeAdmins`` are kept (tests override them); they mean "the active admin directory".
 """
 
 import inspect
@@ -16,6 +21,7 @@ from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pyservices.core.admin_directory import AdminDirectory, build_admin_directory
 from pyservices.core.config import Settings
 from pyservices.core.db import DbSession, get_engine
 from pyservices.core.errors import Utf8JSONResponse
@@ -23,7 +29,6 @@ from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.history import Actor
 from pyservices.core.http import forbidden
 from pyservices.core.models.core import CoreSuperadmin
-from pyservices.core.node_admins import NodeAdminDirectory
 from pyservices.core.permissions import AuthUser, PermissionService
 
 EXPIRED_TOKEN_BODY = {"error": "expired token"}
@@ -43,12 +48,13 @@ def install_auth_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ExpiredToken, _expired_token_handler)
 
 
-# --- The Node admin directory: one per app (its 60 s cache is shared by every request) ------------------------------
+# --- The admin directory: one per app (Node's 60 s cache is shared by every request) ---------------------------------
 
 
-def app_node_admins(app: FastAPI) -> NodeAdminDirectory:
-    """The app's directory, built on first use from ``get_engine()`` and ``NODE_DB_NAME`` of ``app.state.settings``;
-    ``ConfigMissing("NODE_DB_NAME")`` / ``ConfigMissing("DATABASE_URL")`` when not set."""
+def app_node_admins(app: FastAPI) -> AdminDirectory:
+    """The app's active admin directory (``AUTH_SOURCE``, B104), built on first use from ``get_engine()``:
+    ``accounts_admins`` for ``local``, Node's ``Admins`` (``NODE_DB_NAME``) for ``node``.
+    ``ConfigMissing("NODE_DB_NAME")`` (``node`` only) / ``ConfigMissing("DATABASE_URL")`` when not set."""
     directory = getattr(app.state, "node_admins", None)
     if directory is not None:
         return directory
@@ -56,20 +62,18 @@ def app_node_admins(app: FastAPI) -> NodeAdminDirectory:
         directory = getattr(app.state, "node_admins", None)
         if directory is None:
             settings: Settings = app.state.settings
-            if settings.node_db_name is None:
-                raise ConfigMissing("NODE_DB_NAME")
-            directory = app.state.node_admins = NodeAdminDirectory(get_engine(), settings.node_db_name)
+            directory = app.state.node_admins = build_admin_directory(settings, get_engine())
     return directory
 
 
-def get_node_admins(request: Request, session: DbSession) -> NodeAdminDirectory:
+def get_node_admins(request: Request, session: DbSession) -> AdminDirectory:
     """Dependency (tests override it): the app's directory bound to the route's session, so its lookups use the
     request's one connection (B54). Overrides take ``request: Request`` (or nothing): the health check and the
     start-up check call the override themselves, outside FastAPI's dependency injection."""
     return app_node_admins(request.app).bound(session)
 
 
-def resolve_node_admins(app: FastAPI, request: Request | None = None) -> NodeAdminDirectory:
+def resolve_node_admins(app: FastAPI, request: Request | None = None) -> AdminDirectory:
     """``get_node_admins`` or its override, for code that runs outside dependency injection (health, lifespan): the
     unbound directory (on the engine; there is no request session)."""
     provider = app.dependency_overrides.get(get_node_admins, get_node_admins)
@@ -80,7 +84,7 @@ def resolve_node_admins(app: FastAPI, request: Request | None = None) -> NodeAdm
     return provider(request or Request({"type": "http", "app": app, "headers": []}))
 
 
-NodeAdmins = Annotated[NodeAdminDirectory, Depends(get_node_admins)]
+NodeAdmins = Annotated[AdminDirectory, Depends(get_node_admins)]
 
 
 # --- current_user ------------------------------------------------------------------------------------------------
@@ -95,23 +99,29 @@ def _bearer_token(request: Request) -> str | None:
     return token if scheme.lower() == "bearer" and token else None
 
 
+def access_token_secret(settings: Settings) -> str:
+    """The secret access tokens are signed with: ``LOCAL_ACCESS_TOKEN_SECRET`` when ``AUTH_SOURCE=local``, else
+    Node's ``ACCESS_TOKEN_SECRET`` (B104). ``ConfigMissing`` naming the key when it is not set."""
+    if settings.auth_source == "local":
+        secret, key_name = settings.local_access_token_secret, "LOCAL_ACCESS_TOKEN_SECRET"
+    else:
+        secret, key_name = settings.access_token_secret, "ACCESS_TOKEN_SECRET"
+    if secret is None:
+        raise ConfigMissing(key_name)
+    return secret.get_secret_value()
+
+
 def current_user(request: Request, session: DbSession, node_admins: NodeAdmins) -> AuthUser:
     """§3.2 steps 1-6. Takes the route's own session (``DbSession``, B24)."""
     # 1. Bearer header only (case-insensitive scheme); never a cookie.
     token = _bearer_token(request)
     if token is None:
         raise forbidden()
-    # 2. Node's access-token secret, HS256 only, exp required.
+    # 2. The active login's access-token secret (Node's, or PyServices' own: B104), HS256 only, exp required.
     settings: Settings = request.app.state.settings
-    if settings.access_token_secret is None:
-        raise ConfigMissing("ACCESS_TOKEN_SECRET")
+    secret = access_token_secret(settings)
     try:
-        payload = jwt.decode(
-            token,
-            settings.access_token_secret.get_secret_value(),
-            algorithms=["HS256"],
-            options={"require": ["exp"]},
-        )
+        payload = jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp"]})
     except jwt.ExpiredSignatureError:
         raise ExpiredToken() from None
     except jwt.PyJWTError:
@@ -130,14 +140,14 @@ def current_user(request: Request, session: DbSession, node_admins: NodeAdmins) 
     return user
 
 
-def admin_user(session: Session, node_admins: NodeAdminDirectory, user_id: str) -> AuthUser | None:
-    """§3.2 steps 4-5 for ``user_id``: None without a live ``Admins`` row (0 or more than 1) with role admin or
+def admin_user(session: Session, node_admins: AdminDirectory, user_id: str) -> AuthUser | None:
+    """§3.2 steps 4-5 for ``user_id``: None without a live admin row (Node: 0 or more than 1) with role admin or
     superadmin. Also used where the user id comes from a stored record instead of a token (B89)."""
-    # 4. A live Admins row (0 or more than 1 -> None) with role admin or superadmin.
+    # 4. A live admin row in the active directory (Node: 0 or more than 1 -> None) with role admin or superadmin.
     admin = node_admins.lookup_live(user_id)
     if admin is None or admin.role not in _ADMIN_ROLES:
         return None
-    # 5. A Node superadmin is a superadmin here only with an active core_superadmins row.
+    # 5. A superadmin (Node's or accounts_admins') is a superadmin here only with an active core_superadmins row.
     confirmed = (
         session.scalar(
             select(CoreSuperadmin.id).where(CoreSuperadmin.admin_user_id == user_id, CoreSuperadmin.active.is_(True))

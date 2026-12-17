@@ -80,6 +80,17 @@ class Settings(BaseSettings):
     node_db_name: str | None = None
     test_node_db_name: str = "pyservices_test_node"
     access_token_secret: SecretStr | None = None
+
+    # --- Who signs people in (plan-pyservices-login §3.1, B104) ---
+    # node  = Node (SimplyFly) signs in; PyServices checks Node's tokens (ACCESS_TOKEN_SECRET) against Node's Admins
+    #         table (NODE_DB_NAME). PyServices' own login is off: its routes are not mounted, its tables never read.
+    # local = PyServices signs in (/api/v1/accounts/user/login, ...: the `accounts` package) with its own accounts
+    #         (accounts_admins) and its own secrets (LOCAL_*); Node's database and Node's tokens are never used.
+    auth_source: Literal["node", "local"] = "node"
+    local_access_token_secret: SecretStr | None = None
+    local_refresh_token_secret: SecretStr | None = None
+    # The key of the encrypted `data` in login answers; equals Node's API_SECRET_KEY and the UI's VITE_API_SECRET_KEY.
+    api_secret_key: SecretStr | None = None
     encryption_keys: SecretStr | None = None
     hmac_keys: SecretStr | None = None
     storage_backend: str = "local"
@@ -113,6 +124,9 @@ class Settings(BaseSettings):
         "test_database_url",
         "node_db_name",
         "access_token_secret",
+        "local_access_token_secret",
+        "local_refresh_token_secret",
+        "api_secret_key",
         "encryption_keys",
         "hmac_keys",
         "s3_bucket",
@@ -247,6 +261,39 @@ def check_settings(settings: Settings) -> None:
 def _zoho_secret_ok(value: str) -> bool:
     """At least 32 printable ASCII characters without spaces (it travels in an HTTP header)."""
     return len(value) >= ZOHO_SECRET_MIN_LENGTH and value.isascii() and value.isprintable() and " " not in value
+
+
+LOCAL_SECRET_MIN_LENGTH = 32  # B104
+
+
+def check_auth_settings(settings: Settings) -> None:
+    """With ``AUTH_SOURCE=local``, PyServices' own login must have its keys (B104); raise ``ValueError`` naming the key
+    only, never its value. With ``AUTH_SOURCE=node`` the ``LOCAL_*`` keys and ``API_SECRET_KEY`` are not read.
+
+    The two ``LOCAL_*`` secrets must be at least 32 characters, differ from each other, and differ from Node's
+    ``ACCESS_TOKEN_SECRET``: a shared secret would let a token of one login be accepted by the other.
+    """
+    if settings.auth_source != "local":
+        return
+    values: dict[str, str | None] = {}
+    for key_name, field in (
+        ("LOCAL_ACCESS_TOKEN_SECRET", "local_access_token_secret"),
+        ("LOCAL_REFRESH_TOKEN_SECRET", "local_refresh_token_secret"),
+        ("API_SECRET_KEY", "api_secret_key"),
+    ):
+        secret: SecretStr | None = getattr(settings, field)
+        if secret is None:
+            raise ValueError(f"{key_name} is required when AUTH_SOURCE=local")
+        values[key_name] = secret.get_secret_value()
+    node = None if settings.access_token_secret is None else settings.access_token_secret.get_secret_value()
+    access, refresh = values["LOCAL_ACCESS_TOKEN_SECRET"], values["LOCAL_REFRESH_TOKEN_SECRET"]
+    for key_name, value in (("LOCAL_ACCESS_TOKEN_SECRET", access), ("LOCAL_REFRESH_TOKEN_SECRET", refresh)):
+        if len(value or "") < LOCAL_SECRET_MIN_LENGTH:
+            raise ValueError(f"{key_name} must be at least {LOCAL_SECRET_MIN_LENGTH} characters")
+        if value == node:
+            raise ValueError(f"{key_name} must differ from ACCESS_TOKEN_SECRET")
+    if access == refresh:
+        raise ValueError("LOCAL_ACCESS_TOKEN_SECRET and LOCAL_REFRESH_TOKEN_SECRET must differ")
 
 
 @lru_cache
