@@ -174,9 +174,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # PyServices' own login (B104): mounted only when it is the active login; with AUTH_SOURCE=node these paths don't
     # exist (the app's ordinary 404) and nothing of the accounts package is read.
     if settings.auth_source == "local":
+        from pyservices.accounts.admins import router as accounts_admins_router
         from pyservices.accounts.router import router as accounts_router
 
         app.include_router(accounts_router, prefix=f"{API_PREFIX}/accounts", tags=["accounts"])
+        # Admin accounts from the Access page (B105): the app's own conventions, confirmed superadmins only.
+        app.include_router(accounts_admins_router, prefix=f"{API_PREFIX}/accounts", tags=["accounts"])
 
     modules = [load_module(name) for name in settings.enabled_module_names]
     dev_mounted: list[str] = []

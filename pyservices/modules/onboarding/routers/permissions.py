@@ -142,13 +142,14 @@ def change_permission_defaults(
 
 @router.get("/admins", response_model=Admins)
 def list_admins(
+    request: Request,
     session: DbSession,
     user: Superadmin,
     node_admins: NodeAdmins,
     q: Annotated[str | None, Query(max_length=254)] = None,
 ) -> Admins:
     """``NodeAdminDirectory.list_live()``; ``q`` = name or email contains (case-insensitive); ``lastActivityAt`` =
-    the newest change set by that user."""
+    the newest change set by that user; ``canCreateAdmins`` = ``AUTH_SOURCE=local`` (B105)."""
     term = (q or "").strip().lower()
     admins = [
         admin
@@ -194,7 +195,8 @@ def list_admins(
                 last_activity_at=activity.get(admin.user_id),
             )
         )
-    return Admins(items=items)
+    # B105: with PyServices' own login, superadmins create admins from the Access page.
+    return Admins(items=items, can_create_admins=request.app.state.settings.auth_source == "local")
 
 
 def _auth_user(admin: NodeAdmin, confirmed: bool) -> AuthUser:

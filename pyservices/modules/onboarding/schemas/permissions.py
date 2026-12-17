@@ -64,6 +64,8 @@ class AdminItem(CamelModel):
 
 class Admins(CamelModel):
     items: list[AdminItem]
+    # B105: true only with AUTH_SOURCE=local, where admins are created from the Access page (POST /accounts/admins)
+    can_create_admins: bool = False
 
 
 class AdminPermissionItem(CamelModel):
