@@ -818,3 +818,26 @@ class OnboardingManualEntry(StandardColumns, Base):
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     answer_set_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+
+
+class OnboardingVendor(StandardColumns, Base):
+    """B107 (migration 0010): a third-party vendor SimplyFly uses at an airport -- a ground handler, caterer or MRO the
+    airport did not approve and has no tie to. Entered by people on the airport page only; never part of an answer set,
+    the questionnaire, the forms or the emails. Removed rows are deleted (soft delete is for airports and recipients
+    only); the change history keeps them."""
+
+    __tablename__ = "onboarding_vendors"
+    __table_args__ = (
+        Index("ix_onboarding_vendors_airport", "airport_id", "category"),
+        ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_ove_airport"),
+        Check("category IN ('gha','catering','mro')", "ck_ove_category"),
+        Check("email IS NOT NULL OR phone IS NOT NULL", "ck_ove_email_or_phone"),
+    )
+
+    id: Mapped[str] = mapped_column(Id(), primary_key=True)
+    airport_id: Mapped[str] = mapped_column(Id(), nullable=False)
+    category: Mapped[str] = mapped_column(Code(20), nullable=False)
+    organization_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    contact_person: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    email: Mapped[str | None] = mapped_column(Ascii(254), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)

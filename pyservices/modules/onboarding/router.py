@@ -23,6 +23,7 @@ from pyservices.modules.onboarding.routers import (
     replies,
     settings,
     usage,
+    vendors,
     zoho_forms,
 )
 
@@ -37,6 +38,7 @@ gated = APIRouter(
 gated.include_router(dashboard.router)
 gated.include_router(airports.router)
 gated.include_router(recipients.router)
+gated.include_router(vendors.router)  # B107: third-party vendors
 gated.include_router(mailing.router)
 gated.include_router(history.router)
 gated.include_router(imports.router)

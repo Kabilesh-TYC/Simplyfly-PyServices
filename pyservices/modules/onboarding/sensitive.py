@@ -26,5 +26,6 @@ SENSITIVE_FIELDS: dict[str, frozenset[str]] = {
     "onboarding_bank_validations": frozenset({"name_at_bank", "provider_reference"}),
     "export": frozenset(),  # exported(), B21
     "onboarding_zoho_submissions": frozenset(),  # B73: assign (status and match columns); nothing sensitive
+    "onboarding_vendors": frozenset({"organization_name", "contact_person", "email", "phone"}),  # B107
     "core_field_changes": frozenset(),  # from MS8 (API §15.4): sensitive history reveals, viewed rows only
 }
