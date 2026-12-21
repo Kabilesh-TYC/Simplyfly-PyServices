@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -92,7 +93,8 @@ def test_empty_dashboard_shape(client: TestClient, admin: str) -> None:
     assert (expired.status_code, expired.json()) == (401, {"error": "expired token"})
 
 
-def test_every_count(client: TestClient, admin: str, data: Data, db_session: Session) -> None:
+def test_every_count(make_db_app: Callable[..., FastAPI], admin: str, data: Data, db_session: Session) -> None:
+    client = TestClient(make_db_app(imap_username="desk@example.com"))  # the mailbox read now (B108)
     data.setting("mailing.enabled", True)
     # Airports by answer status; a deleted airport counts nowhere.
     data.airport()  # never asked
@@ -139,11 +141,16 @@ def test_every_count(client: TestClient, admin: str, data: Data, db_session: Ses
     inbound(data)  # unmatched
     inbound(data, match_status="ambiguous")
     inbound(data, awaiting)  # matched: not counted
-    for folder, failures, success in (("INBOX", 0, NOW), ("[Gmail]/Spam", 3, NOW - timedelta(days=2))):
+    for mailbox, folder, failures, success in (
+        ("desk@example.com", "[Gmail]/All Mail", 0, NOW),
+        ("desk@example.com", "[Gmail]/Spam", 3, NOW - timedelta(days=2)),
+        ("old@example.com", "[Gmail]/Spam", 9, None),  # B108: an earlier mailbox, no longer read
+        ("desk@example.com", "Archive", 7, None),  # B108: a folder no longer in inbox.folders
+    ):
         db_session.add(
             OnboardingInboxState(
                 id=new_id(),
-                mailbox="desk@example.com",
+                mailbox=mailbox,
                 folder=folder,
                 last_checked_at=NOW - timedelta(minutes=5),
                 last_success_at=success,

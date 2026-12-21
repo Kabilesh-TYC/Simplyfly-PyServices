@@ -616,10 +616,13 @@ def reply_raw(session: Session, files: FileService, row: OnboardingInboundEmail,
     return data
 
 
-def inbox_folders(session: Session) -> InboxList:
-    """§14.8."""
+def inbox_folders(session: Session, mailbox: str | None, folders: Sequence[str]) -> InboxList:
+    """§14.8: the folders of the mailbox read now that are in ``inbox.folders`` now (B108; rows of an earlier mailbox
+    or folder stay in the table, unread)."""
     rows = session.scalars(
-        select(OnboardingInboxState).order_by(OnboardingInboxState.mailbox, OnboardingInboxState.folder)
+        select(OnboardingInboxState)
+        .where(OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders))
+        .order_by(OnboardingInboxState.folder)
     )
     return InboxList(
         items=[

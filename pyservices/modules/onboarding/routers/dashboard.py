@@ -32,6 +32,7 @@ def get_dashboard(
         session,
         load_settings(session),
         clock.utcnow(),
+        mailbox=request.app.state.settings.mailbox_address,
         with_jobs=superadmin,
         live_admins=node_admins.list_live() if superadmin else None,
         with_ai_spend=has_permission(request, session, user, "ai_spend.view"),

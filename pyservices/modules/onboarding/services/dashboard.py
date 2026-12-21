@@ -145,11 +145,13 @@ def _review(session: Session) -> ReviewSummary:
     )
 
 
-def _inbox(session: Session) -> InboxSummary:
-    """The worst folder: most consecutive failures, then the oldest last success (never = oldest), then the oldest
-    check."""
+def _inbox(session: Session, mailbox: str | None, folders: Sequence[str]) -> InboxSummary:
+    """The worst folder of the mailbox read now and of the folders read now (B108: rows of an earlier mailbox or of a
+    folder no longer in ``inbox.folders`` stay in the table, unread): most consecutive failures, then the oldest last
+    success (never = oldest), then the oldest check."""
     row = session.scalar(
         select(OnboardingInboxState)
+        .where(OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders))
         .order_by(
             OnboardingInboxState.consecutive_failures.desc(),
             OnboardingInboxState.last_success_at.is_not(None),
@@ -235,6 +237,7 @@ def dashboard(
     settings: Mapping[str, Any],
     now: datetime,
     *,
+    mailbox: str | None,
     with_jobs: bool,
     live_admins: Sequence[NodeAdmin] | None,
     with_ai_spend: bool,
@@ -242,7 +245,7 @@ def dashboard(
 ) -> Dashboard:
     """§6.1. ``jobs`` only for a confirmed superadmin, ``superadmins`` only when ``live_admins`` is given (the
     caller passes ``NodeAdminDirectory.list_live()`` for a confirmed superadmin), ``aiSpend`` with ``ai_spend.view``,
-    ``bankValidationSpend`` with ``bank.validate`` (omitted otherwise)."""
+    ``bankValidationSpend`` with ``bank.validate`` (omitted otherwise). ``mailbox`` = ``Settings.mailbox_address``."""
     return Dashboard(
         generated_at=now,
         mailing=_mailing(session, settings, now),
@@ -253,7 +256,7 @@ def dashboard(
             unmatched=_count(session, select(func.count()).where(OnboardingInboundEmail.match_status.in_(UNMATCHED)))
             + _count(session, select(func.count()).where(OnboardingZohoSubmission.status.in_(ZOHO_TO_MATCH)))
         ),
-        inbox=_inbox(session),
+        inbox=_inbox(session, mailbox, settings["inbox.folders"]),
         jobs=_jobs(session) if with_jobs else None,
         superadmins=None if live_admins is None else _superadmins(session, live_admins),
         ai_spend=_ai_spend(session, settings, now) if with_ai_spend else None,

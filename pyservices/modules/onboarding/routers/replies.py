@@ -169,5 +169,6 @@ def reprocess_reply(
 
 
 @router.get("/inbox", response_model=InboxList)
-def inbox(session: DbSession, user: Viewer) -> InboxList:
-    return service.inbox_folders(session)
+def inbox(request: Request, session: DbSession, user: Viewer) -> InboxList:
+    folders = load_settings(session)["inbox.folders"]
+    return service.inbox_folders(session, request.app.state.settings.mailbox_address, folders)
