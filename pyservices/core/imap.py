@@ -5,19 +5,26 @@
 **EXAMINE** only (``select(..., readonly=True)``), and messages are read with ``BODY.PEEK`` only, so nothing is ever
 marked read or changed in the mailbox.
 
+``ImapSource`` is the inbox reader's IMAP source (``core.inbox``, B108): it holds the UIDVALIDITY / UID logic of
+§23.4 steps 2-3 and keeps each folder's place as the bookmark ``"<uidvalidity>:<last uid>"``.
+
 Nothing here logs, and no exception raised here carries the password, a header or a message body.
 """
 
 import contextlib
 import imaplib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
+from pyservices.core import clock
 from pyservices.core.config import Settings
 from pyservices.core.exceptions import ConfigMissing
+from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage
 
 TIMEOUT_SECONDS = 60
+FIRST_READ_DAYS = 30  # B10
 # §23.4 step 4: the headers read for every message, before deciding whether it is relevant.
 HEADER_FIELDS = (
     "Message-ID",
@@ -38,6 +45,7 @@ HEADER_FIELDS = (
 )
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
+_CURSOR_RE = re.compile(r"(\d*):(\d*)")
 
 
 class ImapError(Exception):
@@ -145,3 +153,82 @@ def open_imap(settings: Settings) -> ImapClient:
         client.close()
         raise
     return client
+
+
+# --- The inbox reader's IMAP source (core.inbox, B108) -------------------------------------------------------------
+
+
+def parse_cursor(cursor: str | None) -> tuple[int | None, int | None]:
+    """``"<uidvalidity>:<last uid>"`` → ``(uidvalidity, last uid)``; either side may be empty. A malformed bookmark
+    counts as none (the folder is read from 30 days back; stored messages are skipped by ``Message-ID``)."""
+    found = _CURSOR_RE.fullmatch(cursor or "")
+    if found is None:
+        return None, None
+    uidvalidity, last_uid = found.groups()
+    return (int(uidvalidity) if uidvalidity else None), (int(last_uid) if last_uid else None)
+
+
+def make_cursor(uidvalidity: int | None, last_uid: int | None) -> str | None:
+    if uidvalidity is None and last_uid is None:
+        return None
+    return f"{'' if uidvalidity is None else uidvalidity}:{'' if last_uid is None else last_uid}"
+
+
+@contextlib.contextmanager
+def _outages() -> Iterator[None]:
+    """A lost connection (``imaplib.IMAP4.abort``) is an outage. ``OSError`` (timeouts, resets) is one already for
+    the reader; NO / BAD answers (``ImapError``, ``imaplib.IMAP4.error``) are not."""
+    try:
+        yield
+    except imaplib.IMAP4.abort as exc:
+        raise InboxUnavailable(type(exc).__name__) from exc
+
+
+class ImapSource:
+    """§23.4 steps 2-4 on one IMAP connection. Only EXAMINE and ``BODY.PEEK``: nothing is marked read or changed."""
+
+    received_via = "imap"
+
+    def __init__(self, client: ImapClient) -> None:
+        self._client = client
+        self._sizes: dict[str, int] = {}  # RFC822.SIZE from the header fetch, so the size check costs no extra command
+
+    def new_messages(self, folder: str, cursor: str | None, limit: int) -> Batch:
+        """EXAMINE ``folder``. A stored UIDVALIDITY that differs from the folder's → read 30 days again (stored
+        messages are skipped by ``Message-ID``); a stored empty one is filled in. Then ``UID SEARCH SINCE <today − 30
+        days>`` without a last UID (never ``1:*``), else ``UID <last+1>:*``; ascending, at most ``limit``."""
+        stored, last_uid = parse_cursor(cursor)
+        with _outages():
+            uidvalidity = self._client.examine(folder)
+            if stored is not None and uidvalidity is not None and stored != uidvalidity:  # renumbered: re-read
+                last_uid = None
+            current = uidvalidity if uidvalidity is not None else stored
+            if last_uid is None:
+                uids = self._client.uids_since((clock.utcnow() - timedelta(days=FIRST_READ_DAYS)).date())
+            else:
+                uids = self._client.uids_after(last_uid)
+        uids = uids[:limit]
+        messages = [
+            NewMessage(ref=str(uid), cursor_after=make_cursor(current, uid), imap_uidvalidity=uidvalidity, imap_uid=uid)
+            for uid in uids
+        ]
+        return Batch(messages=messages, end_cursor=make_cursor(current, uids[-1] if uids else last_uid))
+
+    def fetch_headers(self, folder: str, ref: str) -> bytes | None:
+        """The §23.4 step 4 headers of the folder ``new_messages`` opened; keeps the size for ``fetch_message``."""
+        with _outages():
+            fetched = self._client.fetch_headers(int(ref))
+        if fetched is None:
+            return None
+        self._sizes[ref] = fetched.size
+        return fetched.headers
+
+    def fetch_message(self, folder: str, ref: str, max_bytes: int) -> bytes | object | None:
+        size = self._sizes.pop(ref, None)
+        if size is not None and size > max_bytes:
+            return OVER_SIZE
+        with _outages():
+            return self._client.fetch_message(int(ref))
+
+    def close(self) -> None:
+        self._client.close()

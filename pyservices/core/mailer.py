@@ -44,18 +44,19 @@ class MailerNotConfiguredError(MailerError):
 
 
 class MailSendError(MailerError):
-    """One SMTP attempt failed (§24.3). ``stage`` = where; ``smtp_code`` = the server's reply code, ``None`` when the
-    server gave none (timeout, lost connection); ``temporary`` = 4xx, timeout or connection error. The text holds
-    these values and the exception class only, never the server's message, an address or the password."""
+    """One send attempt failed (§24.3, B108). ``stage`` = where; ``code`` = the provider's answer (an SMTP reply code,
+    or an HTTP status for Microsoft Graph), ``None`` when there was none (timeout, lost connection) or it cannot prove
+    the email was not sent; ``temporary`` = worth trying again later, set by the mailer. The text holds these values
+    and the exception class only, never the server's message, an address or a secret."""
 
-    def __init__(self, stage: SendStage, smtp_code: int | None, temporary: bool, error_class: str) -> None:
+    def __init__(self, stage: SendStage, code: int | None, temporary: bool, error_class: str) -> None:
         self.stage = stage
-        self.smtp_code = smtp_code
+        self.code = code
         self.temporary = temporary
         self.error_class = error_class
-        code = "no reply code" if smtp_code is None else f"code {smtp_code}"
+        answer = "no reply code" if code is None else f"code {code}"
         kind = "temporary" if temporary else "permanent"
-        super().__init__(f"SMTP {stage} failed ({kind}, {code}, {error_class})")
+        super().__init__(f"send {stage} failed ({kind}, {answer}, {error_class})")
 
 
 @dataclass(frozen=True)
@@ -157,7 +158,7 @@ class SmtpMailer:
                 extra={
                     "message_id": email.message_id,
                     "stage": failure.stage,
-                    "smtp_code": failure.smtp_code,
+                    "smtp_code": failure.code,
                     "temporary": failure.temporary,
                     "error": failure.error_class,
                     **_recipient_summary(addresses),

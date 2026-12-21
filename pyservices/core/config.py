@@ -179,6 +179,12 @@ class Settings(BaseSettings):
         return self.mail_from_address or self.smtp_username
 
     @property
+    def mailbox_address(self) -> str | None:
+        """The mailbox the inbox reader reads (B108): ``IMAP_USERNAME``, which defaults to ``SMTP_USERNAME``. It names
+        the ``onboarding_inbox_state`` rows and the ``mailbox`` of stored inbound emails."""
+        return self.imap_username
+
+    @property
     def enabled_module_names(self) -> list[str]:
         return [name.strip() for name in self.enabled_modules.split(",") if name.strip()]
 

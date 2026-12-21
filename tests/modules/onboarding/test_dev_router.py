@@ -249,7 +249,7 @@ def test_smtp_failure_is_502(tmp_path, fake_smtp, caplog):
     assert "smtp_send_failed" in caplog.text  # logs were captured
     body = response.json()
     assert set(body) == {"error"}
-    assert body["error"] == "SMTP data failed (temporary, code 421, SMTPDataError)"
+    assert body["error"] == "send data failed (temporary, code 421, SMTPDataError)"
     assert "Traceback" not in response.text
     assert PASSWORD not in response.text and PASSWORD not in caplog.text
 
@@ -259,7 +259,7 @@ def test_smtp_auth_failure_is_502(tmp_path, fake_smtp, caplog):
     with caplog.at_level(logging.DEBUG):
         response = post(smtp_client(tmp_path))
     assert response.status_code == 502
-    assert response.json()["error"] == "SMTP login failed (permanent, code 535, SMTPAuthenticationError)"
+    assert response.json()["error"] == "send login failed (permanent, code 535, SMTPAuthenticationError)"
     assert "not accepted" not in response.text and "not accepted" not in caplog.text  # no server text
     assert PASSWORD not in response.text and PASSWORD not in caplog.text
 

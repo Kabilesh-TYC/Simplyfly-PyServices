@@ -413,7 +413,7 @@ Table onboarding_email_recipients {
 
 Table onboarding_inbound_emails {
   id char(36) [pk, not null, note: 'ascii_bin']
-  received_via varchar(15) [not null, note: 'ascii_bin; one of: imap,webhook']
+  received_via varchar(15) [not null, note: 'ascii_bin; one of: imap,webhook,graph']
   mailbox varchar(254)
   folder varchar(100)
   imap_uidvalidity bigint
@@ -470,8 +470,7 @@ Table onboarding_inbox_state {
   id char(36) [pk, not null, note: 'ascii_bin']
   mailbox varchar(254) [not null]
   folder varchar(100) [not null]
-  uidvalidity bigint
-  last_seen_uid bigint
+  read_cursor text [note: 'the inbox source bookmark (B108); IMAP: <uidvalidity>:<last uid>']
   last_checked_at datetime(6)
   last_success_at datetime(6)
   last_error varchar(1000)

@@ -371,7 +371,7 @@ class OnboardingInboundEmail(StandardColumns, Base):
         ),
         ForeignKeyConstraint(["ai_call_id"], ["core_ai_calls.id"], name="fk_oie_ai_call"),
         ForeignKeyConstraint(["raw_file_id"], ["core_files.id"], name="fk_oie_raw_file"),
-        Check("received_via IN ('imap','webhook')", "ck_oie_received_via"),
+        Check("received_via IN ('imap','webhook','graph')", "ck_oie_received_via"),
         Check("kind IN ('reply','auto_reply','bounce','other','forward_request')", "ck_oie_kind"),
         Check("match_status IN ('matched','unmatched','ambiguous','ignored')", "ck_oie_match_status"),
         Check(
@@ -446,8 +446,7 @@ class OnboardingInboxState(StandardColumns, Base):
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
     mailbox: Mapped[str] = mapped_column(String(254), nullable=False)
     folder: Mapped[str] = mapped_column(String(100), nullable=False)
-    uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    last_seen_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    read_cursor: Mapped[str | None] = mapped_column(Text, nullable=True)  # the source's bookmark (B108)
     last_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)

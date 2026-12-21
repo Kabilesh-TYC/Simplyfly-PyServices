@@ -488,29 +488,29 @@ class Sender:
                 "requestId": self.ctx.run_id,
                 "email_id": email_id,
                 "stage": error.stage,
-                "smtp_code": error.smtp_code,
+                "code": error.code,
                 "temporary": error.temporary,
                 "error": error.error_class,
             },
         )
-        code = error.smtp_code if error.smtp_code is not None else error.error_class
+        code = error.code if error.code is not None else error.error_class
         if error.stage in NOT_THE_EMAILS_FAULT:  # B31, before every row of the table
-            self._not_the_emails_fault(email_id, before, f"smtp {error.stage}: {code}", error=error.error_class)
-        if error.stage == "data" and error.smtp_code is None:  # it may have been delivered
+            self._not_the_emails_fault(email_id, before, f"send {error.stage}: {code}", error=error.error_class)
+        if error.stage == "data" and error.code is None:  # it may have been delivered
             self._finish(email_id, lambda e, at: self._unknown(e, error.error_class))
             self.summary["unknown"] += 1
             raise _StopRun
         if error.temporary:
-            requeued = self._temporary(email_id, f"smtp temporary: {code}")
+            requeued = self._temporary(email_id, f"send temporary: {code}")
             self.summary["requeued" if requeued else "failed"] += 1
         else:
-            self._finish(email_id, lambda e, at: _fail(e, at, f"smtp {code}"))
+            self._finish(email_id, lambda e, at: _fail(e, at, f"send {code}"))
             self.summary["failed"] += 1
 
     @staticmethod
     def _unknown(email: OnboardingEmail, error_class: str) -> None:
         email.status = "unknown"
-        email.last_error = f"smtp outcome unknown: {error_class}"
+        email.last_error = f"send outcome unknown: {error_class}"
 
     def _temporary(self, email_id: str, last_error: str) -> bool:
         """Back to ``queued``; after the 3rd attempt ``failed``. True when requeued."""

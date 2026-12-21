@@ -7,6 +7,7 @@ from email import message_from_bytes
 from email.policy import default as default_policy
 from email.utils import parseaddr
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
@@ -144,7 +145,7 @@ def test_failure_stage_and_kind(fake_smtp, caplog, call, error, stage, code, tem
     fake_smtp.errors[call] = error
     with caplog.at_level(logging.DEBUG):
         failure = send_failure()
-    assert (failure.stage, failure.smtp_code, failure.temporary) == (stage, code, temporary)
+    assert (failure.stage, failure.code, failure.temporary) == (stage, code, temporary)
     assert failure.error_class == type(error).__name__
     assert failure.__context__ is None and failure.__cause__ is None  # nothing chains the server's exception
     for text in (str(failure), caplog.text):
@@ -168,7 +169,7 @@ def test_failure_stage_and_kind(fake_smtp, caplog, call, error, stage, code, tem
 def test_refusal_reply_codes(fake_smtp, reply, stage, code, temporary):
     fake_smtp.replies.update(reply)
     failure = send_failure()
-    assert (failure.stage, failure.smtp_code, failure.temporary) == (stage, code, temporary)
+    assert (failure.stage, failure.code, failure.temporary) == (stage, code, temporary)
     assert "data" not in fake_smtp.instances[0].calls or stage == "data"  # nothing sent after a refusal
 
 
@@ -187,7 +188,7 @@ def test_quit_failure_after_accepted_data_is_success(fake_smtp):
 def test_mail_send_error_is_a_mailer_error():
     error = MailSendError("rcpt", 450, True, "SMTPRecipientsRefused")
     assert isinstance(error, MailerError)
-    assert str(error) == "SMTP rcpt failed (temporary, code 450, SMTPRecipientsRefused)"
+    assert str(error) == "send rcpt failed (temporary, code 450, SMTPRecipientsRefused)"
 
 
 @pytest.mark.parametrize(
@@ -254,3 +255,11 @@ def test_outgoing_email_needs_a_recipient_and_a_message_id():
         OutgoingEmail(to=[], subject="s", html="<p>x</p>", message_id=MESSAGE_ID)
     with pytest.raises(ValueError):
         OutgoingEmail(to=["a@example.com"], subject="s", html="<p>x</p>", message_id="")
+
+
+def test_the_safety_net_blocks_real_http_requests() -> None:
+    """Microsoft Graph (B108) is reached with httpx: a real request fails the test; a mock transport still works."""
+    with pytest.raises(AssertionError, match="must not make real HTTP requests"):
+        httpx.get("https://graph.microsoft.com/v1.0/")
+    mocked = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(204)))
+    assert mocked.get("https://graph.microsoft.com/v1.0/").status_code == 204

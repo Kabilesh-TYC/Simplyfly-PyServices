@@ -1,28 +1,27 @@
 """Inbox reader job (PRD API §23.4, B10): fetch phase (steps 1-6) and processing phase (step 7, §23.5).
 
-Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of ``inbox.folders``:
+Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of ``inbox.folders``, through an
+``InboxSource`` (``core.inbox``, B108; IMAP: ``core.imap.ImapSource``, which holds steps 2-3's UIDVALIDITY / UID rules):
 
-1. its ``onboarding_inbox_state`` row (``mailbox`` = the IMAP username), created on first use;
-2. UIDVALIDITY read with EXAMINE; a stored value that differs → stored, ``last_seen_uid = NULL`` (re-read 30 days;
-   stored messages are skipped by ``message_id``); a stored NULL is filled in;
-3. UIDs: ``last_seen_uid`` NULL → ``UID SEARCH SINCE <today − 30 days>`` (never ``1:*``), else ``UID <last+1>:*``;
-   ascending, at most 500 per folder per run;
-4. headers and ``RFC822.SIZE`` (``BODY.PEEK``); not relevant, or ``Message-ID`` already stored → only advance;
-5. relevant: ``BODY.PEEK[]`` (over 25 MiB → stored without raw file and bodies, ``processing_error='too large'``),
-   stored with its matching result, one transaction per message, then ``last_seen_uid = uid``. One bad message never
-   blocks the folder (any error of that message is logged and skipped, B33); only an outage
-   (``imaplib.IMAP4.abort``, ``OSError``, ``OperationalError``, ``InterfaceError``) stops the folder **without**
+1. its ``onboarding_inbox_state`` row (``mailbox`` = ``Settings.mailbox_address``), created on first use;
+2-3. the new messages after the folder's bookmark ``read_cursor`` (NULL → the last 30 days), at most 500 per folder
+   per run;
+4. headers; not relevant, or ``Message-ID`` already stored → only advance;
+5. relevant: the whole message (over 25 MiB → stored without raw file and bodies, ``processing_error='too large'``),
+   stored with its matching result, one transaction per message, then the bookmark moves past it. One bad message
+   never blocks the folder (any error of that message is logged and skipped, B33); only an outage
+   (``InboxUnavailable``, ``OSError``, ``OperationalError``, ``InterfaceError``) stops the folder **without**
    advancing;
-6. folder done / folder error on ``onboarding_inbox_state``.
+6. folder done / folder error on ``onboarding_inbox_state`` (the error is the original exception's class name).
 
 Processing phase (every run): up to 50 matched forward requests in ``received``, oldest first →
 ``services.forwarding`` (B66), one transaction each; then up to 50 matched replies in ``received``, oldest first →
 §23.5, one transaction each (two around an AI call, B42).
 
-Logs carry the folder, the UID and exception class names only — never an address, a header, a body or the password.
+Logs carry the folder, the source's message reference and exception class names only — never an address, a header,
+a body or the password.
 """
 
-import imaplib
 import logging
 import uuid
 from collections.abc import Callable, Mapping
@@ -43,7 +42,7 @@ from pyservices.core.config import Settings
 from pyservices.core.crypto import LIMIT_BODY
 from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.ids import new_id
-from pyservices.core.imap import ImapClient, open_imap
+from pyservices.core.inbox import OVER_SIZE, InboxSource, InboxUnavailable, NewMessage, get_inbox_source
 from pyservices.core.jobs import JobContext
 from pyservices.core.storage import SIZE_LIMITS, FileService, get_blob_store, sniff_content_type
 from pyservices.modules.onboarding.jobs import matching, parsing
@@ -59,8 +58,7 @@ from pyservices.modules.onboarding.settings import OnboardingSettings, get_onboa
 logger = logging.getLogger(__name__)
 
 MODULE = "onboarding"
-FIRST_READ_DAYS = 30  # B10
-MAX_UIDS = 500
+MAX_UIDS = 500  # messages per folder per run
 MAX_MESSAGE_BYTES = SIZE_LIMITS["raw_email"]  # 25 MiB
 MAX_ATTACHMENT_BYTES = SIZE_LIMITS["attachment"]  # 5 MiB
 MAX_ATTACHMENTS = 20
@@ -74,8 +72,8 @@ FROM_MAX, FROM_NAME_MAX, SUBJECT_MAX, ID_MAX = 254, 200, 1000, 255
 FILENAME_MAX = 255
 # B10 / B33: the outage errors stop the folder without advancing; every other error while handling one message
 # (headers, relevance, body, attachments, storing, a NO / BAD or imaplib.IMAP4.error answer to its FETCH, library bugs)
-# is that message's error: rolled back, logged, skipped.
-OUTAGE_ERRORS = (imaplib.IMAP4.abort, OSError, OperationalError, InterfaceError)
+# is that message's error: rolled back, logged, skipped. Each source maps its own outages to InboxUnavailable (B108).
+OUTAGE_ERRORS = (InboxUnavailable, OSError, OperationalError, InterfaceError)
 SUMMARY_KEYS = (
     "foldersChecked",
     "foldersFailed",
@@ -92,7 +90,12 @@ SUMMARY_KEYS = (
     "forwardRequestsFailed",
 )
 
-Connect = Callable[[Settings], ImapClient]
+Connect = Callable[[Settings], InboxSource]
+
+
+def error_name(exc: BaseException) -> str:
+    """The class name recorded on the folder and logged: an outage's original class (``abort``, ``TimeoutError``)."""
+    return exc.error_class if isinstance(exc, InboxUnavailable) else type(exc).__name__
 
 
 # --- has_work (§23.1) and the fetch decision -------------------------------------------------------------------------
@@ -129,7 +132,7 @@ def replies_waiting(session: Session) -> bool:
 
 
 def has_work(session: Session, *, mailbox: str | None) -> bool:
-    """§23.1 ``inbox_reader`` row (``mailbox`` = the IMAP username)."""
+    """§23.1 ``inbox_reader`` row (``mailbox`` = ``Settings.mailbox_address``)."""
     return fetch_due(session, mailbox, load_settings(session), clock.utcnow()) or replies_waiting(session)
 
 
@@ -245,7 +248,7 @@ class InboxReader:
         self.session = ctx.session
         self.app_settings = settings
         self.connect = connect
-        self.mailbox = settings.imap_username
+        self.mailbox = settings.mailbox_address
         self.summary = dict.fromkeys(SUMMARY_KEYS, 0)
         self.settings: dict[str, Any] = {}
         self.files: FileService | None = None
@@ -275,12 +278,12 @@ class InboxReader:
         if self.mailbox is None:  # no mailbox to read (IMAP_USERNAME / SMTP_USERNAME not set)
             logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "key": "IMAP_USERNAME"})
             return
-        client: ImapClient | None = None
+        source: InboxSource | None = None
         connect_error = None
         try:
-            client = self.connect(self.app_settings)
+            source = self.connect(self.app_settings)
         except Exception as exc:  # every folder records it (step 6)
-            connect_error = type(exc).__name__
+            connect_error = error_name(exc)
             extra = {"requestId": self.ctx.run_id, "error": connect_error}
             if isinstance(exc, ConfigMissing):
                 extra["key"] = str(exc)
@@ -289,26 +292,26 @@ class InboxReader:
             for folder in self.settings["inbox.folders"]:
                 state_id = self._state(folder)
                 self.summary["foldersChecked"] += 1
-                if client is None:
+                if source is None:
                     self._folder_failed(state_id, connect_error)
                     continue
                 try:
-                    self._read_folder(client, state_id, folder)
+                    self._read_folder(source, state_id, folder)
                 except Exception as exc:  # an outage: the folder stops without advancing (B10)
                     self.session.rollback()
+                    error = error_name(exc)
                     logger.warning(
-                        "inbox_folder_failed",
-                        extra={"requestId": self.ctx.run_id, "folder": folder, "error": type(exc).__name__},
+                        "inbox_folder_failed", extra={"requestId": self.ctx.run_id, "folder": folder, "error": error}
                     )
-                    self._folder_failed(state_id, type(exc).__name__)
+                    self._folder_failed(state_id, error)
                 else:
                     self._folder_done(state_id)
         finally:
-            if client is not None:
-                client.close()
+            if source is not None:
+                source.close()
 
     def _state(self, folder: str) -> str:
-        """Step 1: the folder's state row (created with ``last_seen_uid = NULL`` on first use, B10)."""
+        """Step 1: the folder's state row (created with ``read_cursor = NULL`` on first use, B10)."""
         state = self.session.scalar(
             select(OnboardingInboxState).where(
                 OnboardingInboxState.mailbox == self.mailbox, OnboardingInboxState.folder == folder
@@ -339,49 +342,41 @@ class InboxReader:
         self.session.commit()
         self.summary["foldersFailed"] += 1
 
-    def _read_folder(self, client: ImapClient, state_id: str, folder: str) -> None:
-        """Steps 2-5."""
-        uidvalidity = client.examine(folder)
-        state = self._load_state(state_id)
-        if state.uidvalidity is None:
-            state.uidvalidity = uidvalidity
-        elif uidvalidity is not None and state.uidvalidity != uidvalidity:  # a real change: re-read 30 days
-            state.uidvalidity = uidvalidity
-            state.last_seen_uid = None
-        last_seen = state.last_seen_uid
+    def _read_folder(self, source: InboxSource, state_id: str, folder: str) -> None:
+        """Steps 2-5: each message moves the bookmark past it; the batch's end bookmark is stored last."""
+        cursor = self._load_state(state_id).read_cursor
         self.session.commit()
-        if last_seen is None:
-            uids = client.uids_since((clock.utcnow() - timedelta(days=FIRST_READ_DAYS)).date())
-        else:
-            uids = client.uids_after(last_seen)
-        for uid in uids[:MAX_UIDS]:
-            self._read_message(client, state_id, folder, uidvalidity, uid)
+        batch = source.new_messages(folder, cursor, MAX_UIDS)
+        for item in batch.messages:
+            self._read_message(source, state_id, folder, item)
+        self._load_state(state_id).read_cursor = batch.end_cursor
+        self.session.commit()
 
-    def _read_message(self, client: ImapClient, state_id: str, folder: str, uidvalidity: int | None, uid: int) -> None:
-        """Step 4-5 for one UID, in its own transaction; ``last_seen_uid`` advances unless the folder stops."""
+    def _read_message(self, source: InboxSource, state_id: str, folder: str, item: NewMessage) -> None:
+        """Steps 4-5 for one message, in its own transaction; the bookmark advances unless the folder stops."""
         session = self.session
         try:
-            outcome = self._store(client, folder, uidvalidity, uid)
+            outcome = self._store(source, folder, item)
         except OUTAGE_ERRORS:
             raise  # the folder stops (step 6)
         except Exception as exc:
             session.rollback()
             logger.warning(
                 "inbox_message_failed",
-                extra={"requestId": self.ctx.run_id, "folder": folder, "uid": uid, "error": type(exc).__name__},
+                extra={"requestId": self.ctx.run_id, "folder": folder, "ref": item.ref, "error": type(exc).__name__},
             )
             self.summary["messagesFailed"] += 1
         else:
             self.summary["messagesStored" if outcome == "stored" else "messagesSkipped"] += 1
-        self._load_state(state_id).last_seen_uid = uid
+        self._load_state(state_id).read_cursor = item.cursor_after
         session.commit()
 
-    def _store(self, client: ImapClient, folder: str, uidvalidity: int | None, uid: int) -> str:
+    def _store(self, source: InboxSource, folder: str, item: NewMessage) -> str:
         session = self.session
-        fetched = client.fetch_headers(uid)
-        if fetched is None:
+        header_bytes = source.fetch_headers(folder, item.ref)
+        if header_bytes is None:
             return "gone"
-        headers = matching.parse_headers(fetched.headers)
+        headers = matching.parse_headers(header_bytes)
         found = matching.relevance(session, headers)
         message_id = clean_message_id(headers)
         if not found.relevant:
@@ -389,14 +384,15 @@ class InboxReader:
         if session.scalar(select(exists().where(OnboardingInboundEmail.message_id == message_id))):
             return "already stored"  # e.g. the same message in both folders
         now = clock.utcnow()
-        raw = None
+        fetched = source.fetch_message(folder, item.ref, MAX_MESSAGE_BYTES)
+        if fetched is None:
+            return "gone"
+        raw: bytes | None = None
         message: Message = headers
-        if fetched.size <= MAX_MESSAGE_BYTES:
-            raw = client.fetch_message(uid)
-            if raw is None:
-                return "gone"
+        if fetched is not OVER_SIZE:
+            raw = fetched
             message = BytesParser(policy=default_policy).parsebytes(raw)
-        self._insert(message, raw, folder=folder, uidvalidity=uidvalidity, uid=uid, message_id=message_id, now=now)
+        self._insert(message, raw, folder=folder, item=item, via=source.received_via, message_id=message_id, now=now)
         return "stored"
 
     def _insert(
@@ -405,8 +401,8 @@ class InboxReader:
         raw: bytes | None,
         *,
         folder: str,
-        uidvalidity: int | None,
-        uid: int,
+        item: NewMessage,
+        via: str,
         message_id: str,
         now: datetime,
     ) -> None:
@@ -419,11 +415,11 @@ class InboxReader:
         arrived = received_at(message, now)
         inbound = OnboardingInboundEmail(
             id=new_id(),
-            received_via="imap",
+            received_via=via,
             mailbox=self.mailbox,
             folder=folder,
-            imap_uidvalidity=uidvalidity,
-            imap_uid=uid,
+            imap_uidvalidity=item.imap_uidvalidity,
+            imap_uid=item.imap_uid,
             message_id=message_id,
             in_reply_to=clean_in_reply_to(message),
             references_header=matching.header_text(message, "References"),
@@ -610,11 +606,12 @@ def run(
     ctx: JobContext,
     *,
     settings: Settings,
-    connect: Connect = open_imap,
+    connect: Connect = get_inbox_source,
     ai_provider: ai.ProviderFactory = ai.provider_for,
     company: OnboardingSettings | None = None,
 ) -> None:
-    """The inbox reader job (§23.4); ``settings`` = the app settings (IMAP, storage and AI keys); ``ai_provider``
+    """The inbox reader job (§23.4); ``settings`` = the app settings (mailbox, storage and AI keys); ``connect``
+    opens the mailbox (``core.inbox.get_inbox_source``; tests pass their own); ``ai_provider``
     builds the configured AI adapter (tests inject ``FakeAiProvider``); ``company`` = the company values of the
     forward emails (B66; default the ``ONBOARDING_*`` settings)."""
     InboxReader(ctx, settings, connect, ai_provider, company).run()

@@ -147,7 +147,7 @@ def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str
         "scheduler": RegisteredJob(scheduler_has_work, partial(scheduler.run, company=company)),
         "sender": RegisteredJob(sender_has_work, partial(sender.run, mailer=mailer, settings=settings)),
         "inbox_reader": RegisteredJob(
-            partial(inbox_reader_has_work, mailbox=settings.imap_username),
+            partial(inbox_reader_has_work, mailbox=settings.mailbox_address),
             partial(inbox_reader.run, settings=settings, company=company),
         ),
         "bank_validation": RegisteredJob(

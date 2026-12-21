@@ -43,7 +43,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0010"  # 0010_vendors (B107)
+HEAD = "0011"  # 0011_mail_providers (B108)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -1259,3 +1259,67 @@ def test_created_and_updated_at_follow_the_clock(db_session: Session, monkeypatc
     db_session.flush()
     db_session.expire(setting)
     assert (setting.created_at, setting.updated_at) == (now, later)
+
+
+# --- 0011 (B108): mail providers ------------------------------------------------------------------------------------
+
+INBOX_STATE = (
+    "INSERT INTO onboarding_inbox_state (id, mailbox, folder, uidvalidity, last_seen_uid) "
+    "VALUES (:id, 'desk@example.com', :folder, :uidvalidity, :last)"
+)
+GRAPH_INBOUND = (
+    "INSERT INTO onboarding_inbound_emails (id, received_via, message_id, kind, from_address, to_addresses, "
+    "received_at, fetched_at, match_status, processing_status) VALUES (:id, 'graph', '<g@example.org>', 'other', "
+    "'a@example.org', JSON_ARRAY(), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'unmatched', 'ignored')"
+)
+
+
+def _cursors(connection) -> dict[str, str | None]:
+    return dict(connection.execute(text("SELECT folder, read_cursor FROM onboarding_inbox_state")).all())
+
+
+def test_mail_providers_keep_the_imap_bookmark_and_refuse_downgrade_with_graph_rows(
+    test_engine: Engine, alembic_config: Config
+):
+    """0011 fills ``read_cursor`` from the IMAP columns (Gmail carries on where it stopped), its downgrade puts them
+    back from an IMAP bookmark only, and refuses while an email received through Graph exists."""
+    module = ScriptDirectory.from_config(alembic_config).get_revision("0011").module
+    initial = ScriptDirectory.from_config(alembic_config).get_revision("0001").module
+    assert module.down_revision == "0010"
+    assert f"CONSTRAINT ck_oie_received_via {module.OLD_CHECK}" in "\n".join(initial.ONBOARDING_TABLES)
+    try:
+        command.downgrade(alembic_config, "0010")
+        with test_engine.begin() as connection:
+            for folder, uidvalidity, last in (("both", 42, 7), ("first", 42, None), ("none", None, None)):
+                connection.execute(
+                    text(INBOX_STATE), {"id": new_id(), "folder": folder, "uidvalidity": uidvalidity, "last": last}
+                )
+        command.upgrade(alembic_config, "head")
+        with test_engine.begin() as connection:
+            assert _cursors(connection) == {"both": "42:7", "first": "42:", "none": None}
+            connection.execute(
+                text(
+                    "UPDATE onboarding_inbox_state SET read_cursor = 'https://graph.microsoft.com/v1.0/x' "
+                    "WHERE folder = 'none'"
+                )
+            )
+            connection.execute(text(GRAPH_INBOUND), {"id": new_id()})
+        with pytest.raises(RuntimeError, match="Microsoft Graph"):
+            command.downgrade(alembic_config, "0010")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_inbound_emails"))
+        command.downgrade(alembic_config, "0010")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0010"
+            rows = connection.execute(
+                text("SELECT folder, uidvalidity, last_seen_uid FROM onboarding_inbox_state ORDER BY folder")
+            ).all()
+            assert [tuple(row) for row in rows] == [("both", 42, 7), ("first", 42, None), ("none", None, None)]
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection)
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_inbound_emails"))
+            connection.execute(text("DELETE FROM onboarding_inbox_state"))
+        command.upgrade(alembic_config, "head")

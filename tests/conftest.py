@@ -1,7 +1,7 @@
 """Fixtures for every test.
 
-Safety nets (autouse): no real SMTP or IMAP connection, no log files, and ``get_engine()`` never sees the developer's
-``DATABASE_URL``.
+Safety nets (autouse): no real SMTP, IMAP or HTTP connection, no log files, and ``get_engine()`` never sees the
+developer's ``DATABASE_URL``.
 
 The MySQL test-database fixtures (PRD database §14.1) are shared by tests/db/ and tests/api/. ``TEST_DATABASE_URL`` and
 ``TEST_NODE_DB_NAME`` come from ``get_settings()`` (which loads ``.env``); their values are read, never printed. Without
@@ -19,6 +19,7 @@ from email import message_from_bytes
 from email.policy import default as default_policy
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -64,6 +65,17 @@ def _block_imap(monkeypatch):
     classes stay, so ``imaplib.IMAP4.abort`` and ``IMAP4.error`` can still be raised by fakes)."""
     monkeypatch.setattr(imaplib.IMAP4, "open", _no_network_imap)
     monkeypatch.setattr(imaplib.IMAP4_SSL, "open", _no_network_imap)
+
+
+def _no_network_http(*args, **kwargs):
+    raise AssertionError("tests must not make real HTTP requests; use httpx.MockTransport")
+
+
+@pytest.fixture(autouse=True)
+def _block_http(monkeypatch):
+    """Safety net: any real ``httpx`` request (Microsoft Graph, B108) fails the test instead of leaving the machine.
+    ``TestClient`` and ``httpx.MockTransport`` use their own transports and are not affected."""
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _no_network_http)
 
 
 class FakeSMTP:

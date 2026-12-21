@@ -15,6 +15,7 @@ from fakes import FakeImap
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pyservices.core.inbox import Batch, InboxUnavailable, NewMessage
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFile
 from pyservices.modules.onboarding.jobs import inbox_reader
 from pyservices.modules.onboarding.models import (
@@ -104,7 +105,7 @@ def test_fresh_folder_reads_only_the_last_30_days(db_session: Session, imap: Fak
     assert not any(command.startswith("UID SEARCH UID") for command in imap.commands)  # never UID 1:*
     assert [row.imap_uid for row in stored(db_session)] == [2]
     row = state(db_session)
-    assert (row.mailbox, row.uidvalidity, row.last_seen_uid, row.consecutive_failures) == (SENDER_ADDRESS, 1, 2, 0)
+    assert (row.mailbox, row.read_cursor, row.consecutive_failures) == (SENDER_ADDRESS, "1:2", 0)
     assert row.last_checked_at == row.last_success_at == NOW
 
 
@@ -137,7 +138,7 @@ def test_next_run_reads_after_the_last_seen_uid(
     run_inbox()
     assert "UID SEARCH UID 2:*" in imap.commands
     assert [row.imap_uid for row in stored(db_session)] == [1, 2]
-    assert state(db_session).last_seen_uid == 2
+    assert state(db_session).read_cursor == "1:2"
 
 
 def test_manual_run_always_fetches(db_session: Session, imap: FakeImap, run_inbox: Callable) -> None:
@@ -161,7 +162,7 @@ def test_relevance_filter(db_session: Session, imap: FakeImap, run_inbox: Callab
     run_inbox()
     rows = stored(db_session)
     assert [(row.imap_uid, row.kind) for row in rows] == [(1, "reply"), (2, "reply"), (3, "reply"), (5, "bounce")]
-    assert state(db_session).last_seen_uid == 6  # skipped messages advance too
+    assert state(db_session).read_cursor == "1:6"  # skipped messages advance too
 
 
 def test_row_values(db_session: Session, imap: FakeImap, run_inbox: Callable, airport_email, crypto) -> None:
@@ -213,7 +214,7 @@ def test_duplicate_message_id_across_the_two_folders(db_session: Session, imap: 
     run_inbox()
     [row] = stored(db_session)
     assert row.folder == ALL_MAIL
-    assert state(db_session, SPAM).last_seen_uid == 1  # the copy was skipped, the folder advanced
+    assert state(db_session, SPAM).read_cursor == "1:1"  # the copy was skipped, the folder advanced
 
 
 def test_uidvalidity_change_rereads_30_days_without_duplicates(
@@ -222,7 +223,7 @@ def test_uidvalidity_change_rereads_30_days_without_duplicates(
     first = tagged(message_id="<first@mail.example.org>")
     imap.add(ALL_MAIL, first, uid=7)
     run_inbox()
-    assert state(db_session).last_seen_uid == 7
+    assert state(db_session).read_cursor == "1:7"
     imap.folders[ALL_MAIL].uidvalidity = 2  # the server renumbered the folder
     imap.folders[ALL_MAIL].messages.clear()
     imap.add(ALL_MAIL, first, uid=1)
@@ -233,7 +234,7 @@ def test_uidvalidity_change_rereads_30_days_without_duplicates(
     assert any(command.startswith("UID SEARCH SINCE") for command in imap.commands)
     assert [row.message_id for row in stored(db_session)] == ["<second@mail.example.org>", "<first@mail.example.org>"]
     row = state(db_session)
-    assert (row.uidvalidity, row.last_seen_uid) == (2, 2)
+    assert row.read_cursor == "2:2"
 
 
 def test_too_large_message_is_stored_without_body(db_session: Session, imap: FakeImap, run_inbox: Callable) -> None:
@@ -416,9 +417,9 @@ def test_a_message_that_fails_to_parse_is_skipped(
     run = run_inbox()
     assert run.summary["messagesFailed"] == 1 and run.summary["messagesStored"] == 1
     assert [row.imap_uid for row in stored(db_session)] == [2]
-    assert state(db_session).last_seen_uid == 2
+    assert state(db_session).read_cursor == "1:2"
     [record] = [r for r in caplog.records if r.getMessage() == "inbox_message_failed"]
-    assert (record.folder, record.uid, record.error) == (ALL_MAIL, 1, "MessageParseError")
+    assert (record.folder, record.ref, record.error) == (ALL_MAIL, "1", "MessageParseError")
     [raw_file] = db_session.scalars(select(CoreFile)).all()  # the failed message's raw file went with the rollback
     assert raw_file.id == stored(db_session)[0].raw_file_id
 
@@ -438,14 +439,14 @@ def test_an_outage_stops_the_folder_without_advancing(
     run = run_inbox()
     assert run.status == "succeeded" and run.summary["foldersFailed"] == 1
     row = state(db_session)
-    assert (row.last_seen_uid, row.consecutive_failures, row.last_error) == (1, 1, name)
+    assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("1:1", 1, name)
     assert (row.last_checked_at, row.last_success_at) == (NOW, None)
-    assert state(db_session, SPAM).last_seen_uid == 1  # the next folder still ran
+    assert state(db_session, SPAM).read_cursor == "1:1"  # the next folder still ran
     del imap.fail_uid[2]
     frozen.now = NOW + LATER
     run_inbox()
     row = state(db_session)
-    assert (row.last_seen_uid, row.consecutive_failures, row.last_error) == (2, 0, None)
+    assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("1:2", 0, None)
     assert len(stored(db_session)) == 3  # nothing was skipped by the outage
 
 
@@ -462,14 +463,14 @@ def test_connection_failure_marks_every_folder(
     assert run.status == "succeeded" and run.summary["foldersFailed"] == 2
     for folder in (ALL_MAIL, SPAM):
         row = state(db_session, folder)
-        assert (row.consecutive_failures, row.last_error, row.last_seen_uid) == (1, expected, None)
+        assert (row.consecutive_failures, row.last_error, row.read_cursor) == (1, expected, None)
 
 
 def test_missing_imap_password(db_session: Session, run_inbox: Callable, app_settings) -> None:
-    from pyservices.core.imap import open_imap
+    from pyservices.core.inbox import get_inbox_source
 
     app_settings.imap_password = None
-    run_inbox(connect=open_imap)
+    run_inbox(connect=get_inbox_source)
     assert state(db_session).last_error == "ConfigMissing"
 
 
@@ -502,9 +503,9 @@ def assert_skipped_and_next_stored(db_session: Session, run, caplog, error: str)
     assert (run.summary["messagesFailed"], run.summary["messagesStored"]) == (1, 1)
     assert [row.subject for row in stored(db_session)] == ["after"]
     row = state(db_session)
-    assert (row.last_seen_uid, row.consecutive_failures, row.last_error) == (2, 0, None)
+    assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("1:2", 0, None)
     [record] = [r for r in caplog.records if r.getMessage() == "inbox_message_failed"]
-    assert (record.folder, record.uid, record.error) == (ALL_MAIL, 1, error)
+    assert (record.folder, record.ref, record.error) == (ALL_MAIL, "1", error)
 
 
 def test_b33_a_from_header_that_breaks_the_parser_is_skipped(
@@ -528,3 +529,70 @@ def test_b33_a_failed_fetch_of_one_message_is_skipped(
         imap.fail_uid[1] = imaplib.IMAP4.error("FETCH BAD")
     caplog.set_level(logging.WARNING)
     assert_skipped_and_next_stored(db_session, run_inbox(), caplog, "ImapError" if how == "no" else "error")
+
+
+# --- B108: the reader works through any InboxSource ----------------------------------------------------------------
+
+
+class ListSource:
+    """A non-IMAP source serving ``messages`` (ref → raw) in ``ALL_MAIL``; bookmarks ``after-<ref>``; a fetch of
+    ``outage_at`` raises ``InboxUnavailable`` as a provider's timeout would."""
+
+    received_via = "graph"
+
+    def __init__(self, messages: dict[str, bytes]) -> None:
+        self.messages = messages
+        self.outage_at: str | None = None
+        self.closed = False
+
+    def new_messages(self, folder: str, cursor: str | None, limit: int) -> Batch:
+        if folder != ALL_MAIL:
+            return Batch(messages=[], end_cursor=cursor)
+        refs = list(self.messages)
+        done = refs.index(cursor.removeprefix("after-")) + 1 if cursor else 0
+        rest = refs[done : done + limit]
+        found = [NewMessage(ref=ref, cursor_after=f"after-{ref}", imap_uidvalidity=None, imap_uid=None) for ref in rest]
+        return Batch(messages=found, end_cursor=found[-1].cursor_after if found else cursor)
+
+    def fetch_headers(self, folder: str, ref: str) -> bytes | None:
+        if ref == self.outage_at:
+            raise InboxUnavailable("ConnectTimeout")
+        return self.messages[ref]
+
+    def fetch_message(self, folder: str, ref: str, max_bytes: int) -> bytes | object | None:
+        return self.messages[ref]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_any_source_outage_keeps_the_bookmark_and_records_the_original_class(
+    db_session: Session, run_inbox: Callable, frozen: Clock
+) -> None:
+    source = ListSource({"a": tagged(), "b": tagged(), "c": tagged()})
+    source.outage_at = "b"
+    run = run_inbox(connect=lambda settings: source)
+    assert run.status == "succeeded" and run.summary["foldersFailed"] == 1 and source.closed
+    row = state(db_session)
+    assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("after-a", 1, "ConnectTimeout")
+    [inbound] = stored(db_session)
+    assert (inbound.received_via, inbound.mailbox, inbound.imap_uidvalidity, inbound.imap_uid) == (
+        "graph",
+        SENDER_ADDRESS,
+        None,
+        None,
+    )
+    source.outage_at = None
+    frozen.now = NOW + LATER
+    run_inbox(connect=lambda settings: source)
+    row = state(db_session)
+    assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("after-c", 0, None)
+    assert len(stored(db_session)) == 3  # nothing was skipped by the outage
+
+
+def test_an_outage_while_connecting_records_the_original_class(db_session: Session, run_inbox: Callable) -> None:
+    def connect(settings):
+        raise InboxUnavailable("HTTP429")
+
+    run_inbox(connect=connect)
+    assert {state(db_session, folder).last_error for folder in (ALL_MAIL, SPAM)} == {"HTTP429"}

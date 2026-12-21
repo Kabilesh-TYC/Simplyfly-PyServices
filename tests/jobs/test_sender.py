@@ -178,10 +178,10 @@ def test_stuck_sending_becomes_unknown_and_is_never_resent(
 @pytest.mark.parametrize(
     ("error", "status", "last_error", "count"),
     [
-        (MailSendError("rcpt", 450, True, "SMTPRecipientsRefused"), "queued", "smtp temporary: 450", "requeued"),
-        (MailSendError("rcpt", 550, False, "SMTPRecipientsRefused"), "failed", "smtp 550", "failed"),
-        (MailSendError("data", 451, True, "SMTPDataError"), "queued", "smtp temporary: 451", "requeued"),
-        (MailSendError("data", 554, False, "SMTPDataError"), "failed", "smtp 554", "failed"),
+        (MailSendError("rcpt", 450, True, "SMTPRecipientsRefused"), "queued", "send temporary: 450", "requeued"),
+        (MailSendError("rcpt", 550, False, "SMTPRecipientsRefused"), "failed", "send 550", "failed"),
+        (MailSendError("data", 451, True, "SMTPDataError"), "queued", "send temporary: 451", "requeued"),
+        (MailSendError("data", 554, False, "SMTPDataError"), "failed", "send 554", "failed"),
     ],
 )
 def test_outcome_before_or_refused_data_continues_the_run(
@@ -222,12 +222,12 @@ class AlwaysFailing:
 @pytest.mark.parametrize(
     ("error", "last_error"),
     [
-        (MailSendError("connect", None, True, "ConnectionRefusedError"), "smtp connect: ConnectionRefusedError"),
-        (MailSendError("tls", None, False, "SMTPNotSupportedError"), "smtp tls: SMTPNotSupportedError"),
-        (MailSendError("login", 535, False, "SMTPAuthenticationError"), "smtp login: 535"),
-        (MailSendError("login", 454, True, "SMTPAuthenticationError"), "smtp login: 454"),
-        (MailSendError("mail_from", 550, False, "SMTPSenderRefused"), "smtp mail_from: 550"),
-        (MailSendError("mail_from", None, True, "SMTPServerDisconnected"), "smtp mail_from: SMTPServerDisconnected"),
+        (MailSendError("connect", None, True, "ConnectionRefusedError"), "send connect: ConnectionRefusedError"),
+        (MailSendError("tls", None, False, "SMTPNotSupportedError"), "send tls: SMTPNotSupportedError"),
+        (MailSendError("login", 535, False, "SMTPAuthenticationError"), "send login: 535"),
+        (MailSendError("login", 454, True, "SMTPAuthenticationError"), "send login: 454"),
+        (MailSendError("mail_from", 550, False, "SMTPSenderRefused"), "send mail_from: 550"),
+        (MailSendError("mail_from", None, True, "SMTPServerDisconnected"), "send mail_from: SMTPServerDisconnected"),
     ],
 )
 def test_not_the_emails_fault_requeues_without_an_attempt_and_stops(
@@ -299,7 +299,7 @@ def test_any_other_mailer_exception_is_unknown(run_sender: Callable, data: Data,
     mailer = AlwaysFailing(RuntimeError("server text with an address@example.com"))
     summary(run_sender(mailer), unknown=1)  # the run itself does not fail
     first = reload(db_session, first)
-    assert (first.status, first.last_error, first.attempt_count) == ("unknown", "smtp outcome unknown: RuntimeError", 1)
+    assert (first.status, first.last_error, first.attempt_count) == ("unknown", "send outcome unknown: RuntimeError", 1)
     assert reload(db_session, second).status == "queued" and mailer.attempts == 1
 
 
@@ -313,7 +313,7 @@ def test_data_without_reply_is_unknown_and_stops_the_run(
     first = reload(db_session, first)
     assert (first.status, first.last_error, first.sending_started_at) == (
         "unknown",
-        "smtp outcome unknown: TimeoutError",
+        "send outcome unknown: TimeoutError",
         NOW,
     )
     assert reload(db_session, second).status == "queued"
@@ -335,7 +335,7 @@ def test_temporary_errors_fail_after_the_third_attempt(
             assert current.status == "queued"
         else:
             summary(run, failed=1)
-            assert (current.status, current.last_error, current.failed_at) == ("failed", "smtp temporary: 421", NOW)
+            assert (current.status, current.last_error, current.failed_at) == ("failed", "send temporary: 421", NOW)
 
 
 def test_b9_the_same_tokens_and_message_id_on_every_attempt(
