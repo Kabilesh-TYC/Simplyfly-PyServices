@@ -17,6 +17,13 @@ from pyservices.modules.onboarding.settings_defs import MODULE, ONBOARDING_SETTI
 ADMIN = Actor(type="admin", user_id="admin-7", role="superadmin")
 DEFAULTS = {definition.key: definition.default for definition in ONBOARDING_SETTINGS}
 PRD = Path(__file__).resolve().parents[2] / "docs" / "prd-database.md"
+# Rows a later PRD changes without editing the database PRD (B108: the Graph mail PRD §9 rewords inbox.folders).
+GRAPH_PRD = PRD.with_name("prd-microsoft-graph-mail.md")
+
+
+def _superseded_descriptions() -> dict[str, str]:
+    row = next(line for line in GRAPH_PRD.read_text(encoding="utf-8").splitlines() if "settings_defs.py" in line)
+    return {"inbox.folders": re.search(r'description: "([^"]+)"', row).group(1)}
 
 
 def _service(session: Session) -> SettingsService:
@@ -72,6 +79,8 @@ def test_catalogue_matches_the_prd_table():
             "group": group,
             "description": meaning,
         }
+    for key, description in _superseded_descriptions().items():
+        table[key]["description"] = description
     assert list(table) == [definition.key for definition in ONBOARDING_SETTINGS]
     for definition in ONBOARDING_SETTINGS:
         assert {name: getattr(definition, name) for name in table[definition.key]} == table[definition.key]

@@ -313,6 +313,43 @@ Gmail needs an **app password**, not the normal account password. Create one und
 Security → 2-Step Verification → App passwords (2-Step Verification must be on). The app starts without
 SMTP credentials; with `MAIL_BACKEND=smtp`, a missing username or password returns 503 when you send.
 
+### Microsoft 365 through Microsoft Graph (`MAIL_BACKEND=graph`)
+
+The same emails can go out from, and replies be read in, a Microsoft 365 work mailbox
+([`docs/prd-microsoft-graph-mail.md`](docs/prd-microsoft-graph-mail.md), B108–B110). Microsoft no longer accepts
+passwords for IMAP and is switching them off for SMTP, so PyServices signs in as an **app** (an Entra ID app
+registration) and calls the Graph API over HTTPS for both jobs.
+
+```sh
+MAIL_BACKEND=graph
+AZURE_TENANT_ID=...        # Entra ID → Overview → Tenant ID
+AZURE_CLIENT_ID=...        # the app registration's Application (client) ID
+AZURE_CLIENT_SECRET=...    # Certificates & secrets → the secret's Value (or AZURE_CERTIFICATE_PATH, not both)
+AZURE_MAILBOX=avex@simplyfly.aero   # sends from it and reads it
+```
+
+- The app needs the Microsoft Graph **Application** permissions `Mail.Send` and `Mail.Read` for that mailbox (PRD
+  §3 says how IT limits them to one mailbox). Plus-addressing must stay on in Exchange: replies go to
+  `mailbox+onb-<token>@…`.
+- Today the app is the one the Node backend uses and the mailbox is the one Node sends from (B109). Bounces of
+  Node's emails land there too; the reader stores only bounces of ours (B110).
+- The secret expires (at most 24 months). When it does, sign-in fails: emails stay queued and the Dashboard shows
+  inbox failures until the new secret is in `.env`. Nothing is lost.
+- The Gmail keys stay in `.env` beside these, so switching either way is `MAIL_BACKEND` plus "Folders to read".
+
+**Switching from Gmail to Microsoft 365** (on a server where migration `0011` has run):
+
+1. Stop `pyservices-worker` first (otherwise it reads the new folder names through Gmail).
+2. In `.env`: `MAIL_BACKEND=graph` and the `AZURE_*` keys. Leave `SMTP_*` / `MAIL_FROM_ADDRESS` as they are.
+3. Settings → "Folders to read" → `inbox`, `junkemail`.
+4. Restart `pyservices-api`, start `pyservices-worker`.
+5. Dashboard → the Inbox card shows a check within a minute; Replies → Inbox shows the two folders without failures.
+6. Send a reminder to the TEST airport and reply to it; the reply is matched to TEST.
+
+Replies may still arrive at the old Gmail `+onb-` addresses for a while: keep the Gmail account forwarding to the
+new mailbox for one request cycle (the token in the address still matches). **Switching back** is the same in
+reverse: stop the worker, `MAIL_BACKEND=smtp`, "Folders to read" back to `[Gmail]/All Mail`, `[Gmail]/Spam`, start.
+
 ### Start the app
 
 ```sh
@@ -367,8 +404,8 @@ sample URLs, because the hosted form doesn't exist yet. The CLI's `render` comma
 Responses and logs never contain the password or the HTML body.
 
 **Notes:**
-- **Daily limit:** Gmail allows about 500 messages a day per account, and that quota is shared with
-  everything the Node backend sends from the same account. Keep test sends small.
+- **Daily limit:** Gmail allows about 500 messages a day per account; a Microsoft 365 mailbox about 30 a minute and
+  10,000 recipients a day, shared with everything else that sends from it (Node, with avex). Keep test sends small.
 - **Test-send only this way.** Never paste the rendered HTML into an Outlook or Gmail compose window.
   Their editors rewrite the HTML (they drop `<style>`, change tables and strip forms), so what arrives
   is not what the templates produce.
