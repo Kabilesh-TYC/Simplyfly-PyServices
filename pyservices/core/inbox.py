@@ -71,7 +71,11 @@ class InboxSource(Protocol):
 
 
 def get_inbox_source(settings: Settings) -> InboxSource:
-    """Connects to the mailbox of ``MAIL_BACKEND``: IMAP (Gmail) today. ``ConfigMissing`` when a key is not set."""
+    """Connects to the mailbox of ``MAIL_BACKEND``: IMAP (Gmail). ``ConfigMissing`` when a key is not set. Reading
+    through Microsoft Graph is not built yet (PRD §11.1 commit 4): with ``MAIL_BACKEND=graph`` every folder records the
+    outage ``GraphReadingNotBuilt`` instead of reading the Gmail account under the Microsoft mailbox's name."""
+    if settings.mail_backend == "graph":
+        raise InboxUnavailable("GraphReadingNotBuilt")
     from pyservices.core.imap import ImapSource, open_imap  # here: core.imap imports this module's types
 
     return ImapSource(open_imap(settings))

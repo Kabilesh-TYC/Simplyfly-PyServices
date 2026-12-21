@@ -24,6 +24,7 @@ dependencies = [
     "cryptography>=43",
     "boto3>=1.35",
     "pyjwt>=2.9",
+    "httpx>=0.28",  # Microsoft Graph (core/graph.py); also used by fastapi.testclient
     "openpyxl>=3.1",
     "msoffcrypto-tool>=5.4",
     "anthropic>=0.40",
@@ -41,7 +42,6 @@ pyservices-worker = "pyservices.worker:main"   # the worker module is built by t
 dev = [
     "pytest",
     "ruff",
-    "httpx",  # required by fastapi.testclient
     "pytest-mock>=3.14",
 ]
 

@@ -1,7 +1,8 @@
-"""Outgoing mail: an SMTP sender (Gmail) and a file writer for previews and tests (PRD API §24.3).
+"""Outgoing mail: an SMTP sender (Gmail), a file writer for previews and tests (PRD API §24.3), and Microsoft Graph
+(``core/graph.py``, B108).
 
 Pick one with ``get_mailer(settings)`` based on ``MAIL_BACKEND``. The default is ``file``, so nothing
-is sent unless ``MAIL_BACKEND=smtp`` is set explicitly.
+is sent unless ``MAIL_BACKEND=smtp`` or ``graph`` is set explicitly.
 
 Every message carries the caller's ``Message-ID`` exactly (B9: an email keeps one identity for its whole life).
 ``SmtpMailer`` makes **one** attempt with the step-by-step ``smtplib`` calls, so it knows the stage of a failure, and
@@ -102,7 +103,7 @@ def build_message(email: OutgoingEmail, from_name: str, from_address: str) -> Em
     return msg
 
 
-def _recipient_summary(addresses: list[str]) -> dict[str, object]:
+def recipient_summary(addresses: list[str]) -> dict[str, object]:
     return {
         "recipient_count": len(addresses),
         "recipient_domains": sorted({addr.rpartition("@")[2].lower() for addr in addresses}),
@@ -161,7 +162,7 @@ class SmtpMailer:
                     "smtp_code": failure.code,
                     "temporary": failure.temporary,
                     "error": failure.error_class,
-                    **_recipient_summary(addresses),
+                    **recipient_summary(addresses),
                 },
             )
             raise failure  # raised outside any except block: no server text in its context
@@ -169,7 +170,7 @@ class SmtpMailer:
             "sent email %s to %d recipient(s)",
             email.message_id,
             len(addresses),
-            extra={"subject": email.subject, "message_id": email.message_id, **_recipient_summary(addresses)},
+            extra={"subject": email.subject, "message_id": email.message_id, **recipient_summary(addresses)},
         )
         return email.message_id
 
@@ -235,13 +236,17 @@ class FileMailer:
                 "subject": email.subject,
                 "message_id": email.message_id,
                 "path": str(path),
-                **_recipient_summary([*email.to, *email.cc]),
+                **recipient_summary([*email.to, *email.cc]),
             },
         )
         return email.message_id
 
 
-def get_mailer(settings: Settings) -> SmtpMailer | FileMailer:
+def get_mailer(settings: Settings) -> Mailer:
+    if settings.mail_backend == "graph":
+        from pyservices.core.graph import GraphMailer  # here: core.graph imports this module
+
+        return GraphMailer(settings)
     if settings.mail_backend == "smtp":
         return SmtpMailer(
             host=settings.smtp_host,

@@ -431,11 +431,11 @@ def form_url(settings: Settings, form_token: str) -> str:
 
 
 def reply_address(settings: Settings, reply_token: str) -> str:
-    """``plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, "onb-<token>")`` (§24.3); the file mailer's sender stands in
+    """``plus_address(sender_address, "onb-<token>")`` (§24.3); the file mailer's sender stands in
     when neither is set and mail is written to files."""
     base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
     if base is None:
-        raise MailerNotConfiguredError("the reply address needs MAIL_FROM_ADDRESS or SMTP_USERNAME")
+        raise MailerNotConfiguredError(f"the reply address needs {settings.sender_address_keys}")
     return plus_address(base, REPLY_TAG_PREFIX + reply_token)
 
 

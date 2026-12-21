@@ -326,3 +326,33 @@ def test_reply_variant_without_sender_is_503(tmp_path, fake_smtp):
     assert response.status_code == 503
     assert "MAIL_FROM_ADDRESS or SMTP_USERNAME" in response.json()["error"]
     assert not (tmp_path / "test-submissions" / "tokens.json").exists()
+
+
+def test_graph_backend_success(tmp_path, monkeypatch):
+    """``backend="graph"`` is a valid answer (B108): before, the response model refused it after the email was sent.
+    The reply address is built on ``AZURE_MAILBOX``, not the Gmail sender (B109)."""
+    sent = []
+
+    def send(self, email):
+        sent.append(email)
+        return email.message_id
+
+    monkeypatch.setattr("pyservices.core.graph.GraphMailer.send", send)
+    client = make_client(
+        tmp_path,
+        mail_backend="graph",
+        azure_mailbox="desk@simplyfly.test",
+        mail_from_address="gmail@gmail.test",
+    )
+    response = post(client, {**BODY, "variant": "reply"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["backend"] == "graph"
+    assert data["reply_to"] == f"desk+onb-{data['token']}@simplyfly.test"
+    assert [email.message_id for email in sent] == [data["message_id"]]
+
+
+def test_graph_backend_without_mailbox_names_its_key(tmp_path):
+    response = post(make_client(tmp_path, mail_backend="graph"), {**BODY, "variant": "reply"})
+    assert response.status_code == 503
+    assert "AZURE_MAILBOX" in response.json()["error"]

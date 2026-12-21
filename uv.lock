@@ -1018,6 +1018,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "css-inline" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "jinja2" },
     { name = "msoffcrypto-tool" },
     { name = "nh3" },
@@ -1036,7 +1037,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "ruff" },
@@ -1051,6 +1051,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=43" },
     { name = "css-inline" },
     { name = "fastapi", specifier = ">=0.121.1" },
+    { name = "httpx", specifier = ">=0.28" },
     { name = "jinja2" },
     { name = "msoffcrypto-tool", specifier = ">=5.4" },
     { name = "nh3", specifier = ">=0.2" },
@@ -1069,7 +1070,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-mock", specifier = ">=3.14" },
     { name = "ruff" },

@@ -275,8 +275,9 @@ class InboxReader:
         return self.files
 
     def fetch(self) -> None:
-        if self.mailbox is None:  # no mailbox to read (IMAP_USERNAME / SMTP_USERNAME not set)
-            logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "key": "IMAP_USERNAME"})
+        if self.mailbox is None:  # no mailbox to read (AZURE_MAILBOX, or IMAP_USERNAME / SMTP_USERNAME, not set)
+            key = "AZURE_MAILBOX" if self.app_settings.mail_backend == "graph" else "IMAP_USERNAME"
+            logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "key": key})
             return
         source: InboxSource | None = None
         connect_error = None

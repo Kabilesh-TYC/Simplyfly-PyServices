@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 1.1 · 2026-12-21 (reviewed against the code and Microsoft's documentation; changes in §15) |
-| Status | **Draft for review.** Nothing is built yet. |
+| Version | 1.2 · 2026-12-21 (v1.1: reviewed against the code and Microsoft's documentation, §15; v1.2: the Node team's app registration and the `AZURE_*` keys, §16) |
+| Status | Commits 1–3 built (refactor, dashboard filter, Graph sending). Commits 4–5 not built. The gate (§11.2) not yet run. |
 | Scope | Sending and reading onboarding mail through a Microsoft 365 work mailbox with the Microsoft Graph API, beside the existing Gmail SMTP + IMAP path, chosen by one `.env` key. One migration (`0011`). |
 | Resolves | Open item **O12** (`decisions.md`): "Move sending and reply reading to an Office 365 mailbox on SimplyFly's domain". Decision **B108**. |
 | Supersedes | The parts of `prd-api.md`, `prd-database.md` and `decisions.md` listed in §13. Those documents are not edited; where they disagree with this one, this one wins. |
@@ -22,7 +22,7 @@ then a restart of the API and the worker (§8):
 | Sending | SMTP `smtp.gmail.com:587`, app password | Graph `sendMail`, app-only OAuth token |
 | Reading replies | IMAP `imap.gmail.com:993`, app password | Graph delta query, same token |
 | Folders read (`inbox.folders` setting) | `[Gmail]/All Mail`, `[Gmail]/Spam` | `inbox`, `junkemail` |
-| Mailbox | `SMTP_USERNAME` / `IMAP_USERNAME` | `GRAPH_MAILBOX` |
+| Mailbox | `SMTP_USERNAME` / `IMAP_USERNAME` | `AZURE_MAILBOX` |
 
 `MAIL_BACKEND=file` (the default) is unchanged: emails are written as `.eml` files and nothing is read.
 
@@ -124,34 +124,36 @@ SPF, DKIM and DMARC for the domain are normally already set when the domain runs
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `MAIL_BACKEND` | `file` \| `smtp` \| `graph` | `file` | `graph` is new (the `Literal` in `config.py` gains it). Also picks the inbox source (§6). |
-| `GRAPH_TENANT_ID` | str | not set | Directory (tenant) ID. |
-| `GRAPH_CLIENT_ID` | str | not set | Application (client) ID. |
-| `GRAPH_CERTIFICATE_PATH` | path | not set | PEM file with the certificate and its private key (unencrypted, readable only by the service user). Recommended. |
-| `GRAPH_CLIENT_SECRET` | `SecretStr` | not set | The other way in. Never logged, never returned, never in an exception text. |
-| `GRAPH_MAILBOX` | str | not set | The mailbox address. Sends from it and reads it. |
-| `GRAPH_TIMEOUT_SECONDS` | float | `30` | Per HTTP request. |
+| `AZURE_TENANT_ID` | str | not set | Directory (tenant) ID. |
+| `AZURE_CLIENT_ID` | str | not set | Application (client) ID. |
+| `AZURE_CERTIFICATE_PATH` | path | not set | PEM file with the certificate and its private key (unencrypted, readable only by the service user). Recommended. |
+| `AZURE_CLIENT_SECRET` | `SecretStr` | not set | The other way in. Never logged, never returned, never in an exception text. |
+| `AZURE_MAILBOX` | str | not set | The mailbox address. Sends from it and reads it. |
+| `AZURE_TIMEOUT_SECONDS` | float | `30` | Per HTTP request. |
 
 All new keys are optional in `Settings` and checked where they are used (`MailerNotConfiguredError` / the reader's
 "not configured" path), as every other key (DB PRD B16), so existing tests that build `Settings(_env_file=None, …)`
-keep working. Exactly one of `GRAPH_CERTIFICATE_PATH` and `GRAPH_CLIENT_SECRET` is needed.
+keep working. Exactly one of `AZURE_CERTIFICATE_PATH` and `AZURE_CLIENT_SECRET` is needed.
 
 Derived values:
 
-- `Settings.mailbox_address` (**new**): `GRAPH_MAILBOX` when `MAIL_BACKEND=graph`, else `IMAP_USERNAME` (which
+- `Settings.mailbox_address` (**new**): `AZURE_MAILBOX` when `MAIL_BACKEND=graph`, else `IMAP_USERNAME` (which
   defaults to `SMTP_USERNAME`, unchanged). Replaces the direct reads of `settings.imap_username` in `worker.py`
   (`inbox_reader_has_work`) and the inbox reader (`self.mailbox`), and is used by the dashboard and `GET /inbox` (§9).
   `core/imap.py: open_imap` keeps reading the IMAP keys (it is inside `ImapSource`).
 - `Settings.sender_address` (**exists**, `mail_from_address or smtp_username`): gains the graph branch —
-  `MAIL_FROM_ADDRESS`, else `GRAPH_MAILBOX` when `graph`, else `SMTP_USERNAME`. Its users are unchanged: `From`
+  `AZURE_MAILBOX` when `graph` (v1.2: `MAIL_FROM_ADDRESS` stays Gmail's and is not read), else `MAIL_FROM_ADDRESS`,
+  else `SMTP_USERNAME`. `Settings.sender_address_keys` names the keys behind it for "not configured" messages. Its users are unchanged: `From`
   (`mailer.py`), the dev route, the reply address (`services/emails.py: reply_address`) and the forward exclusion
   (`inbox_reader.py`).
 
 `check_settings` (start-up, API and worker) adds two rules, in its existing style (a `ValueError` naming keys, never
 their values):
 
-- With `MAIL_BACKEND=graph`, `MAIL_FROM_ADDRESS` must be empty or equal to `GRAPH_MAILBOX` (any case). The app is
+- ~~With `MAIL_BACKEND=graph`, `MAIL_FROM_ADDRESS` must be empty or equal to `AZURE_MAILBOX` (any case).~~ Dropped
+  in v1.2: Graph mode sends from `AZURE_MAILBOX` and never reads `MAIL_FROM_ADDRESS`. (Original reason: the app is
   limited to that one mailbox (§3), so any other From address would be refused by Exchange on every send.
-- `GRAPH_CERTIFICATE_PATH` and `GRAPH_CLIENT_SECRET` are not both set.
+- `AZURE_CERTIFICATE_PATH` and `AZURE_CLIENT_SECRET` are not both set.
 
 **Dependency:** `httpx` moves from the `dev` group to the main dependencies (today it is there only for the test
 client). Certificate sign-in uses `pyjwt` and `cryptography`, which are already main dependencies. No Microsoft SDK
@@ -194,8 +196,8 @@ Meets the existing `Mailer` protocol (`send(email: OutgoingEmail) -> str`); `get
 `MAIL_BACKEND=graph`, and raises nothing at build time (a missing key surfaces as `MailerNotConfiguredError` on the
 first send, as `SmtpMailer` does today).
 
-1. Missing `GRAPH_TENANT_ID` / `GRAPH_CLIENT_ID` / `GRAPH_MAILBOX`, or neither credential →
-   `MailerNotConfiguredError("MAIL_BACKEND=graph needs GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_MAILBOX and GRAPH_CERTIFICATE_PATH or GRAPH_CLIENT_SECRET.")`.
+1. Missing `AZURE_TENANT_ID` / `AZURE_CLIENT_ID` / `AZURE_MAILBOX`, or neither credential →
+   `MailerNotConfiguredError("MAIL_BACKEND=graph needs AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_MAILBOX and AZURE_CERTIFICATE_PATH or AZURE_CLIENT_SECRET.")`.
 2. Build the MIME with the **existing** `build_message(email, MAIL_FROM_NAME, sender_address)`: the same From, To, Cc,
    Subject, Date, Message-ID (exactly the given value, B9), Reply-To, text and HTML parts as the SMTP path.
 3. `POST /sendMail` with `Content-Type: text/plain` and the base64 of `msg.as_bytes(policy=SMTP)` (G1).
@@ -304,7 +306,7 @@ def get_inbox_source(settings: Settings) -> InboxSource: ...  # by MAIL_BACKEND:
   reader records its `error_class` (`abort`, `OSError`, `ConnectTimeout`, `HTTP429`, …), not `InboxUnavailable`. The
   Replies page shows it.
 - `run(..., connect=get_inbox_source)`; the `Connect` type becomes `Callable[[Settings], InboxSource]`.
-- The "mailbox not configured" log names `GRAPH_MAILBOX` with `graph`, `IMAP_USERNAME` otherwise.
+- The "mailbox not configured" log names `AZURE_MAILBOX` with `graph`, `IMAP_USERNAME` otherwise.
 
 ### 6.3 `ImapSource` (today's behaviour, moved, `core/imap.py`)
 
@@ -356,7 +358,7 @@ delta call and skip `fetch_headers`. Not needed for correctness.
 
 ### 6.5 Stored rows (`onboarding_inbound_emails`)
 
-As today (API §23.4 step 5) except: `received_via='graph'`, `mailbox = GRAPH_MAILBOX`, `folder` = the setting's name
+As today (API §23.4 step 5) except: `received_via='graph'`, `mailbox = AZURE_MAILBOX`, `folder` = the setting's name
 (`inbox` / `junkemail`), `imap_uidvalidity` and `imap_uid` NULL. Duplicates are prevented by the existing unique
 `message_id` (`uq_onboarding_inbound_emails_message_id`).
 
@@ -409,8 +411,8 @@ From Gmail to Microsoft 365, on a server where migration `0011` has run:
 1. IT has finished §3, including the RBAC check, and at least 2 hours have passed since the role assignments.
 2. **Stop `pyservices-worker` first.** Otherwise the running worker reads the new folder names through Gmail IMAP
    (`inbox` exists there, `junkemail` fails) and leaves stray state rows.
-3. In PyServices' `.env`: `MAIL_BACKEND=graph`, the `GRAPH_*` keys (certificate path or secret);
-   `MAIL_FROM_ADDRESS` empty or equal to `GRAPH_MAILBOX`. Leave the `SMTP_*` keys in place for switching back.
+3. In PyServices' `.env`: `MAIL_BACKEND=graph` and the `AZURE_*` keys (certificate path or secret). Leave
+   `MAIL_FROM_ADDRESS` and the `SMTP_*` keys as they are: Graph mode does not read them, and switching back needs them.
 4. Settings page → "Folders read" → `inbox`, `junkemail` (a normal settings change, recorded in History).
 5. Restart `pyservices-api`, start `pyservices-worker`.
 6. Dashboard → Inbox card shows a check within a minute (the new mailbox has no state rows, so it is due at once);
@@ -454,7 +456,7 @@ retention, the inbox cadence (`inbox.check_interval_minutes`) and every API resp
 
 - No secret, private key, assertion, token, delta link, header value, address or body in logs, exceptions,
   `last_error`, job summaries or API responses. Recipients are logged as a count and domains only (as `SmtpMailer`).
-- `GRAPH_CLIENT_SECRET` and the certificate's private key live only on the server (`.env` / the PEM file).
+- `AZURE_CLIENT_SECRET` and the certificate's private key live only on the server (`.env` / the PEM file).
 - Tests never touch the network: Graph is tested with `httpx.MockTransport`, behind the `httpx` guard (§9); nothing
   real is sent.
 - One Message-ID per email for its whole life (B9), whichever provider sends it.
@@ -618,3 +620,17 @@ Those documents are not edited. Read these sections with this PRD:
 | §8 | Stop the worker before changing "Folders read". | It would read the new names through Gmail. |
 | §11.2 | Gate also checks the `+tag` in To, the header list, re-reading a page, the shared mailbox and the RBAC scope. | Not documented by Microsoft. |
 | §13 | R1, B10, B33, B9 listed. | They are restated in provider terms. |
+
+---
+
+## 16. Changes in v1.2 (IT's values, 2026-12-21; B109)
+
+| Where | Change | Why |
+|---|---|---|
+| §3 | IT did **not** make a new app registration: PyServices uses the one the Node backend already uses (`Backend/config/graph.js`), with a client secret. Node reads five group mailboxes through it (`routes/mailRoute.js`), so the app most likely holds `Mail.Read` granted in Entra ID for every mailbox, the opposite of §3 step 4. Whether it also holds `Mail.Send` is not known (Node sends through SMTP). Accepted for now (B109); the §11.2 send shows whether `Mail.Send` is there. | IT's answer. |
+| §3 | The mailbox is the address Node sends from (Node's `EMAIL_USER`), not a new mailbox. | User's choice (B109). |
+| §4 and everywhere | Keys renamed `GRAPH_*` → `AZURE_*` (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_CERTIFICATE_PATH`, `AZURE_MAILBOX`, `AZURE_TIMEOUT_SECONDS`). | The same names Node uses for the same app; IT handed them over under these names. |
+| §4 | Graph mode sends from `AZURE_MAILBOX` and ignores `MAIL_FROM_ADDRESS`; the `MAIL_FROM_ADDRESS` = mailbox check is dropped. | Gmail and Graph keep their own keys side by side, so switching is `MAIL_BACKEND` alone (user). |
+| §5.1 | `httpx`'s own INFO logs are turned off (warnings only). | It logs every request URL: the mailbox address now, delta links in commit 4. |
+| §6.1 | Until commit 4, `get_inbox_source` with `MAIL_BACKEND=graph` raises `InboxUnavailable("GraphReadingNotBuilt")`: every folder records that outage. | Otherwise the reader would read the Gmail account and store it under the Microsoft mailbox's name. |
+| §12 (to decide in commit 4) | The mailbox is shared with Node: bounces of Node's own emails would land in it, and the reader stores every bounce. Commit 4 needs a rule to store only bounces of our emails. People reading the mailbox may also move or delete replies before the reader sees them. | Shared mailbox. |

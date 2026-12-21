@@ -70,7 +70,7 @@ def reply_address(settings: Settings, token: str) -> str:
     """The per-email Reply-To: the sender address plus-tagged with the token. From stays the plain sender."""
     base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
     if base is None:
-        raise MailerNotConfiguredError("the reply variant needs MAIL_FROM_ADDRESS or SMTP_USERNAME")
+        raise MailerNotConfiguredError(f"the reply variant needs {settings.sender_address_keys}")
     return plus_address(base, REPLY_TAG_PREFIX + token)
 
 
@@ -106,7 +106,7 @@ class SendTestEmailRequest(BaseModel):
 
 class SendTestEmailResponse(BaseModel):
     message_id: str
-    backend: Literal["file", "smtp"]
+    backend: Literal["file", "smtp", "graph"]
     variant: Variant
     recipients: list[str]
     subject: str
