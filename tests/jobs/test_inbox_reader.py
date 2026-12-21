@@ -9,15 +9,17 @@ from collections.abc import Callable
 from datetime import timedelta
 from email.parser import BytesParser
 
+import httpx
 import pytest
 from api.factory import Data
 from fakes import FakeImap
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pyservices.core.graph import GraphAuth, GraphClient, GraphSource
 from pyservices.core.inbox import Batch, InboxUnavailable, NewMessage
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFile
-from pyservices.modules.onboarding.jobs import inbox_reader
+from pyservices.modules.onboarding.jobs import inbox_reader, matching
 from pyservices.modules.onboarding.models import (
     OnboardingAnswerSet,
     OnboardingAttachment,
@@ -157,12 +159,13 @@ def test_relevance_filter(db_session: Session, imap: FakeImap, run_inbox: Callab
     imap.add(ALL_MAIL, message(in_reply_to=email.message_id, subject="threaded"))  # uid 2: our Message-ID
     imap.add(ALL_MAIL, message(references=f"<x@example.org> {email.message_id}", subject="referenced"))  # uid 3
     imap.add(ALL_MAIL, message(sender=recipient.email, subject="fresh"))  # uid 4: a fresh email: not stored (B10)
-    imap.add(ALL_MAIL, bounce("<not-ours@example.org>", [("a@example.org", "5.1.1", None)]))  # uid 5: a bounce
+    imap.add(ALL_MAIL, bounce("<not-ours@example.org>", [("a@example.org", "5.1.1", None)]))  # uid 5: not ours (B110)
     imap.add(ALL_MAIL, message(subject="newsletter"))  # uid 6: unrelated
+    imap.add(ALL_MAIL, bounce(email.message_id, [("a@example.org", "5.1.1", None)]))  # uid 7: a bounce of ours
     run_inbox()
     rows = stored(db_session)
-    assert [(row.imap_uid, row.kind) for row in rows] == [(1, "reply"), (2, "reply"), (3, "reply"), (5, "bounce")]
-    assert state(db_session).read_cursor == "1:6"  # skipped messages advance too
+    assert [(row.imap_uid, row.kind) for row in rows] == [(1, "reply"), (2, "reply"), (3, "reply"), (7, "bounce")]
+    assert state(db_session).read_cursor == "1:7"  # skipped messages advance too
 
 
 def test_row_values(db_session: Session, imap: FakeImap, run_inbox: Callable, airport_email, crypto) -> None:
@@ -361,15 +364,28 @@ def test_bounce_marks_the_recipient_and_pauses_an_airport_without_to(
     assert ("onboarding_airport_mailing", "pause_code") in fields
 
 
-@pytest.mark.parametrize("case", ["not-ours", "only-4xx"])
-def test_bounce_not_ours_or_temporary_is_unmatched(
-    db_session: Session, imap: FakeImap, run_inbox: Callable, data: Data, airport_email, case: str
+def test_bounce_not_ours_is_not_stored(
+    db_session: Session, imap: FakeImap, run_inbox: Callable, data: Data, airport_email
+) -> None:
+    """B110: a bounce of someone else's email (Node shares the Microsoft mailbox) is skipped, even when it names one
+    of our recipients; no bounce of ours is lost (the original is ours in every other test)."""
+    airport, recipient, _, email = airport_email
+    data.email_recipient(email, "to", email_address=recipient.email, recipient_id=recipient.id)
+    imap.add(ALL_MAIL, bounce("<other@example.org>", [(recipient.email, "5.1.1", None)]))
+    imap.add(ALL_MAIL, bounce("not an id", [(recipient.email, "5.1.1", None)]))  # no usable original Message-ID
+    run = run_inbox()
+    assert stored(db_session) == []
+    assert db_session.get(OnboardingRecipient, recipient.id).bounced_at is None
+    assert data.change_sets(airport.id) == []
+    assert run.summary["messagesSkipped"] == 2
+
+
+def test_temporary_bounce_of_ours_is_unmatched(
+    db_session: Session, imap: FakeImap, run_inbox: Callable, data: Data, airport_email
 ) -> None:
     airport, recipient, _, email = airport_email
     data.email_recipient(email, "to", email_address=recipient.email, recipient_id=recipient.id)
-    original = "<other@example.org>" if case == "not-ours" else email.message_id
-    status = "5.1.1" if case == "not-ours" else "4.4.1"
-    imap.add(ALL_MAIL, bounce(original, [(recipient.email, status, None)]))
+    imap.add(ALL_MAIL, bounce(email.message_id, [(recipient.email, "4.4.1", None)]))
     run_inbox()
     [row] = stored(db_session)
     assert (row.match_status, row.processing_status, row.matched_airport_id) == ("unmatched", "ignored", None)
@@ -596,3 +612,37 @@ def test_an_outage_while_connecting_records_the_original_class(db_session: Sessi
 
     run_inbox(connect=connect)
     assert {state(db_session, folder).last_error for folder in (ALL_MAIL, SPAM)} == {"HTTP429"}
+
+
+def test_reading_through_graph_end_to_end(db_session: Session, run_inbox: Callable, airport_email) -> None:
+    """The real ``GraphSource`` against a mock Graph (PRD Graph mail §6.4): a reply is stored with
+    ``received_via='graph'``, its headers come from the delta call, and the folder keeps the delta link."""
+    _, _, _, email = airport_email
+    raw = message(in_reply_to=email.message_id, subject="graph reply")
+    headers = [{"name": name, "value": str(value)} for name, value in matching.parse_headers(raw).items()]
+    delta_link = "https://graph.microsoft.com/v1.0/users/x/mailFolders/inbox/messages/delta?$deltatoken=end"
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "login.microsoftonline.com":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 3599})
+        requests.append(request)
+        if request.url.path.endswith("/$value"):
+            return httpx.Response(200, content=raw)
+        items = [] if "Spam" in str(request.url) else [{"id": "AAMk-1", "internetMessageHeaders": headers}]
+        return httpx.Response(200, json={"value": items, "@odata.deltaLink": delta_link})
+
+    transport = httpx.MockTransport(handle)
+
+    def connect(settings):
+        auth = GraphAuth("tenant", "client", "secret", 5, transport=transport)
+        return GraphSource(GraphClient(auth, "desk@simplyfly.test", 5, transport=transport))
+
+    run = run_inbox(connect=connect)
+    assert run.summary["messagesStored"] == 1 and run.summary["foldersFailed"] == 0
+    [inbound] = stored(db_session)
+    assert (inbound.received_via, inbound.kind, inbound.matched_email_id) == ("graph", "reply", email.id)
+    assert (inbound.imap_uid, inbound.imap_uidvalidity) == (None, None)
+    assert state(db_session, ALL_MAIL).read_cursor == delta_link
+    assert all(r.method == "GET" for r in requests)
+    assert [r.url.path.endswith("/$value") for r in requests].count(True) == 1  # headers needed no request

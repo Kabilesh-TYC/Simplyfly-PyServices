@@ -1,7 +1,8 @@
 """Relevance, classification, matching and bounces of inbound mail (PRD API §23.4 step 4, §23.4.1-§23.4.3).
 
 - Relevant: an address in To / Cc / Delivered-To / X-Original-To contains ``+onb-``; or In-Reply-To / References holds
-  a ``message_id`` of ``onboarding_emails``; or it is a bounce.
+  a ``message_id`` of ``onboarding_emails``; or it is a bounce. A bounce is stored only when it is ours (B110): tagged
+  or referenced as above, or its bounced original carries one of our Message-IDs.
 - Kind: ``bounce`` → ``auto_reply`` → ``forward_request`` (B66: sent to a ``+onb-<token>-fwd`` address) →
   ``reply`` (relevant by token or reference) → ``other``.
 - Matching (non-bounce): the ``+onb-`` token (lowercased) → In-Reply-To, then References last to first → the sender
@@ -227,6 +228,13 @@ def original_message_id(message: Message) -> str | None:
             if found:
                 return found[0]
     return None
+
+
+def is_our_bounce(session: Session, message: Message) -> bool:
+    """B110: the bounced original (its ``message/rfc822`` or ``text/rfc822-headers`` part) is one of our emails. A
+    bounce without our tag or reference in its headers and without this is someone else's, and is not stored."""
+    original = original_message_id(message)
+    return original is not None and bool(our_message_ids(session, [original]))
 
 
 def failed_recipients(message: Message) -> tuple[list[FailedRecipient], bool]:

@@ -393,6 +393,8 @@ class InboxReader:
         if fetched is not OVER_SIZE:
             raw = fetched
             message = BytesParser(policy=default_policy).parsebytes(raw)
+            if found.bounce and not found.by_token_or_reference and not matching.is_our_bounce(session, message):
+                return "not ours"  # B110: a bounce of someone else's email (a mailbox shared with Node)
         self._insert(message, raw, folder=folder, item=item, via=source.received_via, message_id=message_id, now=now)
         return "stored"
 

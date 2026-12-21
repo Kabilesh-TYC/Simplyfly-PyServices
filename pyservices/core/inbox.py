@@ -6,7 +6,8 @@ the processing phase. A source only answers "which messages are new in this fold
 over their headers and their raw bytes.
 
 A **bookmark** (``read_cursor`` on ``onboarding_inbox_state``) is text the source alone understands: for IMAP
-``"<uidvalidity>:<last uid>"``. ``None`` means "read the last 30 days" (B10), on first use and after a reset.
+``"<uidvalidity>:<last uid>"``, for Graph a page URL. ``None`` means "read the last 30 days" (B10), on first use and
+after a reset.
 
 **Outages.** A source turns every error that means "the mailbox cannot be reached right now" (connection, timeout,
 throttling, sign-in) into ``InboxUnavailable``; the reader then stops the folder **without** moving its bookmark. Any
@@ -24,7 +25,7 @@ from pyservices.core.config import Settings
 
 @dataclass(frozen=True)
 class NewMessage:
-    ref: str  # the source's own handle: IMAP the UID
+    ref: str  # the source's own handle: IMAP the UID, Graph the immutable message id
     cursor_after: str | None  # the folder's bookmark once this message is handled
     imap_uidvalidity: int | None  # written on the stored row (IMAP only)
     imap_uid: int | None  # written on the stored row (IMAP only)
@@ -51,7 +52,7 @@ class InboxUnavailable(Exception):
 
 
 class InboxSource(Protocol):
-    received_via: str  # written on each stored row: "imap"
+    received_via: str  # written on each stored row: "imap" or "graph"
 
     def new_messages(self, folder: str, cursor: str | None, limit: int) -> Batch:
         """The messages of ``folder`` after the bookmark ``cursor`` (``None``: the last 30 days), at most ``limit``."""
@@ -71,11 +72,13 @@ class InboxSource(Protocol):
 
 
 def get_inbox_source(settings: Settings) -> InboxSource:
-    """Connects to the mailbox of ``MAIL_BACKEND``: IMAP (Gmail). ``ConfigMissing`` when a key is not set. Reading
-    through Microsoft Graph is not built yet (PRD §11.1 commit 4): with ``MAIL_BACKEND=graph`` every folder records the
-    outage ``GraphReadingNotBuilt`` instead of reading the Gmail account under the Microsoft mailbox's name."""
+    """Connects to the mailbox of ``MAIL_BACKEND``: Microsoft Graph (``graph``) or IMAP (Gmail). ``ConfigMissing``
+    when a key is not set."""
+    # Imported here: both modules import this module's types.
     if settings.mail_backend == "graph":
-        raise InboxUnavailable("GraphReadingNotBuilt")
-    from pyservices.core.imap import ImapSource, open_imap  # here: core.imap imports this module's types
+        from pyservices.core.graph import open_graph_source
+
+        return open_graph_source(settings)
+    from pyservices.core.imap import ImapSource, open_imap
 
     return ImapSource(open_imap(settings))
