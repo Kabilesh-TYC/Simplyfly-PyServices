@@ -13,7 +13,7 @@ from pyservices.modules.onboarding.models import OnboardingAirport, OnboardingCy
 from .conftest import NOW
 from .test_scheduler import ready, sent_request, summary
 
-LIMIT = 3  # reminders.max_per_cycle (default); reminders.interval_days is 7
+LIMIT = 3  # at least the entries of reminders.schedule_days (default [2, 1]); FINAL_WAIT_DAYS is 7
 
 
 def last_reminder(data: Data, airport: OnboardingAirport, cycle: OnboardingCycle, status: str, days_ago: float) -> None:

@@ -78,7 +78,8 @@ def test_awaiting_answer_reminder_after_the_last_send(data: Data) -> None:
     data.email(airport, cycle, status="sent", sent_at=NOW - 10 * DAY)
     data.email(airport, cycle, kind="reminder", sequence_in_cycle=2, status="sent", sent_at=NOW - 3 * DAY)
     data.email(airport, cycle, kind="reminder", sequence_in_cycle=3, status="failed")
-    assert next_send(data, airport) == (NOW + 4 * DAY, "reminder")  # last sent + reminders.interval_days (7)
+    # The failed one has no failed_at: the last one that ended + the second wait.
+    assert next_send(data, airport, reminders__schedule_days=[7, 5]) == (NOW + 2 * DAY, "reminder")
 
 
 def test_awaiting_answer_reminders_disabled_is_null(data: Data) -> None:
@@ -108,8 +109,8 @@ def test_awaiting_answer_reminder_limit(data: Data) -> None:
     airport = data.airport()
     cycle = data.cycle(airport, reminders_sent=3)
     data.email(airport, cycle, status="sent", sent_at=NOW - DAY)
-    assert next_send(data, airport) == (None, None)  # after_max no_response, max 3
-    assert next_send(data, airport, reminders__after_max="keep_reminding") == (NOW + 6 * DAY, "reminder")
+    assert next_send(data, airport) == (None, None)  # after_max no_response, 2 reminders
+    assert next_send(data, airport, reminders__after_max="keep_reminding") == (NOW, "reminder")  # the last wait, 1
 
 
 def test_rule_1_anchor_confirmed_after_the_newest_cycle(data: Data) -> None:

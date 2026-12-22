@@ -127,7 +127,7 @@ def test_sends_a_queued_email(
     assert written(db_session, email) == [("to", to.email, to.id), ("cc", cc.email, cc.id)]  # at send time
     mailing = data.mailing(airport)
     assert mailing.last_sent_at == NOW
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=7), "reminder")  # recalculated
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=2), "reminder")  # recalculated
     assert db_session.scalar(select(func.count()).select_from(CoreChangeSet)) == 0  # sending writes no history
 
 

@@ -313,8 +313,8 @@ def test_mark_sent(client: TestClient, boss: str, data: Data, db_session: Sessio
     mailing = data.mailing(db_session.get(OnboardingAirport, email.airport_id))
     db_session.refresh(mailing)
     assert mailing.last_sent_at == started
-    # Recalculated: the cycle's request was sent -> reminder after reminders.interval_days.
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (started + timedelta(days=7), "reminder")
+    # Recalculated: the cycle's request was sent -> reminder after the first wait (2 days).
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (started + timedelta(days=2), "reminder")
     [(change_set, changes)] = history(db_session, email.airport_id)
     assert (change_set.source, change_set.reason) == ("admin_edit", "The airport confirmed receipt")
     assert [(c.entity_type, c.field, c.old_value, c.new_value) for c in changes] == [

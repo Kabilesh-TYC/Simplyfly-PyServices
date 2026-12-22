@@ -40,6 +40,7 @@ SettingType = Literal[
     "timezone",
     "string_list",
     "enum_list",
+    "int_list",
     "prices",
 ]
 SettingGroup = Literal["mailing_toggle", "mailing", "ai", "superadmin"]
@@ -73,6 +74,7 @@ class SettingDef:
     choices: tuple[str, ...] | None = None
     nullable: bool = False
     max_length: int | None = None  # string settings only: maximum length in characters (None → 200)
+    max_items: int | None = None  # int_list settings only: most entries; min / max limit each entry
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,14 @@ def _normalise(definition: SettingDef, value: Any) -> Any:
         if not isinstance(value, list) or any(item not in (definition.choices or ()) for item in value):
             raise ValueError("must be a list of the allowed choices")
         _check_distinct(value)
+        return value
+    if kind == "int_list":  # B113: may be empty, may repeat a value
+        if not isinstance(value, list) or any(not _is_int(item) or not _fits_float(item) for item in value):
+            raise ValueError("must be a list of integers")
+        if definition.max_items is not None and len(value) > definition.max_items:
+            raise ValueError(f"must have at most {definition.max_items} entries")
+        if any(not _in_range(definition, item) for item in value):
+            raise ValueError(f"each number {_range_message(definition)}")
         return value
     if kind == "prices":
         return _normalise_prices(value)

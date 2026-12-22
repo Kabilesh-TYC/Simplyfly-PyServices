@@ -128,7 +128,7 @@ def test_step_1b_of_the_next_run_redoes_it(
     mailing = mailing_of(db_session, email)
     assert (mailing.last_sent_at, mailing.next_send_due_at, mailing.next_send_kind) == (
         NOW,
-        NOW + timedelta(days=7),
+        NOW + timedelta(days=2),
         "reminder",
     )
 

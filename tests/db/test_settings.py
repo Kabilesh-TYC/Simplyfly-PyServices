@@ -21,22 +21,25 @@ PRD = Path(__file__).resolve().parents[2] / "docs" / "prd-database.md"
 # B111: the mail settings PRD §6 removes it from the catalogue).
 GRAPH_PRD = PRD.with_name("prd-microsoft-graph-mail.md")
 MAIL_SETTINGS_PRD = PRD.with_name("prd-mail-settings.md")
+REMINDER_PRD = PRD.with_name("prd-reminder-schedule.md")  # B113: §2.1 removes, adds and rewords reminders.* keys
 # No catalogue key is a string_list since B111; the type is still checked, on a key of its own.
 LIST_DEF = SettingDef("test.list", "string_list", [], "mailing", "A list for the type check.")
 
 
 def _superseded_descriptions() -> dict[str, str]:
-    """Every change-table row of the Graph PRD that rewords a setting: "| `.../settings_defs.py` | `<key>` description:
+    """Every change-table row of the Graph and reminder PRDs that rewords a setting:
+    "| `.../settings_defs.py` | `<key>` description:
     "<text>" ..."."""
     pattern = re.compile(r'^\| `[^`]*settings_defs\.py` \| `([a-z_]+\.[a-z_]+)` description: "([^"]+)"', re.MULTILINE)
-    return dict(pattern.findall(GRAPH_PRD.read_text(encoding="utf-8")))
+    return dict(pattern.findall("\n".join(prd.read_text(encoding="utf-8") for prd in (GRAPH_PRD, REMINDER_PRD))))
 
 
 def _removed_keys() -> set[str]:
-    """Every change-table row of the mail settings PRD that removes a setting: "| `settings_defs.py` | `<key>` is
+    """Every change-table row of the mail settings and reminder PRDs that removes a setting:
+    "| `settings_defs.py` | `<key>` is
     removed from the catalogue ..."."""
     pattern = re.compile(r"^\| `[^`]*settings_defs\.py` \| `([a-z_]+\.[a-z_]+)` is removed", re.MULTILINE)
-    return set(pattern.findall(MAIL_SETTINGS_PRD.read_text(encoding="utf-8")))
+    return set(pattern.findall("\n".join(prd.read_text(encoding="utf-8") for prd in (MAIL_SETTINGS_PRD, REMINDER_PRD))))
 
 
 def _service(session: Session) -> SettingsService:
@@ -64,11 +67,14 @@ def _field_changes(session: Session, recorder: ChangeRecorder) -> list[CoreField
 
 def _constraints(cell: str) -> dict[str, object]:
     """``min`` / ``max`` from ``a–b``, ``choices`` from the back-ticked names (``bank_validation.provider``: the part
-    before ``+``; the API registers the adapter names), ``max_length`` from ``max_length=N``; IANA and the window rule
+    before ``+``; the API registers the adapter names), ``max_length`` and ``max_items`` from
+    ``max_length=N`` and ``max_items=N``; IANA and the window rule
     are checked by validation, not by these fields."""
-    found: dict[str, object] = {"min": None, "max": None, "choices": None, "max_length": None}
+    found: dict[str, object] = {"min": None, "max": None, "choices": None, "max_length": None, "max_items": None}
     if match := re.match(r"(\d+)–(\d+)", cell):
         found["min"], found["max"] = int(match[1]), int(match[2])
+        if items := re.search(r"max_items=(\d+)", cell):
+            found["max_items"] = int(items[1])
     elif match := re.search(r"max_length=(\d+)", cell):
         found["max_length"] = int(match[1])
     elif names := re.findall(r"`([a-z0-9_]+)`", cell.split(" + ", 1)[0]):  # B94: template versions are numbers
@@ -76,14 +82,14 @@ def _constraints(cell: str) -> dict[str, object]:
     return found
 
 
-def test_catalogue_matches_the_prd_table():
-    """Every column of every row of the §11 table: key, type, nullable, default, constraints, group and description
-    (= the Meaning text)."""
-    section = PRD.read_text(encoding="utf-8").split("## 11. Setting catalogue", 1)[1].split("\n## 12.", 1)[0]
-    rows = [line for line in section.splitlines() if line.startswith("| `")]
+def _table_rows(section: str) -> dict[str, dict[str, object]]:
+    """The rows of a catalogue table by key: every other column as the ``SettingDef`` field it describes."""
     table = {}
-    for line in rows:
-        key, kind, default, constraints, group, meaning = (cell.strip() for cell in line.strip().strip("|").split("|"))
+    for line in section.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not line.startswith("| `") or len(cells) != 6:
+            continue
+        key, kind, default, constraints, group, meaning = cells
         table[key.strip("`")] = {
             "type": kind.split(",")[0],
             "nullable": kind.endswith(", nullable"),
@@ -92,10 +98,26 @@ def test_catalogue_matches_the_prd_table():
             "group": group,
             "description": meaning,
         }
+    return table
+
+
+def test_catalogue_matches_the_prd_table():
+    """Every column of every row of the §11 table: key, type, nullable, default, constraints, group and description
+    (= the Meaning text)."""
+    section = PRD.read_text(encoding="utf-8").split("## 11. Setting catalogue", 1)[1].split("\n## 12.", 1)[0]
+    table = _table_rows(section)
     for key, description in _superseded_descriptions().items():
         table[key]["description"] = description
     for key in _removed_keys():
         del table[key]
+    added = _table_rows(REMINDER_PRD.read_text(encoding="utf-8").split("### 2.1", 1)[1].split("\n### 2.2", 1)[0])
+    assert list(added) == ["reminders.schedule_days"]
+    ordered = {}
+    for key, row in table.items():
+        ordered[key] = row
+        if key == "reminders.enabled":  # the new key comes right after it (B113)
+            ordered |= added
+    table = ordered
     assert list(table) == [definition.key for definition in ONBOARDING_SETTINGS]
     for definition in ONBOARDING_SETTINGS:
         assert {name: getattr(definition, name) for name in table[definition.key]} == table[definition.key]
@@ -142,6 +164,14 @@ VALID_AND_INVALID = [
     ("string_list", "test.list", ["INBOX"], ["INBOX", ""]),
     ("enum_list", "bank_validation.notice_on", ["error"], ["valid"]),
     ("enum_list", "bank_validation.notice_on", [], ["error", "error"]),
+    ("int_list", "reminders.schedule_days", [2, 1, 7], [2, 0]),
+    ("int_list", "reminders.schedule_days", [], [91]),
+    ("int_list", "reminders.schedule_days", [3, 3], [True]),
+    ("int_list", "reminders.schedule_days", [1] * 10, [1] * 11),
+    ("int_list", "reminders.schedule_days", [90], [2.0]),
+    ("int_list", "reminders.schedule_days", [1], ["2"]),
+    ("int_list", "reminders.schedule_days", [1], 2),
+    ("int_list", "reminders.schedule_days", [1], None),
     ("prices", "ai.prices", {"m": {"input": 0, "output": 1.5, "cachedInput": 0.1}}, {"m": {"input": 1, "output": 2}}),
     ("prices", "ai.prices", {}, {"m": {"input": -1, "output": 1, "cachedInput": 0}}),
     ("nullable", "mailing.hourly_limit", None, 0),
@@ -162,6 +192,19 @@ def test_validation_messages_never_contain_the_value(db_session: Session):
     with pytest.raises(SettingInvalid) as excinfo:
         _service(db_session).validate("mailing.timezone", "secret-sentinel")
     assert "secret-sentinel" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([1.5], "must be a list of integers"),
+        ([2, 91], "each number must be between 1 and 90"),
+        ([1] * 11, "must have at most 10 entries"),
+    ],
+)
+def test_int_list_messages(db_session: Session, value: list, message: str):
+    with pytest.raises(SettingInvalid, match=f"{message}$"):
+        _service(db_session).validate("reminders.schedule_days", value)
 
 
 def test_dates_are_sorted_on_save(db_session: Session):

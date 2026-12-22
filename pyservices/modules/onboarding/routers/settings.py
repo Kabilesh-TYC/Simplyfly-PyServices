@@ -89,7 +89,7 @@ def list_settings(request: Request, session: DbSession, groups: Groups, users: U
 
 @router.get("/settings/options", response_model=SettingOptions)
 def setting_options(request: Request, groups: Groups) -> SettingOptions:
-    """Visible keys only; ``min`` / ``max`` / ``choices`` omitted when not set."""
+    """Visible keys only; ``min`` / ``max`` / ``choices`` / ``maxItems`` omitted when not set."""
     return SettingOptions(
         items=[
             SettingOption(
@@ -99,6 +99,7 @@ def setting_options(request: Request, groups: Groups) -> SettingOptions:
                 min=definition.min,
                 max=definition.max,
                 choices=list(definition.choices) if definition.choices is not None else None,
+                max_items=definition.max_items,
                 nullable=definition.nullable,
                 group=definition.group,
                 description=definition.description,

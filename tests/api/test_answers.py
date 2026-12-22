@@ -901,8 +901,8 @@ def test_reject(client: TestClient, admin: str, data: Data, db_session: Session,
     db_session.expire_all()
     assert db_session.get(OnboardingCycle, cycle.id).status == "awaiting_answer"
     assert db_session.get(CoreFile, file.id).delete_after == NOW + timedelta(days=180)
-    mailing = data.mailing(airport)  # reminders resume: the newest send + reminders.interval_days
-    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW + timedelta(days=5), "reminder")
+    mailing = data.mailing(airport)  # reminders resume: the newest send + the first wait (2)
+    assert (mailing.next_send_due_at, mailing.next_send_kind) == (NOW, "reminder")
     [change_set] = change_sets(db_session, airport.id, "review_rejected")
     rows = {(r.entity_type, r.field): (r.old_value, r.new_value) for r in rows_of(db_session, change_set)}
     assert rows == {

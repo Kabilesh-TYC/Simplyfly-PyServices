@@ -48,6 +48,7 @@ def test_ms4_demo(
     mail_dir = mailer.directory
     data.setting("mailing.enabled", True)
     data.setting("mailing.daily_limit", 3)
+    data.setting("reminders.schedule_days", [7, 1])
     first = data.airport(name="First Test Airport")
     director = data.recipient(first, name="Ms Director", email="director@first.example.com")
     manager = data.recipient(first, designation="terminal_manager", email="manager@first.example.com")
@@ -100,7 +101,7 @@ def test_ms4_demo(
     data.commit()
     frozen.now += timedelta(minutes=10, seconds=1)
     assert run_sender(mailer).summary["stuckToUnknown"] == 1
-    frozen.now = NOW + timedelta(days=8)  # the next day, inside the window
+    frozen.now = NOW + timedelta(days=9)  # inside the window, over a day after the unknown one (B113)
     run_sender(mailer)
     run_scheduler()
     run_sender(mailer)

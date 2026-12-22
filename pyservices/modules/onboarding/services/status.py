@@ -141,6 +141,8 @@ def blockers(
 ) -> list[tuple[str, datetime | None]]:
     """§4.2 ``blockers``: why nothing would go out now, as ``(code, until)`` in the listed order; empty = would go out
     when due."""
+    from pyservices.modules.onboarding.jobs.scheduler import reminder_limit_applies
+
     now = now or clock.utcnow()
     found: list[tuple[str, datetime | None]] = []
     if not settings["mailing.enabled"]:
@@ -166,12 +168,11 @@ def blockers(
         > settings["mailing.daily_limit"]
     ):
         found.append(("daily_limit_reached", mailing_rules.next_local_midnight(now, settings)))
-    if settings["reminders.after_max"] != "keep_reminding":
-        cycle = session.scalar(
-            select(OnboardingCycle).where(
-                OnboardingCycle.airport_id == airport.id, OnboardingCycle.status == "awaiting_answer"
-            )
+    cycle = session.scalar(
+        select(OnboardingCycle).where(
+            OnboardingCycle.airport_id == airport.id, OnboardingCycle.status == "awaiting_answer"
         )
-        if cycle is not None and cycle.reminders_sent >= settings["reminders.max_per_cycle"]:
-            found.append(("max_reminders_reached", None))
+    )
+    if cycle is not None and reminder_limit_applies(cycle, settings):
+        found.append(("max_reminders_reached", None))
     return found

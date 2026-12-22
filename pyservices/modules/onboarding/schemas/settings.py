@@ -3,6 +3,7 @@
 from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints, model_serializer, model_validator
+from pydantic.alias_generators import to_camel
 
 from pyservices.core.http import CamelModel, RequestModel
 from pyservices.modules.onboarding.schemas.common import DateTimeZ, Reason, UserRef
@@ -22,7 +23,7 @@ class SettingItems(CamelModel):
 
 
 class SettingOption(CamelModel):
-    """``min`` / ``max`` / ``choices`` omitted when not set."""
+    """``min`` / ``max`` / ``choices`` / ``maxItems`` omitted when not set."""
 
     key: str
     type: str
@@ -30,6 +31,7 @@ class SettingOption(CamelModel):
     min: int | float | None = None
     max: int | float | None = None
     choices: list[str] | None = None
+    max_items: int | None = None
     nullable: bool
     group: str
     description: str
@@ -37,9 +39,10 @@ class SettingOption(CamelModel):
     @model_serializer(mode="wrap")
     def _omit_unset_limits(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        for name in ("min", "max", "choices"):
+        for name in ("min", "max", "choices", "max_items"):
             if getattr(self, name) is None:
                 data.pop(name, None)
+                data.pop(to_camel(name), None)
         return data
 
 

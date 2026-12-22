@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
@@ -36,6 +36,7 @@ MODULE = "onboarding"
 OPEN_CYCLE_STATUSES = ("awaiting_answer", "answer_received")
 CYCLE_EMAIL_KINDS = ("request", "reminder")
 REQUEST_NOT_DELIVERED = "request not delivered"  # cancel_reason of §23.2 step 2a
+FINAL_WAIT_DAYS = 7  # B113: from a cycle's last email to its closing (steps 2 and 2a); not a setting
 SUMMARY_KEYS = (
     "airportsChecked",
     "cyclesStarted",
@@ -54,11 +55,19 @@ NO_RESPONSE_PAUSE = {
 
 
 def reminder_limit_applies(cycle: OnboardingCycle, settings: Mapping[str, Any]) -> bool:
-    """§23.2 step 2: ``reminders.after_max <> 'keep_reminding'`` and ``reminders_sent >= reminders.max_per_cycle``."""
-    return (
-        settings["reminders.after_max"] != "keep_reminding"
-        and cycle.reminders_sent >= settings["reminders.max_per_cycle"]
+    """B113: every reminder of ``reminders.schedule_days`` was used, unless ``reminders.after_max`` is
+    ``keep_reminding``; an empty list means no reminders whatever ``after_max`` says."""
+    schedule = settings["reminders.schedule_days"]
+    return cycle.reminders_sent >= len(schedule) and (
+        settings["reminders.after_max"] != "keep_reminding" or not schedule
     )
+
+
+def reminder_wait_days(cycle: OnboardingCycle, settings: Mapping[str, Any]) -> int:
+    """B113: the days before the cycle's next reminder; after the end of the list (``keep_reminding``) its last wait
+    repeats. Only when ``reminder_limit_applies`` is false, so the list is never empty."""
+    schedule = settings["reminders.schedule_days"]
+    return schedule[min(cycle.reminders_sent, len(schedule) - 1)]
 
 
 def _next_send(
@@ -83,21 +92,14 @@ def _next_send(
         # awaiting_answer
         if not settings["reminders.enabled"]:
             return None
-        statuses = session.scalars(
-            select(OnboardingEmail.status).where(
-                OnboardingEmail.cycle_id == open_cycle.id, OnboardingEmail.kind.in_(CYCLE_EMAIL_KINDS)
-            )
-        ).all()
-        if any(status in ("queued", "sending") for status in statuses):
+        emails = _cycle_emails(session, open_cycle.id)
+        if any(email.status in ("queued", "sending") for email in emails):
             return None
-        last_sent = session.scalar(
-            select(func.max(OnboardingEmail.sent_at)).where(
-                OnboardingEmail.cycle_id == open_cycle.id, OnboardingEmail.kind.in_(CYCLE_EMAIL_KINDS)
-            )
-        )
-        if last_sent is None or reminder_limit_applies(open_cycle, settings):
+        if all(email.status != "sent" for email in emails) or reminder_limit_applies(open_cycle, settings):
             return None
-        return last_sent + timedelta(days=settings["reminders.interval_days"]), "reminder"
+        # B113: from when the newest one ended, so a reminder that failed does not make the next one due at once.
+        last_ended = max(ended for email in emails if (ended := _ended_at(email)) is not None)
+        return last_ended + timedelta(days=reminder_wait_days(open_cycle, settings)), "reminder"
 
     # No open cycle: kind "request", first matching rule.
     newest = session.scalar(
@@ -149,8 +151,8 @@ def recalculate_airport(
     - airport inactive, not contactable, or ``auto_mailing_enabled = FALSE`` → NULL;
     - open cycle ``answer_received`` → NULL;
     - open cycle ``awaiting_answer``: NULL if ``reminders.enabled`` is false, if a request / reminder of the cycle is
-      ``queued`` / ``sending``, if none of them was sent yet, or if the reminder limit applies (step 2); else
-      ``max(sent_at)`` of those emails + ``reminders.interval_days``, kind ``reminder``;
+      ``queued`` / ``sending``, if none of them was sent yet, or if the reminder limit applies (step 2); else the
+      time the newest of them ended (``_ended_at``) + ``reminder_wait_days``, kind ``reminder`` (B113);
     - no open cycle (kind ``request``), first matching rule: (1) anchor ``confirmed``, ``last_confirmed_at`` set and
       (no cycle or ≥ the newest cycle's ``closed_at``) → ``last_confirmed_at + I``; (2) no cycle → ``last_confirmed_at
       + I`` if set, else now; (3) newest cycle ``closed`` → anchor ``last_sent``: its request's ``sent_at + I``, anchor
@@ -213,13 +215,13 @@ def _reminder_limit_reached(
     cycle: OnboardingCycle, emails: list[OnboardingEmail], settings: Mapping[str, Any], now: datetime
 ) -> bool:
     """Step 2: the limit applies, the newest request / reminder ended (B57: sent, failed or unknown, ``_ended_at``)
-    at least ``reminders.interval_days`` ago, and no email of the cycle is ``queued`` / ``sending``."""
+    at least ``FINAL_WAIT_DAYS`` ago, and no email of the cycle is ``queued`` / ``sending``."""
     if cycle.status != "awaiting_answer" or not reminder_limit_applies(cycle, settings) or not emails:
         return False
     if any(email.status in ("queued", "sending") for email in emails):
         return False
     ended = _ended_at(emails[0])
-    return ended is not None and ended + timedelta(days=settings["reminders.interval_days"]) <= now
+    return ended is not None and ended + timedelta(days=FINAL_WAIT_DAYS) <= now
 
 
 def _ended_at(email: OnboardingEmail) -> datetime | None:
@@ -233,13 +235,13 @@ def _never_delivered(
     cycle: OnboardingCycle, emails: list[OnboardingEmail], settings: Mapping[str, Any], now: datetime
 ) -> bool:
     """Step 2a (B17): every request / reminder of the cycle ended ``failed`` or ``unknown`` (none is ``sent``,
-    ``queued`` or ``sending``), and the newest of them ended at least ``reminders.interval_days`` ago."""
+    ``queued`` or ``sending``), and the newest of them ended at least ``FINAL_WAIT_DAYS`` ago."""
     if cycle.status != "awaiting_answer" or not emails:
         return False
     if any(email.status not in ("failed", "unknown") for email in emails):
         return False
     ended = _ended_at(emails[0])
-    return ended is not None and ended + timedelta(days=settings["reminders.interval_days"]) <= now
+    return ended is not None and ended + timedelta(days=FINAL_WAIT_DAYS) <= now
 
 
 def has_addresses(counts: Mapping[str, int], settings: Mapping[str, Any]) -> bool:

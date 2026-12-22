@@ -497,5 +497,7 @@ def test_max_reminders_reached(client: TestClient, boss: str, data: Data, after_
     airport = data.airport()
     data.recipient(airport)
     data.cycle(airport, reminders_sent=3)
-    expected = [{"code": "max_reminders_reached", "until": None}] if blocked else []
-    assert blockers(client, boss, airport) == expected
+    reached = [{"code": "max_reminders_reached", "until": None}]
+    assert blockers(client, boss, airport) == (reached if blocked else [])
+    data.setting("reminders.schedule_days", [])  # B113: no reminders at all, whatever after_max says
+    assert blockers(client, boss, airport) == reached

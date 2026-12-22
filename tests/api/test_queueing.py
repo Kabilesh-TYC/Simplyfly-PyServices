@@ -291,7 +291,7 @@ def test_send_reminder_without_reason(client: TestClient, boss: str, data: Data,
 
 def test_send_reminder_conflicts_in_order(client: TestClient, boss: str, data: Data) -> None:
     data.setting("mailing.daily_limit", 2)
-    data.setting("reminders.max_per_cycle", 1)
+    data.setting("reminders.schedule_days", [7])
     airport = data.airport(mailing={"pause_code": "admin", "pause_source": "admin"})
     other = data.airport()
     counted = data.email(other, data.cycle(other), status="sent", sending_started_at=NOW, sent_at=NOW)
@@ -319,7 +319,7 @@ def test_send_reminder_conflicts_in_order(client: TestClient, boss: str, data: D
     expect("already_queued")
     queued.status, queued.sent_at = "sent", NOW - timedelta(days=3)
     data.commit()
-    expect("max_reminders")  # 1 >= reminders.max_per_cycle, after_max = no_response
+    expect("max_reminders")  # the only entry of reminders.schedule_days is used, after_max = no_response
     cycle.reminders_sent = 0
     data.commit()
     expect("no_to_recipient")
@@ -337,6 +337,17 @@ def test_send_reminder_keep_reminding_has_no_max(client: TestClient, boss: str, 
     airport = mailable(data)
     awaiting(data, airport, reminders_sent=5)
     assert remind(client, boss, airport).status_code == 202
+
+
+@pytest.mark.parametrize("after_max", ["no_response", "pause_airport", "keep_reminding"])
+def test_send_reminder_empty_list_allows_none(client: TestClient, boss: str, data: Data, after_max: str) -> None:
+    """B113: no entries means no reminders, by hand either, whatever reminders.after_max says."""
+    data.setting("mailing.enabled", True)
+    data.setting("reminders.after_max", after_max)
+    data.setting("reminders.schedule_days", [])
+    airport = mailable(data)
+    awaiting(data, airport)
+    assert_error(remind(client, boss, airport), 409, "max_reminders")
 
 
 def test_send_reminder_errors(client: TestClient, admin: str, boss: str, data: Data, grant) -> None:

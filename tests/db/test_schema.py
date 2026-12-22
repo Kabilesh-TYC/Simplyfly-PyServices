@@ -45,7 +45,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0012"  # 0012_mail_accounts (B111)
+HEAD = "0013"  # 0013_reminder_schedule (B113)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -1388,3 +1388,74 @@ def test_mail_accounts_move_the_saved_folders_and_round_trip(test_engine: Engine
         command.upgrade(alembic_config, "head")
         with test_engine.begin() as connection:
             connection.execute(text("DELETE FROM core_mail_accounts"))
+
+
+REMINDER_ROWS = text(
+    "SELECT setting_key, value, created_by, updated_by FROM core_settings WHERE setting_key LIKE 'reminders.%'"
+)
+
+
+def _store_settings(engine: Engine, values: dict[str, object]) -> None:
+    """Replaces every stored setting; ``created_by`` / ``updated_by`` name the key's last part."""
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM core_settings"))
+        for key, value in values.items():
+            who = key.split(".")[1]
+            connection.execute(
+                text(
+                    "INSERT INTO core_settings (id, module, setting_key, value, created_by, updated_by) "
+                    "VALUES (:id, 'onboarding', :key, :value, :who, :who)"
+                ),
+                {"id": new_id(), "key": key, "value": json.dumps(value), "who": who},
+            )
+
+
+def _reminder_settings(engine: Engine) -> dict[str, object]:
+    with engine.connect() as connection:
+        return {row[0]: json.loads(row[1]) for row in connection.execute(REMINDER_ROWS)}
+
+
+def test_reminder_schedule_replaces_interval_and_maximum(test_engine: Engine, alembic_config: Config):
+    """0013 (B113): the stored interval and maximum become the list, and back."""
+    interval, maximum = "reminders.interval_days", "reminders.max_per_cycle"
+    schedule, after = "reminders.schedule_days", "reminders.after_max"
+    keep = {after: "keep_reminding"}
+    upgrades = [
+        ({}, {}),  # the new default applies
+        (keep, keep),
+        ({interval: 5}, {schedule: [5, 5, 5]}),
+        ({maximum: 2}, {schedule: [7, 7]}),
+        ({interval: 4, maximum: 1}, {schedule: [4]}),
+        ({interval: 7, maximum: 3}, {schedule: [7, 7, 7]}),
+        ({maximum: 0}, {schedule: []}),
+        ({interval: 4, maximum: 0} | keep, {schedule: [4]} | keep),  # reminded without end, and still does
+        ({maximum: 2} | keep, {schedule: [7, 7]} | keep),
+    ]
+    downgrades = [
+        ({}, {}),
+        ({schedule: [2, 5, 7]}, {interval: 2, maximum: 3}),
+        ({schedule: []}, {interval: 7, maximum: 0}),
+        ({schedule: []} | keep, {interval: 7, maximum: 0}),  # after_max back to its default, no_response
+        ({schedule: [4]} | keep, {interval: 4, maximum: 1} | keep),
+    ]
+    try:
+        for before, expected in upgrades:
+            command.downgrade(alembic_config, "0012")
+            _store_settings(test_engine, before)
+            command.upgrade(alembic_config, "0013")
+            assert _reminder_settings(test_engine) == expected, before
+        for before, expected in downgrades:
+            command.upgrade(alembic_config, "0013")
+            _store_settings(test_engine, before)
+            command.downgrade(alembic_config, "0012")
+            assert _reminder_settings(test_engine) == expected, before
+
+        _store_settings(test_engine, {interval: 4, maximum: 2})
+        command.upgrade(alembic_config, "0013")
+        with test_engine.connect() as connection:
+            [row] = connection.execute(REMINDER_ROWS).all()
+        assert (row.created_by, row.updated_by) == ("interval_days", "interval_days")
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM core_settings"))
+        command.upgrade(alembic_config, "head")

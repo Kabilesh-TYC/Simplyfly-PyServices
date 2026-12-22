@@ -135,30 +135,23 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         "Whether automatic reminders are sent.",
     ),
     SettingDef(
-        "reminders.interval_days",
-        "int",
-        7,
+        "reminders.schedule_days",
+        "int_list",
+        [2, 1],
         "mailing",
-        "Days after the cycle's last request or reminder before the next reminder.",
+        "Days to wait before each reminder, counted from when the cycle's last request or reminder was sent or failed; "
+        "one entry per reminder (manual reminders count).",
         min=1,
         max=90,
-    ),
-    SettingDef(
-        "reminders.max_per_cycle",
-        "int",
-        3,
-        "mailing",
-        "Maximum reminders per cycle (manual reminders count).",
-        min=0,
-        max=10,
+        max_items=10,
     ),
     SettingDef(
         "reminders.after_max",
         "enum",
         "no_response",
         "mailing",
-        "After the last reminder's interval: close the cycle as `no_response`; also pause the airport; or keep "
-        "sending reminders.",
+        "7 days after the last reminder: close the cycle as `no_response`; also pause the airport; or keep sending "
+        "reminders.",
         choices=("no_response", "pause_airport", "keep_reminding"),
     ),
     SettingDef(

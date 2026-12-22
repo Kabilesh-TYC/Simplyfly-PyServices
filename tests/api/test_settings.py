@@ -87,6 +87,14 @@ def test_options_shape_and_omitted_limits(client: TestClient, boss: str) -> None
         "group": "mailing",
         "description": "Maximum number of addresses (To + CC) emailed per local day.",
     }
+    schedule = by_key["reminders.schedule_days"]
+    assert (schedule["type"], schedule["default"], schedule["min"], schedule["max"], schedule["maxItems"]) == (
+        "int_list",
+        [2, 1],
+        1,
+        90,
+        10,
+    )
     assert by_key["mailing.enabled"].keys() == {"key", "type", "default", "nullable", "group", "description"}
     assert by_key["mailing.cycle_anchor"]["choices"] == ["confirmed", "last_sent"]
     assert by_key["mailing.hourly_limit"]["nullable"] is True and by_key["mailing.hourly_limit"]["default"] is None

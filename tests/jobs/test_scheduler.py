@@ -146,7 +146,7 @@ def test_keep_reminding_never_closes(run_scheduler: Callable, data: Data, db_ses
 
 
 def test_step2a_request_never_delivered(run_scheduler: Callable, data: Data, db_session: Session) -> None:
-    """B17: a cycle whose only request failed is cancelled after reminders.interval_days; a new request follows after
+    """B17: a cycle whose only request failed is cancelled after 7 days (B113); a new request follows after
     mailing.no_response_retry_days."""
     airport = ready(data)
     cycle = data.cycle(airport, started_at=NOW - timedelta(days=8))
@@ -235,6 +235,7 @@ def test_late_answer_resets_the_interval(run_scheduler: Callable, data: Data, db
 
 
 def test_step4_reminder(run_scheduler: Callable, data: Data, db_session: Session) -> None:
+    data.setting("reminders.schedule_days", [7, 7, 7])
     airport = ready(data)
     cycle = sent_request(data, airport, 7)
     early = ready(data)
