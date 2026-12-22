@@ -58,7 +58,7 @@ from pyservices.modules.onboarding.settings import OnboardingSettings, get_onboa
 logger = logging.getLogger(__name__)
 
 MODULE = "onboarding"
-MAX_UIDS = 500  # messages per folder per run
+MAX_MESSAGES = 500  # per folder per run
 MAX_MESSAGE_BYTES = SIZE_LIMITS["raw_email"]  # 25 MiB
 MAX_ATTACHMENT_BYTES = SIZE_LIMITS["attachment"]  # 5 MiB
 MAX_ATTACHMENTS = 20
@@ -276,7 +276,7 @@ class InboxReader:
 
     def fetch(self) -> None:
         if self.mailbox is None:  # no mailbox to read (AZURE_MAILBOX, or IMAP_USERNAME / SMTP_USERNAME, not set)
-            key = "AZURE_MAILBOX" if self.app_settings.mail_backend == "graph" else "IMAP_USERNAME"
+            key = self.app_settings.mailbox_address_keys
             logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "key": key})
             return
         source: InboxSource | None = None
@@ -347,7 +347,7 @@ class InboxReader:
         """Steps 2-5: each message moves the bookmark past it; the batch's end bookmark is stored last."""
         cursor = self._load_state(state_id).read_cursor
         self.session.commit()
-        batch = source.new_messages(folder, cursor, MAX_UIDS)
+        batch = source.new_messages(folder, cursor, MAX_MESSAGES)
         for item in batch.messages:
             self._read_message(source, state_id, folder, item)
         self._load_state(state_id).read_cursor = batch.end_cursor
@@ -393,15 +393,18 @@ class InboxReader:
         if fetched is not OVER_SIZE:
             raw = fetched
             message = BytesParser(policy=default_policy).parsebytes(raw)
-            if found.bounce and not found.by_token_or_reference and not matching.is_our_bounce(session, message):
+            if matching.is_foreign_bounce(session, found, message):
                 return "not ours"  # B110: a bounce of someone else's email (a mailbox shared with Node)
-        self._insert(message, raw, folder=folder, item=item, via=source.received_via, message_id=message_id, now=now)
+        self._insert(
+            message, raw, found, folder=folder, item=item, via=source.received_via, message_id=message_id, now=now
+        )
         return "stored"
 
     def _insert(
         self,
         message: Message,
         raw: bytes | None,
+        found: matching.Relevance,
         *,
         folder: str,
         item: NewMessage,
@@ -412,7 +415,6 @@ class InboxReader:
         """Step 5: the row with its matching result, the raw ``.eml``, the bodies and the attachments."""
         session = self.session
         cipher = crypto.get_crypto()
-        found = matching.relevance(session, message)
         kind = matching.classify(message, found)
         from_address, from_name = sender(message)
         arrived = received_at(message, now)

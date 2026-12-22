@@ -10,17 +10,15 @@ address or email body. Failures carry a stage, an HTTP status and an exception c
 
 import base64
 import hashlib
-import logging
 import re
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
 from email.policy import SMTP as SMTP_POLICY
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -29,25 +27,20 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
-from pyservices.core import clock
 from pyservices.core.config import Settings
 from pyservices.core.exceptions import ConfigMissing
-from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage
+from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage, first_read_since
 from pyservices.core.mailer import (
     MailerError,
     MailerNotConfiguredError,
     MailSendError,
     OutgoingEmail,
     build_message,
-    recipient_summary,
+    finish_send,
 )
 
-logger = logging.getLogger(__name__)
-# httpx logs every request URL at INFO: here the mailbox address, and later delta links (a bookmark that reads the
-# mailbox). Only its warnings get through.
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
-GRAPH_URL = "https://graph.microsoft.com/v1.0"
+GRAPH_ORIGIN = "https://graph.microsoft.com/"
+GRAPH_URL = GRAPH_ORIGIN + "v1.0"
 TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 SCOPE = "https://graph.microsoft.com/.default"
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -55,10 +48,8 @@ ASSERTION_LIFETIME_SECONDS = 600
 RENEW_BEFORE_SECONDS = 300  # fetch a new token 5 minutes before the old one runs out
 IMMUTABLE_IDS = 'IdType="ImmutableId"'  # G8: ids that survive a move between folders; sent on every request
 
-NOT_CONFIGURED = (
-    "MAIL_BACKEND=graph needs AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_MAILBOX and AZURE_CLIENT_SECRET or "
-    "AZURE_CERTIFICATE_PATH."
-)
+KEYS = "AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_MAILBOX and AZURE_CLIENT_SECRET or AZURE_CERTIFICATE_PATH"
+NOT_CONFIGURED = f"MAIL_BACKEND=graph needs {KEYS}."
 _PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z ]+)-----.+?-----END \1-----", re.DOTALL)
 
 
@@ -173,17 +164,21 @@ class GraphAuth:
         return token, lifetime
 
 
-def _token_answer(response: httpx.Response) -> tuple[str | None, int]:
-    if response.status_code != 200:
-        return None, 0
+def _json_object(response: httpx.Response) -> dict[str, Any] | None:
+    """The response body as a JSON object; None when it is not one."""
     try:
         body = response.json()
     except ValueError:
-        return None, 0
-    token = body.get("access_token") if isinstance(body, dict) else None
-    lifetime = body.get("expires_in") if isinstance(body, dict) else None
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _token_answer(response: httpx.Response) -> tuple[str | None, int]:
+    body = _json_object(response) if response.status_code == 200 else None
+    token = body.get("access_token") if body else None
     if not isinstance(token, str) or not token:
         return None, 0
+    lifetime = body.get("expires_in")
     return token, lifetime if isinstance(lifetime, int) and lifetime > 0 else 0
 
 
@@ -278,46 +273,28 @@ def _status_failure(status: int) -> MailSendError:
 class GraphMailer:
     """Meets the ``Mailer`` protocol. Builds nothing at construction: a missing key surfaces on the first send as
     ``MailerNotConfiguredError``. Only that and ``MailSendError`` ever leave ``send`` (B31: anything else would mark the
-    email ``unknown``). ``auth`` and ``transport`` are for tests."""
+    email ``unknown``). One HTTP client is kept for the mailer's life (the worker builds one mailer), so sends reuse
+    the connection. ``auth`` and ``transport`` are for tests."""
 
     settings: Settings = field(repr=False)
     auth: GraphAuth | None = None
     transport: httpx.BaseTransport | None = None
+    _client: GraphClient | None = field(default=None, init=False, repr=False)
 
     def send(self, email: OutgoingEmail) -> str:
         mailbox = self.settings.azure_mailbox
         if not mailbox:
             raise MailerNotConfiguredError(NOT_CONFIGURED)
-        auth = self.auth or get_graph_auth(self.settings)
+        if self._client is None:
+            auth = self.auth or get_graph_auth(self.settings)
+            self._client = GraphClient(auth, mailbox, self.settings.azure_timeout_seconds, self.transport)
         msg = build_message(email, self.settings.mail_from_name, mailbox)
-        body = base64.b64encode(msg.as_bytes(policy=SMTP_POLICY))
-        addresses = [*email.to, *email.cc]
-        failure = self._post(auth, mailbox, body)
-        if failure is not None:
-            logger.warning(
-                "graph_send_failed",
-                extra={
-                    "message_id": email.message_id,
-                    "stage": failure.stage,
-                    "code": failure.code,
-                    "temporary": failure.temporary,
-                    "error": failure.error_class,
-                    **recipient_summary(addresses),
-                },
-            )
-            raise failure  # outside any except block: no request or response in its context
-        logger.info(
-            "sent email %s to %d recipient(s)",
-            email.message_id,
-            len(addresses),
-            extra={"subject": email.subject, "message_id": email.message_id, **recipient_summary(addresses)},
-        )
-        return email.message_id  # G1: Graph answers 202 with no id of its own
+        failure = self._post(base64.b64encode(msg.as_bytes(policy=SMTP_POLICY)))
+        return finish_send(email, failure, "graph_send_failed")  # G1: Graph returns no id of its own
 
-    def _post(self, auth: GraphAuth, mailbox: str, body: bytes) -> MailSendError | None:
+    def _post(self, body: bytes) -> MailSendError | None:
         try:
-            with GraphClient(auth, mailbox, self.settings.azure_timeout_seconds, self.transport) as client:
-                response = client.request("POST", "/sendMail", content=body, headers={"Content-Type": "text/plain"})
+            response = self._client.request("POST", "/sendMail", content=body, headers={"Content-Type": "text/plain"})
         except GraphAuthError as exc:
             if exc.kind == "unreachable":
                 return MailSendError("connect", None, True, type(exc).__name__)
@@ -329,13 +306,10 @@ class GraphMailer:
 
 # --- Reading (§6.4) ------------------------------------------------------------------------------------------------
 
-FIRST_READ_DAYS = 30  # B10: no bookmark → the last 30 days
 PAGE_SIZE = 50
 _DELTA_HEADERS = {"Prefer": f"{IMMUTABLE_IDS}, odata.maxpagesize={PAGE_SIZE}"}
-GRAPH_ORIGIN = "https://graph.microsoft.com/"
 # G7: the bookmark no longer works (410 Gone, or one of these codes) → start again with a 30-day read.
 RESYNC_CODES = {"syncStateNotFound", "syncStateInvalid", "resyncRequired"}
-T = TypeVar("T")
 
 
 class GraphRequestError(Exception):
@@ -353,11 +327,8 @@ class _Resync(Exception):
 
 
 def _error_code(response: httpx.Response) -> str | None:
-    try:
-        body = response.json()
-    except ValueError:
-        return None
-    error = body.get("error") if isinstance(body, dict) else None
+    body = _json_object(response)
+    error = body.get("error") if body else None
     code = error.get("code") if isinstance(error, dict) else None
     return code if isinstance(code, str) else None
 
@@ -383,7 +354,7 @@ def header_bytes(headers: list[dict[str, Any]]) -> bytes:
     for header in headers:
         name, value = str(header.get("name", "")), str(header.get("value", ""))
         if name:
-            lines.append(f"{name}: {value.replace(chr(13), ' ').replace(chr(10), ' ')}")
+            lines.append(f"{name}: {value.replace('\r', ' ').replace('\n', ' ')}")
     return ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8", "surrogateescape")
 
 
@@ -399,7 +370,7 @@ class GraphSource:
         self._client = client
         self._headers: dict[str, bytes] = {}
 
-    def _call(self, fn: Callable[[], T]) -> T:
+    def _call[T](self, fn: Callable[[], T]) -> T:
         try:
             return fn()
         except GraphAuthError:
@@ -410,28 +381,29 @@ class GraphSource:
 
     def _page(self, folder: str, url: str | None) -> tuple[dict[str, Any], str]:
         """One delta page and the URL that re-reads it."""
-        if url is None:
-            since = (clock.utcnow() - timedelta(days=FIRST_READ_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        params = None
+        if url is None:  # the first page of a round: the options go on this request only (G5)
+            since = first_read_since().strftime("%Y-%m-%dT%H:%M:%SZ")
             params = {"$select": "id,internetMessageHeaders", "$filter": f"receivedDateTime ge {since}"}
-            path = f"/mailFolders/{quote(folder, safe='')}/messages/delta"
-            response = self._call(lambda: self._client.request("GET", path, params=params, headers=_DELTA_HEADERS))
-        else:
-            response = self._call(lambda: self._client.request("GET", url, headers=_DELTA_HEADERS))
+            url = f"/mailFolders/{quote(folder, safe='')}/messages/delta"
+        response = self._call(lambda: self._client.request("GET", url, params=params, headers=_DELTA_HEADERS))
         _check(response)
-        body = response.json()
-        if not isinstance(body, dict):
+        body = _json_object(response)
+        if body is None:
             raise GraphRequestError(response.status_code, "notAnObject")
         return body, str(response.request.url)
 
     def new_messages(self, folder: str, cursor: str | None, limit: int) -> Batch:
         # Only Graph's own links are followed; anything else is treated as no bookmark.
-        start = cursor if cursor is not None and cursor.startswith(GRAPH_ORIGIN) else None
-        for url in (start, None) if start else (None,):  # an invalid bookmark → once more with a 30-day read (B10)
+        if cursor and cursor.startswith(GRAPH_ORIGIN):
             try:
-                return self._round(folder, url, limit)
+                return self._round(folder, cursor, limit)
             except _Resync:
-                continue
-        raise GraphRequestError(410, "resyncRequired")
+                pass  # the bookmark no longer works: once more with a 30-day read (B10)
+        try:
+            return self._round(folder, None, limit)
+        except _Resync:
+            raise GraphRequestError(410, "resyncRequired") from None
 
     def _round(self, folder: str, url: str | None, limit: int) -> Batch:
         messages: list[NewMessage] = []
@@ -440,16 +412,17 @@ class GraphSource:
             next_link, delta_link = body.get("@odata.nextLink"), body.get("@odata.deltaLink")
             after_page = next_link or delta_link
             items = [v for v in body.get("value") or () if isinstance(v, dict) and "@removed" not in v and v.get("id")]
-            for index, item in enumerate(items):
-                if len(messages) == limit:  # stop mid-page: the rest of this page is read next time
-                    return Batch(messages, messages[-1].cursor_after)
+            room = limit - len(messages)
+            for index, item in enumerate(items[:room]):
                 ref = str(item["id"])
                 if isinstance(item.get("internetMessageHeaders"), list):
                     self._headers[ref] = header_bytes(item["internetMessageHeaders"])
-                last = index == len(items) - 1
-                messages.append(NewMessage(ref, after_page if last else page_url, None, None))
+                # A message's bookmark re-reads its page, except the page's last one, which moves past the page.
+                messages.append(NewMessage(ref, after_page if index == len(items) - 1 else page_url))
+            if len(items) > room:  # stopped mid-page: the rest of this page is read next time
+                return Batch(messages, page_url)
             if not next_link or len(messages) == limit:
-                return Batch(messages, after_page if after_page else (messages[-1].cursor_after if messages else url))
+                return Batch(messages, after_page or page_url)
             url = next_link
 
     def fetch_headers(self, folder: str, ref: str) -> bytes | None:
@@ -461,7 +434,7 @@ class GraphSource:
         if response.status_code == 404:
             return None
         _check(response)
-        return header_bytes(response.json().get("internetMessageHeaders") or [])
+        return header_bytes((_json_object(response) or {}).get("internetMessageHeaders") or [])
 
     def fetch_message(self, folder: str, ref: str, max_bytes: int) -> bytes | object | None:
         """The raw MIME, streamed; ``OVER_SIZE`` once more than ``max_bytes`` arrived (G10: no size to check first)."""
@@ -493,7 +466,5 @@ def open_graph_source(settings: Settings) -> GraphSource:
     try:
         auth = get_graph_auth(settings)
     except MailerNotConfiguredError:
-        auth = None
-    if auth is None:  # raised here, outside the except block
-        raise ConfigMissing("AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET or AZURE_CERTIFICATE_PATH")
+        raise ConfigMissing(KEYS) from None
     return GraphSource(GraphClient(auth, settings.azure_mailbox or "", settings.azure_timeout_seconds))

@@ -22,8 +22,10 @@ GRAPH_PRD = PRD.with_name("prd-microsoft-graph-mail.md")
 
 
 def _superseded_descriptions() -> dict[str, str]:
-    row = next(line for line in GRAPH_PRD.read_text(encoding="utf-8").splitlines() if "settings_defs.py" in line)
-    return {"inbox.folders": re.search(r'description: "([^"]+)"', row).group(1)}
+    """Every change-table row of the Graph PRD that rewords a setting: "| `.../settings_defs.py` | `<key>` description:
+    "<text>" ..."."""
+    pattern = re.compile(r'^\| `[^`]*settings_defs\.py` \| `([a-z_]+\.[a-z_]+)` description: "([^"]+)"', re.MULTILINE)
+    return dict(pattern.findall(GRAPH_PRD.read_text(encoding="utf-8")))
 
 
 def _service(session: Session) -> SettingsService:

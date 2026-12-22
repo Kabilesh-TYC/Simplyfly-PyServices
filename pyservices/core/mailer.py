@@ -103,11 +103,38 @@ def build_message(email: OutgoingEmail, from_name: str, from_address: str) -> Em
     return msg
 
 
-def recipient_summary(addresses: list[str]) -> dict[str, object]:
+def _recipient_summary(addresses: list[str]) -> dict[str, object]:
     return {
         "recipient_count": len(addresses),
         "recipient_domains": sorted({addr.rpartition("@")[2].lower() for addr in addresses}),
     }
+
+
+def finish_send(email: OutgoingEmail, failure: MailSendError | None, failed_event: str) -> str:
+    """The end of one send attempt, for every mailer: log the outcome (stage, code and class; recipients as a count and
+    domains) and raise ``failure``, or return the email's Message-ID. Called outside any ``except`` block, so the
+    exception carries no server text, request or response in its context."""
+    summary = _recipient_summary([*email.to, *email.cc])
+    if failure is not None:
+        logger.warning(
+            failed_event,
+            extra={
+                "message_id": email.message_id,
+                "stage": failure.stage,
+                "code": failure.code,
+                "temporary": failure.temporary,
+                "error": failure.error_class,
+                **summary,
+            },
+        )
+        raise failure
+    logger.info(
+        "sent email %s to %d recipient(s)",
+        email.message_id,
+        summary["recipient_count"],
+        extra={"subject": email.subject, "message_id": email.message_id, **summary},
+    )
+    return email.message_id
 
 
 def _reply_code(exc: BaseException) -> int | None:
@@ -153,26 +180,7 @@ class SmtpMailer:
         msg = build_message(email, self.from_name, from_address)
         addresses = [*email.to, *email.cc]
         failure = self._deliver(from_address, addresses, msg.as_bytes(policy=SMTP_POLICY))
-        if failure is not None:
-            logger.warning(
-                "smtp_send_failed",
-                extra={
-                    "message_id": email.message_id,
-                    "stage": failure.stage,
-                    "smtp_code": failure.code,
-                    "temporary": failure.temporary,
-                    "error": failure.error_class,
-                    **recipient_summary(addresses),
-                },
-            )
-            raise failure  # raised outside any except block: no server text in its context
-        logger.info(
-            "sent email %s to %d recipient(s)",
-            email.message_id,
-            len(addresses),
-            extra={"subject": email.subject, "message_id": email.message_id, **recipient_summary(addresses)},
-        )
-        return email.message_id
+        return finish_send(email, failure, "smtp_send_failed")
 
     def _deliver(self, from_address: str, addresses: list[str], data: bytes) -> MailSendError | None:
         """One attempt, stage by stage. Returns the failure (never raises for an SMTP or connection error)."""
@@ -236,7 +244,7 @@ class FileMailer:
                 "subject": email.subject,
                 "message_id": email.message_id,
                 "path": str(path),
-                **recipient_summary([*email.to, *email.cc]),
+                **_recipient_summary([*email.to, *email.cc]),
             },
         )
         return email.message_id

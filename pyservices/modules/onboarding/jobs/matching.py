@@ -230,11 +230,13 @@ def original_message_id(message: Message) -> str | None:
     return None
 
 
-def is_our_bounce(session: Session, message: Message) -> bool:
-    """B110: the bounced original (its ``message/rfc822`` or ``text/rfc822-headers`` part) is one of our emails. A
-    bounce without our tag or reference in its headers and without this is someone else's, and is not stored."""
+def is_foreign_bounce(session: Session, found: Relevance, message: Message) -> bool:
+    """B110: a bounce of someone else's email, not stored: no tag or reference of ours in its headers (``found``) and
+    its bounced original (the ``message/rfc822`` or ``text/rfc822-headers`` part) is not one of our emails."""
+    if not found.bounce or found.by_token_or_reference:
+        return False
     original = original_message_id(message)
-    return original is not None and bool(our_message_ids(session, [original]))
+    return original is None or not our_message_ids(session, [original])
 
 
 def failed_recipients(message: Message) -> tuple[list[FailedRecipient], bool]:

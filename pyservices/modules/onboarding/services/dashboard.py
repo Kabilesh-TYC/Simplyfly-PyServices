@@ -45,7 +45,7 @@ from pyservices.modules.onboarding.schemas.dashboard import (
 from pyservices.modules.onboarding.services import mailing as mailing_rules
 from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.services.answers import WARNING_STATUSES
-from pyservices.modules.onboarding.services.replies import ZOHO_TO_MATCH
+from pyservices.modules.onboarding.services.replies import ZOHO_TO_MATCH, current_inbox_states
 
 MODULE = "onboarding"
 FAILED_WINDOW = timedelta(days=7)  # failedLast7Days: the last 7 x 24 h
@@ -150,8 +150,7 @@ def _inbox(session: Session, mailbox: str | None, folders: Sequence[str]) -> Inb
     folder no longer in ``inbox.folders`` stay in the table, unread): most consecutive failures, then the oldest last
     success (never = oldest), then the oldest check."""
     row = session.scalar(
-        select(OnboardingInboxState)
-        .where(OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders))
+        current_inbox_states(mailbox, folders)
         .order_by(
             OnboardingInboxState.consecutive_failures.desc(),
             OnboardingInboxState.last_success_at.is_not(None),

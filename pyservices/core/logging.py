@@ -394,6 +394,9 @@ def setup_logging(settings: Settings | None = None, *, file_tag: str | None = No
             old.close()
     root.handlers[:] = handlers
     root.setLevel(logging.INFO)
+    # httpx logs every request URL at INFO: for Microsoft Graph that is the mailbox address and delta links (a bookmark
+    # that reads the mailbox, B108). Only its warnings get through.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     # uvicorn logs unhandled request errors on "uvicorn.error" with its own handler and formatter, which would print a
     # database error's message; send them through the formatters above instead.
     for name in ("uvicorn", "uvicorn.error"):

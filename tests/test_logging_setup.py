@@ -28,6 +28,7 @@ def restore_logging() -> Iterator[None]:
     saved = root.handlers[:], root.level
     names = ("uvicorn", "uvicorn.error")
     saved_uvicorn = {name: (logging.getLogger(name).handlers[:], logging.getLogger(name).propagate) for name in names}
+    saved_httpx = logging.getLogger("httpx").level
     try:
         yield
     finally:
@@ -39,6 +40,7 @@ def restore_logging() -> Iterator[None]:
         for name, (handlers, propagate) in saved_uvicorn.items():
             logging.getLogger(name).handlers[:] = handlers
             logging.getLogger(name).propagate = propagate
+        logging.getLogger("httpx").setLevel(saved_httpx)
 
 
 def _record(name: str, msg: str, level: int = logging.INFO, **extra: object) -> logging.LogRecord:
@@ -277,3 +279,10 @@ def test_uvicorn_colour_message_is_never_a_field():
     )
     assert "color_message" not in json.loads(JsonFormatter().format(record))
     assert TextFormatter().format(record).endswith("uvicorn  Started server process [1]")
+
+
+def test_httpx_request_lines_are_left_out(restore_logging):
+    """httpx logs each request URL at INFO (the Graph mailbox address, delta links: B108); only its warnings pass."""
+    setup_logging(Settings(_env_file=None, log_dir=None))
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+    assert logging.getLogger("httpx").isEnabledFor(logging.WARNING)

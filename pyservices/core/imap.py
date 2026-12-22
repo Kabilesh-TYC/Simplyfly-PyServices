@@ -16,15 +16,13 @@ import imaplib
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 
-from pyservices.core import clock
 from pyservices.core.config import Settings
 from pyservices.core.exceptions import ConfigMissing
-from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage
+from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage, first_read_since
 
 TIMEOUT_SECONDS = 60
-FIRST_READ_DAYS = 30  # B10
 # §23.4 step 4: the headers read for every message, before deciding whether it is relevant.
 HEADER_FIELDS = (
     "Message-ID",
@@ -204,7 +202,7 @@ class ImapSource:
                 last_uid = None
             current = uidvalidity if uidvalidity is not None else stored
             if last_uid is None:
-                uids = self._client.uids_since((clock.utcnow() - timedelta(days=FIRST_READ_DAYS)).date())
+                uids = self._client.uids_since(first_read_since().date())
             else:
                 uids = self._client.uids_after(last_uid)
         uids = uids[:limit]

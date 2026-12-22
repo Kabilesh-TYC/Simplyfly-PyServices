@@ -170,14 +170,9 @@ class Settings(BaseSettings):
             self.imap_password = self.smtp_password
         return self
 
-    @field_validator("mail_file_dir")
+    @field_validator("mail_file_dir", "azure_certificate_path")
     @classmethod
-    def _resolve_mail_file_dir(cls, value: Path) -> Path:
-        return value if value.is_absolute() else PROJECT_ROOT / value
-
-    @field_validator("azure_certificate_path")
-    @classmethod
-    def _resolve_certificate_path(cls, value: Path | None) -> Path | None:
+    def _resolve_against_project_root(cls, value: Path | None) -> Path | None:
         return value if value is None or value.is_absolute() else PROJECT_ROOT / value
 
     @field_validator("log_dir", mode="before")
@@ -218,6 +213,11 @@ class Settings(BaseSettings):
         if self.mail_backend == "graph":
             return self.azure_mailbox
         return self.imap_username
+
+    @property
+    def mailbox_address_keys(self) -> str:
+        """The keys behind ``mailbox_address``, for "not configured" messages."""
+        return "AZURE_MAILBOX" if self.mail_backend == "graph" else "IMAP_USERNAME or SMTP_USERNAME"
 
     @property
     def enabled_module_names(self) -> list[str]:

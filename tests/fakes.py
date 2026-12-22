@@ -4,6 +4,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+import httpx
+
+from pyservices.core.graph import GraphAuth, GraphClient, GraphSource
 from pyservices.core.mailer import MailSendError, OutgoingEmail
 
 _HEADER_FETCH = r"\(RFC822\.SIZE BODY\.PEEK\[HEADER\.FIELDS \([^)]*\)\]\)"
@@ -136,3 +139,42 @@ class FakeImap:
     def logout(self) -> tuple[str, list[bytes]]:
         self.commands.append("LOGOUT")
         return "BYE", [b"bye"]
+
+
+GRAPH_TENANT = "tenant-id"
+GRAPH_CLIENT = "client-id"
+GRAPH_SECRET = "client-secret-value-never-shown"
+GRAPH_TOKEN = "eyJ0eXAi.token-value-never-shown"
+GRAPH_MAILBOX = "desk@simplyfly.test"
+
+
+def _token(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"access_token": GRAPH_TOKEN, "expires_in": 3599})
+
+
+class FakeGraph:
+    """Microsoft Graph behind an ``httpx.MockTransport`` (B108). The token endpoint answers ``token`` (a callable taking
+    the request; default a one-hour token); every other request gets the next of ``answers`` (a response, or a callable
+    taking the request), and 202 once they run out. Requests are recorded in ``requests`` (Graph) and
+    ``token_requests``."""
+
+    def __init__(self, *answers, token=_token) -> None:
+        self.answers = list(answers)
+        self.token = token
+        self.requests: list[httpx.Request] = []
+        self.token_requests: list[httpx.Request] = []
+        self.transport = httpx.MockTransport(self._handle)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "login.microsoftonline.com":
+            self.token_requests.append(request)
+            return self.token(request)
+        self.requests.append(request)
+        answer = self.answers.pop(0) if self.answers else httpx.Response(202)
+        return answer(request) if callable(answer) else answer
+
+    def auth(self, credential=GRAPH_SECRET) -> GraphAuth:
+        return GraphAuth(GRAPH_TENANT, GRAPH_CLIENT, credential, 5, transport=self.transport)
+
+    def source(self, mailbox: str = GRAPH_MAILBOX) -> GraphSource:
+        return GraphSource(GraphClient(self.auth(), mailbox, 5, transport=self.transport))

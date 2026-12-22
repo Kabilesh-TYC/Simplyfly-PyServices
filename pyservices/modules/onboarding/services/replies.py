@@ -13,7 +13,7 @@ from datetime import date
 from typing import Any
 
 import nh3
-from sqlalchemy import case, func, literal, select, union_all
+from sqlalchemy import Select, case, func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock, crypto
@@ -616,14 +616,17 @@ def reply_raw(session: Session, files: FileService, row: OnboardingInboundEmail,
     return data
 
 
-def inbox_folders(session: Session, mailbox: str | None, folders: Sequence[str]) -> InboxList:
-    """§14.8: the folders of the mailbox read now that are in ``inbox.folders`` now (B108; rows of an earlier mailbox
-    or folder stay in the table, unread)."""
-    rows = session.scalars(
-        select(OnboardingInboxState)
-        .where(OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders))
-        .order_by(OnboardingInboxState.folder)
+def current_inbox_states(mailbox: str | None, folders: Sequence[str]) -> Select[tuple[OnboardingInboxState]]:
+    """The state rows of the mailbox read now and of the folders in ``inbox.folders`` now (B108): rows of an earlier
+    mailbox or folder stay in the table, unread. For ``GET /inbox`` and the Dashboard's Inbox card."""
+    return select(OnboardingInboxState).where(
+        OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders)
     )
+
+
+def inbox_folders(session: Session, mailbox: str | None, folders: Sequence[str]) -> InboxList:
+    """§14.8: ``current_inbox_states``, by folder."""
+    rows = session.scalars(current_inbox_states(mailbox, folders).order_by(OnboardingInboxState.folder))
     return InboxList(
         items=[
             InboxFolder(

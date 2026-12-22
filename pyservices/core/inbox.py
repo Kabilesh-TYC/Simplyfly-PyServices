@@ -18,17 +18,26 @@ Nothing here logs, and no exception raised by a source carries a password, a tok
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Protocol
 
+from pyservices.core import clock
 from pyservices.core.config import Settings
+
+FIRST_READ_DAYS = 30  # B10: no bookmark → the last 30 days
+
+
+def first_read_since() -> datetime:
+    """Where a read without a bookmark starts (B10), for every source."""
+    return clock.utcnow() - timedelta(days=FIRST_READ_DAYS)
 
 
 @dataclass(frozen=True)
 class NewMessage:
     ref: str  # the source's own handle: IMAP the UID, Graph the immutable message id
     cursor_after: str | None  # the folder's bookmark once this message is handled
-    imap_uidvalidity: int | None  # written on the stored row (IMAP only)
-    imap_uid: int | None  # written on the stored row (IMAP only)
+    imap_uidvalidity: int | None = None  # written on the stored row (IMAP only)
+    imap_uid: int | None = None  # written on the stored row (IMAP only)
 
 
 @dataclass(frozen=True)

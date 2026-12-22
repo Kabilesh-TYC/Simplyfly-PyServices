@@ -18,14 +18,13 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from fakes import GRAPH_CLIENT, GRAPH_MAILBOX, GRAPH_SECRET, GRAPH_TENANT, GRAPH_TOKEN, FakeGraph
 
 from pyservices.core import graph
 from pyservices.core.config import Settings, check_settings
 from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.graph import (
-    GraphAuth,
     GraphAuthError,
-    GraphClient,
     GraphMailer,
     GraphRequestError,
     GraphSource,
@@ -35,11 +34,7 @@ from pyservices.core.graph import (
 from pyservices.core.inbox import OVER_SIZE, InboxUnavailable, get_inbox_source
 from pyservices.core.mailer import MailerNotConfiguredError, MailSendError, OutgoingEmail, get_mailer
 
-SECRET = "client-secret-value-never-shown"
-TOKEN = "eyJ0eXAi.token-value-never-shown"
-MAILBOX = "desk@simplyfly.test"
-TENANT = "tenant-id"
-CLIENT = "client-id"
+SECRET, TOKEN, MAILBOX, TENANT, CLIENT = GRAPH_SECRET, GRAPH_TOKEN, GRAPH_MAILBOX, GRAPH_TENANT, GRAPH_CLIENT
 EMAIL = OutgoingEmail(
     to=["one@airport.test"],
     cc=["cc@Example.test"],
@@ -71,27 +66,12 @@ def _settings(**overrides) -> Settings:
     return Settings(_env_file=None, **(values | overrides))
 
 
-class Recorder:
-    """A mock transport: answers the token endpoint with ``token`` and ``sendMail`` with ``send``; records requests."""
-
-    def __init__(self, send=None, token=None) -> None:
-        self.requests: list[httpx.Request] = []
-        self.send = send or (lambda request: httpx.Response(202))
-        self.token = token or (lambda request: httpx.Response(200, json={"access_token": TOKEN, "expires_in": 3599}))
-        self.transport = httpx.MockTransport(self._handle)
-
-    def _handle(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        return self.token(request) if request.url.host == "login.microsoftonline.com" else self.send(request)
-
-    def of(self, host: str) -> list[httpx.Request]:
-        return [r for r in self.requests if r.url.host == host]
+def _mailer(fake: FakeGraph, settings: Settings | None = None) -> GraphMailer:
+    return GraphMailer(settings or _settings(), auth=fake.auth(), transport=fake.transport)
 
 
-def _mailer(recorder: Recorder, settings: Settings | None = None) -> GraphMailer:
-    settings = settings or _settings()
-    auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=recorder.transport)
-    return GraphMailer(settings, auth=auth, transport=recorder.transport)
+def _form(request: httpx.Request) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
 
 
 # --- Settings ------------------------------------------------------------------------------------------------------
@@ -130,14 +110,13 @@ def test_get_inbox_source_returns_the_graph_source():
 
 
 def test_secret_token_request_and_cache():
-    recorder = Recorder()
-    auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=recorder.transport)
+    fake = FakeGraph()
+    auth = fake.auth()
     assert auth.token() == TOKEN
     assert auth.token() == TOKEN  # kept in memory
-    (request,) = recorder.requests
+    (request,) = fake.token_requests
     assert str(request.url) == f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token"
-    form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-    assert form == {
+    assert _form(request) == {
         "grant_type": "client_credentials",
         "client_id": CLIENT,
         "scope": "https://graph.microsoft.com/.default",
@@ -149,18 +128,18 @@ def test_secret_token_request_and_cache():
 def test_token_renewed_five_minutes_before_expiry_and_after_forget(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(graph.time, "monotonic", lambda: clock[0])
-    recorder = Recorder()
-    auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=recorder.transport)
+    fake = FakeGraph()
+    auth = fake.auth()
     auth.token()
     clock[0] += 3599 - 300 - 1
     auth.token()
-    assert len(recorder.requests) == 1
+    assert len(fake.token_requests) == 1
     clock[0] += 1
     auth.token()
-    assert len(recorder.requests) == 2
+    assert len(fake.token_requests) == 2
     auth.forget()
     auth.token()
-    assert len(recorder.requests) == 3
+    assert len(fake.token_requests) == 3
 
 
 def _cert_file(tmp_path, key_first: bool = True):
@@ -189,10 +168,10 @@ def _cert_file(tmp_path, key_first: bool = True):
 @pytest.mark.parametrize("key_first", [True, False])
 def test_certificate_assertion(tmp_path, key_first):
     path, key, cert = _cert_file(tmp_path, key_first)
-    recorder = Recorder()
-    auth = GraphAuth(TENANT, CLIENT, load_certificate(path), 5, transport=recorder.transport)
+    fake = FakeGraph()
+    auth = fake.auth(load_certificate(path))
     assert auth.token() == TOKEN
-    form = {k: v[0] for k, v in parse_qs(recorder.requests[0].content.decode()).items()}
+    form = _form(fake.token_requests[0])
     assert form["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
     assert "client_secret" not in form
     assertion = form["client_assertion"]
@@ -224,7 +203,7 @@ def test_unreadable_certificate_names_the_key_only(tmp_path):
     ],
 )
 def test_token_failures(answer, kind, status):
-    auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=Recorder(token=answer).transport)
+    auth = FakeGraph(token=answer).auth()
     with pytest.raises(GraphAuthError) as info:
         auth.token()
     assert (info.value.kind, info.value.status) == (kind, status)
@@ -247,9 +226,9 @@ def test_get_graph_auth_is_shared_and_needs_its_keys(tmp_path):
 
 
 def test_send_posts_our_mime_from_the_mailbox():
-    recorder = Recorder()
-    assert _mailer(recorder).send(EMAIL) == EMAIL.message_id
-    (request,) = recorder.of("graph.microsoft.com")
+    fake = FakeGraph()
+    assert _mailer(fake).send(EMAIL) == EMAIL.message_id
+    (request,) = fake.requests
     assert request.method == "POST"
     assert str(request.url) == f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/sendMail"
     assert request.headers["Authorization"] == f"Bearer {TOKEN}"
@@ -265,7 +244,7 @@ def test_send_posts_our_mime_from_the_mailbox():
 
 def test_send_needs_a_mailbox():
     with pytest.raises(MailerNotConfiguredError, match="AZURE_MAILBOX"):
-        _mailer(Recorder(), _settings(azure_mailbox="")).send(EMAIL)
+        _mailer(FakeGraph(), _settings(azure_mailbox="")).send(EMAIL)
 
 
 def test_send_without_keys_is_not_configured():
@@ -303,7 +282,7 @@ def _raise(exc_class):
     ],
 )
 def test_send_failures(send, stage, code, temporary, error_class, caplog):
-    mailer = _mailer(Recorder(send=send))
+    mailer = _mailer(FakeGraph(send))
     with caplog.at_level(logging.WARNING), pytest.raises(MailSendError) as info:
         mailer.send(EMAIL)
     error = info.value
@@ -325,28 +304,28 @@ def test_send_failures(send, stage, code, temporary, error_class, caplog):
 )
 def test_token_failure_while_sending_is_a_send_error(token, stage, code, temporary):
     """A ``GraphAuthError`` never leaves ``send`` (B31: the sender would mark the email ``unknown``)."""
-    recorder = Recorder(token=token)
+    fake = FakeGraph(token=token)
     with pytest.raises(MailSendError) as info:
-        _mailer(recorder).send(EMAIL)
+        _mailer(fake).send(EMAIL)
     assert (info.value.stage, info.value.code, info.value.temporary) == (stage, code, temporary)
     assert info.value.error_class == "GraphAuthError"
-    assert recorder.of("graph.microsoft.com") == []
+    assert fake.requests == []
 
 
 def test_a_401_forgets_the_token():
-    answers = iter([httpx.Response(401), httpx.Response(202)])
-    recorder = Recorder(send=lambda r: next(answers))
-    mailer = _mailer(recorder)
+    fake = FakeGraph(httpx.Response(401), httpx.Response(202))
+    mailer = _mailer(fake)
     with pytest.raises(MailSendError):
         mailer.send(EMAIL)
     mailer.send(EMAIL)
-    assert len(recorder.of("login.microsoftonline.com")) == 2
+    assert len(fake.token_requests) == 2
 
 
 def test_success_log_has_no_addresses(caplog):
+    """Our own lines; httpx's request lines are turned off by the logging setup (``test_logging_setup.py``)."""
     with caplog.at_level(logging.INFO):
-        _mailer(Recorder()).send(EMAIL)
-    logged = json.dumps([r.__dict__ for r in caplog.records], default=str)
+        _mailer(FakeGraph()).send(EMAIL)
+    logged = json.dumps([r.__dict__ for r in caplog.records if r.name != "httpx"], default=str)
     assert "sent email" in logged
     for secret in (SECRET, TOKEN, MAILBOX, "one@airport.test", "Hello"):
         assert secret not in logged
@@ -371,30 +350,10 @@ def page(*ids, next_link=None, delta_link=None, removed=(), headers=True):
     return httpx.Response(200, json=body)
 
 
-class Graph:
-    """Answers Graph requests in order from ``answers`` (callables or responses); records every request."""
-
-    def __init__(self, *answers) -> None:
-        self.answers = list(answers)
-        self.requests: list[httpx.Request] = []
-        self.transport = httpx.MockTransport(self._handle)
-
-    def _handle(self, request: httpx.Request) -> httpx.Response:
-        if request.url.host == "login.microsoftonline.com":
-            return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 3599})
-        self.requests.append(request)
-        answer = self.answers.pop(0)
-        return answer(request) if callable(answer) else answer
-
-    def source(self) -> GraphSource:
-        auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=self.transport)
-        return GraphSource(GraphClient(auth, MAILBOX, 5, transport=self.transport))
-
-
 def test_first_read_asks_for_30_days_with_headers():
-    graph_ = Graph(page("m1", delta_link=DELTA))
-    batch = graph_.source().new_messages("inbox", None, 500)
-    (request,) = graph_.requests
+    fake = FakeGraph(page("m1", delta_link=DELTA))
+    batch = fake.source().new_messages("inbox", None, 500)
+    (request,) = fake.requests
     assert request.url.path == f"/v1.0/users/{MAILBOX}/mailFolders/inbox/messages/delta"
     assert request.url.params["$select"] == "id,internetMessageHeaders"
     assert request.url.params["$filter"].startswith("receivedDateTime ge 20")
@@ -404,38 +363,38 @@ def test_first_read_asks_for_30_days_with_headers():
 
 
 def test_paging_and_bookmarks():
-    graph_ = Graph(page("m1", "m2", next_link=NEXT, removed=["gone"]), page("m3", delta_link=DELTA))
-    batch = graph_.source().new_messages("inbox", None, 500)
-    first_page = str(graph_.requests[0].url)
+    fake = FakeGraph(page("m1", "m2", next_link=NEXT, removed=["gone"]), page("m3", delta_link=DELTA))
+    batch = fake.source().new_messages("inbox", None, 500)
+    first_page = str(fake.requests[0].url)
     assert [(m.ref, m.cursor_after) for m in batch.messages] == [("m1", first_page), ("m2", NEXT), ("m3", DELTA)]
     assert batch.end_cursor == DELTA
-    assert str(graph_.requests[1].url) == NEXT
+    assert str(fake.requests[1].url) == NEXT
 
 
 def test_limit_mid_page_rereads_that_page():
-    graph_ = Graph(page("m1", "m2", next_link=NEXT))
-    batch = graph_.source().new_messages("inbox", DELTA, 1)
-    assert str(graph_.requests[0].url) == DELTA
+    fake = FakeGraph(page("m1", "m2", next_link=NEXT))
+    batch = fake.source().new_messages("inbox", DELTA, 1)
+    assert str(fake.requests[0].url) == DELTA
     assert [m.ref for m in batch.messages] == ["m1"] and batch.end_cursor == DELTA
 
 
 def test_limit_at_the_end_of_a_page_continues_from_the_next_link():
-    graph_ = Graph(page("m1", "m2", next_link=NEXT))
-    batch = graph_.source().new_messages("inbox", DELTA, 2)
-    assert batch.end_cursor == NEXT and len(graph_.requests) == 1
+    fake = FakeGraph(page("m1", "m2", next_link=NEXT))
+    batch = fake.source().new_messages("inbox", DELTA, 2)
+    assert batch.end_cursor == NEXT and len(fake.requests) == 1
 
 
 def test_nothing_new_keeps_the_new_delta_link():
-    graph_ = Graph(page(delta_link=DELTA + "2"))
-    batch = graph_.source().new_messages("inbox", DELTA, 500)
+    fake = FakeGraph(page(delta_link=DELTA + "2"))
+    batch = fake.source().new_messages("inbox", DELTA, 500)
     assert batch.messages == [] and batch.end_cursor == DELTA + "2"
 
 
 def test_a_foreign_cursor_is_ignored():
-    graph_ = Graph(page(delta_link=DELTA))
-    graph_.source().new_messages("inbox", "https://evil.example/steal", 500)
-    assert graph_.requests[0].url.host == "graph.microsoft.com"
-    assert graph_.requests[0].url.path.endswith("/mailFolders/inbox/messages/delta")
+    fake = FakeGraph(page(delta_link=DELTA))
+    fake.source().new_messages("inbox", "https://evil.example/steal", 500)
+    assert fake.requests[0].url.host == "graph.microsoft.com"
+    assert fake.requests[0].url.path.endswith("/mailFolders/inbox/messages/delta")
 
 
 @pytest.mark.parametrize(
@@ -443,18 +402,18 @@ def test_a_foreign_cursor_is_ignored():
     [httpx.Response(410), httpx.Response(400, json={"error": {"code": "syncStateNotFound"}})],
 )
 def test_an_invalid_bookmark_restarts_once_with_a_30_day_read(invalid):
-    graph_ = Graph(invalid, page("m1", delta_link=DELTA))
-    batch = graph_.source().new_messages("inbox", DELTA, 500)
-    assert "$filter" in graph_.requests[1].url.params and batch.end_cursor == DELTA
-    again = Graph(httpx.Response(410), httpx.Response(410))
+    fake = FakeGraph(invalid, page("m1", delta_link=DELTA))
+    batch = fake.source().new_messages("inbox", DELTA, 500)
+    assert "$filter" in fake.requests[1].url.params and batch.end_cursor == DELTA
+    again = FakeGraph(httpx.Response(410), httpx.Response(410))
     with pytest.raises(GraphRequestError):
         again.source().new_messages("inbox", DELTA, 500)
 
 
 def test_a_wrong_folder_is_that_folders_failure():
-    graph_ = Graph(httpx.Response(404, json={"error": {"code": "ErrorInvalidIdMalformed", "message": MAILBOX}}))
+    fake = FakeGraph(httpx.Response(404, json={"error": {"code": "ErrorInvalidIdMalformed", "message": MAILBOX}}))
     with pytest.raises(GraphRequestError) as info:
-        graph_.source().new_messages("nofolder", None, 500)
+        fake.source().new_messages("nofolder", None, 500)
     assert info.value.status == 404 and MAILBOX not in str(info.value)
 
 
@@ -473,39 +432,37 @@ def test_a_wrong_folder_is_that_folders_failure():
 )
 def test_outages_are_inbox_unavailable(answer, error_class):
     with pytest.raises(InboxUnavailable) as info:
-        Graph(answer).source().new_messages("inbox", DELTA, 500)
+        FakeGraph(answer).source().new_messages("inbox", DELTA, 500)
     assert info.value.error_class == error_class
     assert info.value.__context__ is None
 
 
 def test_a_sign_in_failure_is_an_outage():
-    graph_ = Graph()
-    auth = GraphAuth(TENANT, CLIENT, SECRET, 5, transport=Recorder(token=lambda r: httpx.Response(401)).transport)
-    source = GraphSource(GraphClient(auth, MAILBOX, 5, transport=graph_.transport))
+    source = FakeGraph(token=lambda r: httpx.Response(401)).source()
     with pytest.raises(InboxUnavailable) as info:
         source.new_messages("inbox", None, 500)
     assert info.value.error_class == "GraphAuthError"
 
 
 def test_headers_come_from_the_delta_call():
-    graph_ = Graph(page("m1", delta_link=DELTA))
-    source = graph_.source()
+    fake = FakeGraph(page("m1", delta_link=DELTA))
+    source = fake.source()
     source.new_messages("inbox", None, 500)
     data = source.fetch_headers("inbox", "m1")
-    assert len(graph_.requests) == 1  # no extra request
+    assert len(fake.requests) == 1  # no extra request
     assert data == b"Message-ID: <a@x>\r\nSubject: line one   line two\r\n\r\n"
 
 
 def test_headers_fetched_when_the_delta_call_had_none():
-    graph_ = Graph(
+    fake = FakeGraph(
         page("m1", delta_link=DELTA, headers=False),
         httpx.Response(200, json={"internetMessageHeaders": HEADERS}),
         httpx.Response(404),
     )
-    source = graph_.source()
+    source = fake.source()
     source.new_messages("inbox", None, 500)
     assert source.fetch_headers("inbox", "m1").startswith(b"Message-ID: <a@x>")
-    request = graph_.requests[1]
+    request = fake.requests[1]
     assert request.url.path == f"/v1.0/users/{MAILBOX}/messages/m1"
     assert request.url.params["$select"] == "internetMessageHeaders"
     assert request.headers["Prefer"] == 'IdType="ImmutableId"'
@@ -514,16 +471,16 @@ def test_headers_fetched_when_the_delta_call_had_none():
 
 def test_fetch_message_streams_and_stops_over_the_limit():
     answers = (httpx.Response(200, content=b"x" * 100), httpx.Response(200, content=b"x" * 101), httpx.Response(404))
-    graph_ = Graph(*answers)
-    source = graph_.source()
+    fake = FakeGraph(*answers)
+    source = fake.source()
     assert source.fetch_message("inbox", "m1", 100) == b"x" * 100
     assert source.fetch_message("inbox", "m1", 100) is OVER_SIZE
     assert source.fetch_message("inbox", "m1", 100) is None
-    assert graph_.requests[0].url.path == f"/v1.0/users/{MAILBOX}/messages/m1/$value"
-    assert all(r.method == "GET" for r in graph_.requests)  # never changes the mailbox
+    assert fake.requests[0].url.path == f"/v1.0/users/{MAILBOX}/messages/m1/$value"
+    assert all(r.method == "GET" for r in fake.requests)  # never changes the mailbox
 
 
 def test_fetch_message_outage():
     with pytest.raises(InboxUnavailable) as info:
-        Graph(httpx.Response(503)).source().fetch_message("inbox", "m1", 100)
+        FakeGraph(httpx.Response(503)).source().fetch_message("inbox", "m1", 100)
     assert info.value.error_class == "HTTP503"

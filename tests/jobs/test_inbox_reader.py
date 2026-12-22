@@ -12,11 +12,10 @@ from email.parser import BytesParser
 import httpx
 import pytest
 from api.factory import Data
-from fakes import FakeImap
+from fakes import FakeGraph, FakeImap
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from pyservices.core.graph import GraphAuth, GraphClient, GraphSource
 from pyservices.core.inbox import Batch, InboxUnavailable, NewMessage
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFile
 from pyservices.modules.onboarding.jobs import inbox_reader, matching
@@ -621,22 +620,15 @@ def test_reading_through_graph_end_to_end(db_session: Session, run_inbox: Callab
     raw = message(in_reply_to=email.message_id, subject="graph reply")
     headers = [{"name": name, "value": str(value)} for name, value in matching.parse_headers(raw).items()]
     delta_link = "https://graph.microsoft.com/v1.0/users/x/mailFolders/inbox/messages/delta?$deltatoken=end"
-    requests: list[httpx.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "login.microsoftonline.com":
-            return httpx.Response(200, json={"access_token": "t", "expires_in": 3599})
-        requests.append(request)
-        if request.url.path.endswith("/$value"):
-            return httpx.Response(200, content=raw)
+    def delta(request: httpx.Request) -> httpx.Response:
         items = [] if "Spam" in str(request.url) else [{"id": "AAMk-1", "internetMessageHeaders": headers}]
         return httpx.Response(200, json={"value": items, "@odata.deltaLink": delta_link})
 
-    transport = httpx.MockTransport(handle)
+    fake = FakeGraph(delta, httpx.Response(200, content=raw), delta)  # All Mail, its message, Spam
 
     def connect(settings):
-        auth = GraphAuth("tenant", "client", "secret", 5, transport=transport)
-        return GraphSource(GraphClient(auth, "desk@simplyfly.test", 5, transport=transport))
+        return fake.source()
 
     run = run_inbox(connect=connect)
     assert run.summary["messagesStored"] == 1 and run.summary["foldersFailed"] == 0
@@ -644,5 +636,5 @@ def test_reading_through_graph_end_to_end(db_session: Session, run_inbox: Callab
     assert (inbound.received_via, inbound.kind, inbound.matched_email_id) == ("graph", "reply", email.id)
     assert (inbound.imap_uid, inbound.imap_uidvalidity) == (None, None)
     assert state(db_session, ALL_MAIL).read_cursor == delta_link
-    assert all(r.method == "GET" for r in requests)
-    assert [r.url.path.endswith("/$value") for r in requests].count(True) == 1  # headers needed no request
+    assert all(r.method == "GET" for r in fake.requests)
+    assert [r.url.path.endswith("/$value") for r in fake.requests].count(True) == 1  # headers needed no request
