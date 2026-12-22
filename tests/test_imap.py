@@ -6,11 +6,9 @@ import imaplib
 from datetime import UTC, date, datetime
 
 import pytest
-from fakes import FakeImap
+from fakes import FakeImap, mail_account
 
 from pyservices.core import clock
-from pyservices.core.config import Settings
-from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.imap import ImapClient, ImapError, ImapSource, make_cursor, open_imap, parse_cursor
 from pyservices.core.inbox import OVER_SIZE, InboxUnavailable
 
@@ -69,10 +67,9 @@ def test_open_imap_connects_with_ssl_and_logs_in(monkeypatch: pytest.MonkeyPatch
         return fake
 
     monkeypatch.setattr(imaplib, "IMAP4_SSL", ssl)
-    settings = Settings(_env_file=None, smtp_username="desk@example.com", smtp_password="test-password")
-    client = open_imap(settings)  # IMAP_USERNAME / IMAP_PASSWORD default to the SMTP values
+    client = open_imap(mail_account(address="desk@example.com", secret="testpasswordabcd"))  # B111: the account
     assert opened == [("imap.gmail.com", 993, 60)]
-    assert fake.login_args == ("desk@example.com", "test-password")
+    assert fake.login_args == ("desk@example.com", "testpasswordabcd")
     client.close()
     assert fake.commands == ["LOGIN", "LOGOUT"]
 
@@ -81,17 +78,8 @@ def test_open_imap_failed_login_closes(monkeypatch: pytest.MonkeyPatch, fake: Fa
     fake.fail["LOGIN"] = imaplib.IMAP4.error("[AUTHENTICATIONFAILED]")
     monkeypatch.setattr(imaplib, "IMAP4_SSL", lambda host, port, timeout=None: fake)
     with pytest.raises(imaplib.IMAP4.error):
-        open_imap(Settings(_env_file=None, imap_username="desk@example.com", imap_password="test-password"))
+        open_imap(mail_account(address="desk@example.com"))
     assert fake.commands == ["LOGIN", "LOGOUT"]
-
-
-@pytest.mark.parametrize(
-    ("values", "key"),
-    [({}, "IMAP_USERNAME"), ({"imap_username": "desk@example.com"}, "IMAP_PASSWORD")],
-)
-def test_open_imap_needs_username_and_password(values: dict, key: str) -> None:
-    with pytest.raises(ConfigMissing, match=key):
-        open_imap(Settings(_env_file=None, **values))
 
 
 def test_the_safety_net_blocks_real_connections() -> None:

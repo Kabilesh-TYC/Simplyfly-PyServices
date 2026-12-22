@@ -14,9 +14,9 @@ import re
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pyservices.core.exceptions import ConfigMissing
@@ -57,31 +57,14 @@ class Settings(BaseSettings):
     log_dir: Path | None = PROJECT_ROOT / "logs"
     log_retention_months: int = Field(default=3, ge=0)  # month folders kept, the current one included; 0 = all
 
-    # --- Mail (see core/mailer.py) ---
-    # "file" writes .eml files instead of sending, so nothing leaves the machine by accident. "smtp" = Gmail (SMTP to
-    # send, IMAP to read); "graph" = a Microsoft 365 mailbox through Microsoft Graph (B108, B109).
-    mail_backend: Literal["file", "smtp", "graph"] = "file"
-    smtp_host: str = "smtp.gmail.com"
-    smtp_port: int = 587
-    # Credentials are optional here so the app starts without them; SmtpMailer rejects
-    # missing values when it sends.
-    smtp_username: str | None = None
-    smtp_password: SecretStr | None = None
-    smtp_timeout_seconds: float = 20
+    # --- Mail (core/mailer.py) ---
+    # The provider in use and its account are entered on the Settings page (core_mail_accounts, B111), not here.
+    # In development with no provider in use, emails are written as .eml files under MAIL_FILE_DIR.
     mail_from_name: str = "SIMPLYFLY.AERO"
-    mail_from_address: str | None = None  # defaults to smtp_username, see `sender_address`
     mail_file_dir: Path = Path("out/mail")  # relative paths resolve against PROJECT_ROOT
-
-    # --- Microsoft Graph (MAIL_BACKEND=graph; B108, B109, core/graph.py) ---
-    # The app registration (tenant, client, and a secret or a certificate) and the mailbox it sends from and reads.
-    # Optional like the keys above: GraphMailer raises MailerNotConfiguredError on its first send when one is missing.
-    azure_tenant_id: str | None = None
-    azure_client_id: str | None = None
-    azure_client_secret: SecretStr | None = None
-    # A PEM file holding the certificate and its private key: the other way to sign in. Not both (check_settings).
-    azure_certificate_path: Path | None = None  # relative paths resolve against PROJECT_ROOT
-    azure_mailbox: str | None = None
-    azure_timeout_seconds: float = 30
+    # The providers this server offers on the Settings page (B112), comma-separated: microsoft, gmail. A provider not
+    # offered cannot be saved, tested or put in use, and one in use that is no longer offered sends nothing.
+    mail_providers: str = "microsoft"
 
     # --- Database, Node login, encryption, storage (PRD database §3) ---
     # All optional: a component that needs a missing key raises ConfigMissing when first used.
@@ -111,13 +94,8 @@ class Settings(BaseSettings):
     s3_prefix: str = "pyservices"
     aws_region: str | None = None
 
-    # --- Inbox, AI providers, IFSC lookup (PRD API §2) ---
-    # Optional like the keys above; checked where they are used (ConfigMissing). IMAP_USERNAME / IMAP_PASSWORD default
-    # to the SMTP values (see _imap_defaults_to_smtp).
-    imap_host: str = "imap.gmail.com"
-    imap_port: int = 993
-    imap_username: str | None = None
-    imap_password: SecretStr | None = None
+    # --- AI providers, IFSC lookup (PRD API §2) ---
+    # Optional like the keys above; checked where they are used (ConfigMissing).
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     ifsc_data_file: str | None = None
@@ -128,14 +106,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "dev_api_key",
-        "smtp_username",
-        "smtp_password",
-        "mail_from_address",
-        "azure_tenant_id",
-        "azure_client_id",
-        "azure_client_secret",
-        "azure_certificate_path",
-        "azure_mailbox",
         "database_url",
         "migration_database_url",
         "test_database_url",
@@ -148,8 +118,6 @@ class Settings(BaseSettings):
         "hmac_keys",
         "s3_bucket",
         "aws_region",
-        "imap_username",
-        "imap_password",
         "anthropic_api_key",
         "openai_api_key",
         "ifsc_data_file",
@@ -161,19 +129,10 @@ class Settings(BaseSettings):
         # The blank `SMTP_USERNAME=` / `DATABASE_URL=` lines copied from .env.example mean "not set".
         return None if isinstance(value, str) and not value.strip() else value
 
-    @model_validator(mode="after")
-    def _imap_defaults_to_smtp(self) -> "Settings":
-        # The inbox is the sending Gmail account unless IMAP_USERNAME / IMAP_PASSWORD say otherwise (PRD API §2).
-        if self.imap_username is None:
-            self.imap_username = self.smtp_username
-        if self.imap_password is None:
-            self.imap_password = self.smtp_password
-        return self
-
-    @field_validator("mail_file_dir", "azure_certificate_path")
+    @field_validator("mail_file_dir")
     @classmethod
-    def _resolve_against_project_root(cls, value: Path | None) -> Path | None:
-        return value if value is None or value.is_absolute() else PROJECT_ROOT / value
+    def _resolve_against_project_root(cls, value: Path) -> Path:
+        return value if value.is_absolute() else PROJECT_ROOT / value
 
     @field_validator("log_dir", mode="before")
     @classmethod
@@ -192,42 +151,22 @@ class Settings(BaseSettings):
         return self.is_development and self.dev_api_key is not None
 
     @property
-    def sender_address(self) -> str | None:
-        """The From address and the base of reply addresses: ``AZURE_MAILBOX`` with ``MAIL_BACKEND=graph`` (B109: the
-        Gmail keys stay untouched, so switching is ``MAIL_BACKEND`` alone), else ``MAIL_FROM_ADDRESS`` or
-        ``SMTP_USERNAME``."""
-        if self.mail_backend == "graph":
-            return self.azure_mailbox
-        return self.mail_from_address or self.smtp_username
-
-    @property
-    def sender_address_keys(self) -> str:
-        """The keys behind ``sender_address``, for "not configured" messages."""
-        return "AZURE_MAILBOX" if self.mail_backend == "graph" else "MAIL_FROM_ADDRESS or SMTP_USERNAME"
-
-    @property
-    def mailbox_address(self) -> str | None:
-        """The mailbox the inbox reader reads (B108): ``AZURE_MAILBOX`` with ``MAIL_BACKEND=graph``, else
-        ``IMAP_USERNAME``, which defaults to ``SMTP_USERNAME``. It names the ``onboarding_inbox_state`` rows and the
-        ``mailbox`` of stored inbound emails."""
-        if self.mail_backend == "graph":
-            return self.azure_mailbox
-        return self.imap_username
-
-    @property
-    def mailbox_address_keys(self) -> str:
-        """The keys behind ``mailbox_address``, for "not configured" messages."""
-        return "AZURE_MAILBOX" if self.mail_backend == "graph" else "IMAP_USERNAME or SMTP_USERNAME"
-
-    @property
     def enabled_module_names(self) -> list[str]:
         return [name.strip() for name in self.enabled_modules.split(",") if name.strip()]
+
+    @property
+    def offered_mail_providers(self) -> tuple[str, ...]:
+        """``MAIL_PROVIDERS`` as a tuple, in the order given (B112)."""
+        return tuple(name.strip().lower() for name in self.mail_providers.split(",") if name.strip())
 
 
 _KEY_ID_RE = re.compile(r"^[a-z0-9]{1,20}$")
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _HMAC_MIN_BYTES = 32
 ZOHO_SECRET_MIN_LENGTH = 32  # B73
+# The mail providers there are (B111); MAIL_PROVIDERS names the ones a server offers (B112).
+MailProviderName = Literal["gmail", "microsoft"]
+MAIL_PROVIDER_NAMES: tuple[str, ...] = get_args(MailProviderName)
 
 
 def _decoded_fernet_key(key: str) -> bytes | None:
@@ -294,11 +233,12 @@ def check_settings(settings: Settings) -> None:
             read_key_list(settings, key_name)
     if settings.node_db_name is not None and not _DB_NAME_RE.fullmatch(settings.node_db_name):
         raise ValueError("NODE_DB_NAME is malformed")
+    offered = settings.offered_mail_providers
+    if not offered or any(name not in MAIL_PROVIDER_NAMES for name in offered):
+        raise ValueError("MAIL_PROVIDERS is malformed")
     secret = settings.zoho_forms_webhook_secret
     if secret is not None and not _zoho_secret_ok(secret.get_secret_value()):
         raise ValueError("ZOHO_FORMS_WEBHOOK_SECRET is malformed")
-    if settings.azure_client_secret is not None and settings.azure_certificate_path is not None:
-        raise ValueError("AZURE_CLIENT_SECRET and AZURE_CERTIFICATE_PATH are both set; keep one")
 
 
 def _zoho_secret_ok(value: str) -> bool:

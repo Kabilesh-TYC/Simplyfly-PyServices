@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from pyservices.core.config import Settings
-from pyservices.core.mailer import get_mailer
+from pyservices.core.mailer import FileMailer
 from pyservices.modules.onboarding.models import (
     OnboardingAnswer,
     OnboardingAnswerSet,
@@ -34,7 +34,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingInboundEmail,
 )
 
-from .conftest import ALL_MAIL, NOW
+from .conftest import ALL_MAIL, NOW, SENDER_ADDRESS
 
 FIXTURE = Path(__file__).parent / "replies" / "reply_demo.eml"
 
@@ -53,7 +53,7 @@ def test_ms5_demo(
     from api.conftest import bearer
 
     # MS4: the request goes out to the file mailbox.
-    mailer = get_mailer(app_settings)
+    mailer = FileMailer(directory=app_settings.mail_file_dir, from_address=SENDER_ADDRESS)
     data.setting("mailing.enabled", True)
     airport = data.airport(name="First Test Airport")
     data.recipient(airport, name="Ms Director", email="director@first.example.com")

@@ -6,7 +6,8 @@ its cadence has passed and ``has_work()`` is true (DB F7: no work → no run row
 scheduled run's start, kept in memory and seeded from ``core_job_runs`` at start.
 
 B30: only built jobs are in the registry (MS4: ``scheduler``, ``sender``; MS5: ``inbox_reader``, B32; MS7:
-``bank_validation``; MS9: ``retention_cleanup``, ``reencryption``); a job that is not gets no scheduled run, and its
+``bank_validation``; MS9: ``retention_cleanup``, ``reencryption``; B111: ``mail_check``); a job that is not gets no
+scheduled run, and its
 queued manual runs stay ``queued``. ``retention_cleanup`` is due at the first tick at or after 02:00 local
 (``mailing.timezone``) and runs when its ``has_work`` holds; ``reencryption`` runs on manual runs only.
 SIGINT / SIGTERM finish the current job and exit 0.
@@ -30,17 +31,22 @@ from pyservices.core.config import Settings, check_settings, get_settings, read_
 from pyservices.core.db import get_engine
 from pyservices.core.jobs import HasWork, JobContext, run_job
 from pyservices.core.logging import db_error_summary, setup_logging
-from pyservices.core.mailer import Mailer, get_mailer
 from pyservices.core.models.core import CoreJobRun
 
 logger = logging.getLogger("pyservices.worker")
 
 MODULE = "onboarding"
 TICK_SECONDS = 15
-ORDER = ("sender", "bank_validation", "inbox_reader", "scheduler", "retention_cleanup", "reencryption")
+ORDER = ("sender", "bank_validation", "inbox_reader", "scheduler", "retention_cleanup", "reencryption", "mail_check")
 # §23.1: seconds since the last scheduled run started. retention_cleanup is daily (DAILY_AT, local time) and
 # reencryption manual only.
-CADENCE_SECONDS: Mapping[str, int] = {"scheduler": 300, "sender": 60, "bank_validation": 60, "inbox_reader": 60}
+CADENCE_SECONDS: Mapping[str, int] = {
+    "scheduler": 300,
+    "sender": 60,
+    "bank_validation": 60,
+    "inbox_reader": 60,
+    "mail_check": 15,  # B111: every tick while an account waits for its check
+}
 DAILY_AT: Mapping[str, time] = {"retention_cleanup": time(2, 0)}  # the first tick at/after 02:00 local
 RETENTION_RETRY = timedelta(minutes=60)  # a failed day is retried at most hourly (B17)
 STUCK_SENDING = timedelta(minutes=10)
@@ -76,12 +82,13 @@ def sender_has_work(session: Session) -> bool:
     return bool(session.scalar(select(queued | stuck)))
 
 
-def inbox_reader_has_work(session: Session, *, mailbox: str | None) -> bool:
-    """A folder of ``inbox.folders`` has no state row yet (fresh install, B10), or its ``last_checked_at`` is NULL or
-    older than ``inbox.check_interval_minutes``, or a matched ``reply`` in ``received`` exists."""
+def inbox_reader_has_work(session: Session, *, settings: Settings) -> bool:
+    """A folder of the mail account in use (B111) has no state row yet (fresh install, B10), or its
+    ``last_checked_at`` is NULL or older than ``inbox.check_interval_minutes``, or a matched ``reply`` in
+    ``received`` exists."""
     from pyservices.modules.onboarding.jobs import inbox_reader
 
-    return inbox_reader.has_work(session, mailbox=mailbox)
+    return inbox_reader.has_work(session, settings=settings)
 
 
 def _timezone(session: Session) -> str:
@@ -127,16 +134,17 @@ def next_daily(job: str, now: datetime, timezone: str) -> datetime:
 
 # The jobs built so far (B30); build_registry registers exactly these. GET /jobs reads it (nextScheduledAt).
 REGISTERED_JOBS = frozenset(
-    {"scheduler", "sender", "inbox_reader", "bank_validation", "retention_cleanup", "reencryption"}
+    {"scheduler", "sender", "inbox_reader", "bank_validation", "retention_cleanup", "reencryption", "mail_check"}
 )
 
 
-def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str, RegisteredJob]:
+def build_registry(settings: Settings, company: Any) -> dict[str, RegisteredJob]:
     """The built jobs (B30, ``REGISTERED_JOBS``): MS4 ``scheduler`` and ``sender``, MS5 ``inbox_reader`` (B32), MS7
-    ``bank_validation``, MS9 ``retention_cleanup`` and ``reencryption``."""
+    ``bank_validation``, MS9 ``retention_cleanup`` and ``reencryption``, B111 ``mail_check``."""
     from pyservices.modules.onboarding.jobs import (
         bank_validation,
         inbox_reader,
+        mail_check,
         reencryption,
         retention,
         scheduler,
@@ -145,9 +153,9 @@ def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str
 
     return {
         "scheduler": RegisteredJob(scheduler_has_work, partial(scheduler.run, company=company)),
-        "sender": RegisteredJob(sender_has_work, partial(sender.run, mailer=mailer, settings=settings)),
+        "sender": RegisteredJob(sender_has_work, partial(sender.run, settings=settings)),
         "inbox_reader": RegisteredJob(
-            partial(inbox_reader_has_work, mailbox=settings.mailbox_address),
+            partial(inbox_reader_has_work, settings=settings),
             partial(inbox_reader.run, settings=settings, company=company),
         ),
         "bank_validation": RegisteredJob(
@@ -155,6 +163,7 @@ def build_registry(settings: Settings, mailer: Mailer, company: Any) -> dict[str
         ),
         "retention_cleanup": RegisteredJob(retention_has_work, partial(retention.run, settings=settings)),
         "reencryption": RegisteredJob(manual_only, partial(reencryption.run, settings=settings)),
+        "mail_check": RegisteredJob(mail_check.has_work, partial(mail_check.run, settings=settings)),
     }
 
 
@@ -306,7 +315,7 @@ def main() -> int:
     check_settings(settings)
     from pyservices.modules.onboarding.settings import get_onboarding_settings
 
-    worker = Worker(build_registry(settings, get_mailer(settings), get_onboarding_settings()))
+    worker = Worker(build_registry(settings, get_onboarding_settings()))
     signal.signal(signal.SIGINT, worker.stop)
     signal.signal(signal.SIGTERM, worker.stop)
     logger.info("worker_started", extra={"jobs": sorted(worker.registry)})

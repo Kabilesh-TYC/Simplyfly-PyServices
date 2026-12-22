@@ -9,9 +9,11 @@ from email.utils import parseaddr
 
 import httpx
 import pytest
+from fakes import mail_account
 from pydantic import SecretStr
 
 from pyservices.core.config import PROJECT_ROOT, Settings
+from pyservices.core.mail_accounts import MailChoice
 from pyservices.core.mailer import (
     FileMailer,
     MailerError,
@@ -50,7 +52,6 @@ def smtp_mailer(**overrides) -> SmtpMailer:
         username="sender@simplyfly.test",
         password=SecretStr(PASSWORD),
         from_name="SIMPLYFLY.AERO",
-        from_address=None,
         timeout=7,
     )
     return SmtpMailer(**{**values, **overrides})
@@ -109,12 +110,6 @@ def test_cc_and_text_part(fake_smtp):
     plain, html = msg.iter_parts()
     assert plain.get_content_type() == "text/plain" and plain.get_content().rstrip("\r\n") == "Hello"
     assert html.get_content_type() == "text/html" and html.get_content().rstrip("\r\n") == "<p>Hello</p>"
-
-
-def test_from_address_overrides_username(fake_smtp):
-    smtp_mailer(from_address="desk@simplyfly.test").send(EMAIL)
-    [msg] = fake_smtp.instances[0].sent
-    assert parseaddr(msg["From"]) == ("SIMPLYFLY.AERO", "desk@simplyfly.test")
 
 
 def test_one_attempt_only(fake_smtp):
@@ -191,15 +186,6 @@ def test_mail_send_error_is_a_mailer_error():
     assert str(error) == "send rcpt failed (temporary, code 450, SMTPRecipientsRefused)"
 
 
-@pytest.mark.parametrize(
-    "overrides", [{"username": None}, {"password": None}, {"password": SecretStr("")}], ids=["user", "pw", "blank"]
-)
-def test_smtp_without_credentials_raises_before_connecting(fake_smtp, overrides):
-    with pytest.raises(MailerNotConfiguredError, match="SMTP_USERNAME and SMTP_PASSWORD"):
-        smtp_mailer(**overrides).send(EMAIL)
-    assert fake_smtp.instances == []
-
-
 def test_file_mailer_writes_parseable_eml(tmp_path):
     mailer = FileMailer(directory=tmp_path / "mail", from_address="sender@simplyfly.test")
     message_id = mailer.send(EMAIL)
@@ -223,29 +209,26 @@ def _settings(**values) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def test_get_mailer_defaults_to_file():
-    settings = _settings()
-    mailer = get_mailer(settings)
+def test_get_mailer_file_in_development():
+    mailer = get_mailer(MailChoice("file"), _settings())
     assert isinstance(mailer, FileMailer)
     assert mailer.directory == PROJECT_ROOT / "out" / "mail"
     assert mailer.from_name == "SIMPLYFLY.AERO"
 
 
-def test_get_mailer_smtp(fake_smtp):
-    settings = _settings(
-        mail_backend="smtp", smtp_username="sender@simplyfly.test", smtp_password=PASSWORD, smtp_timeout_seconds=7
-    )
-    mailer = get_mailer(settings)
+def test_get_mailer_smtp_for_a_gmail_account(fake_smtp):
+    account = mail_account(address="sender@simplyfly.test", secret=PASSWORD.replace(" ", ""))
+    mailer = get_mailer(MailChoice("account", provider="gmail", address=account.address, account=account), _settings())
     assert isinstance(mailer, SmtpMailer)
-    assert (mailer.host, mailer.port, mailer.timeout) == ("smtp.gmail.com", 587, 7)
-    assert mailer.from_address == "sender@simplyfly.test"  # MAIL_FROM_ADDRESS defaults to SMTP_USERNAME
-    assert PASSWORD not in repr(mailer) and PASSWORD not in repr(settings)
+    assert (mailer.host, mailer.port, mailer.timeout) == ("smtp.gmail.com", 587, 20)  # B111: fixed
+    assert mailer.username == "sender@simplyfly.test"
+    assert PASSWORD.replace(" ", "") not in repr(mailer)
 
 
-def test_smtp_backend_without_credentials_starts_but_fails_on_send(fake_smtp):
-    # Blank values, as copied from .env.example, count as unset.
-    mailer = get_mailer(_settings(mail_backend="smtp", smtp_username="", smtp_password=""))
-    with pytest.raises(MailerError, match="SMTP_USERNAME and SMTP_PASSWORD"):
+@pytest.mark.parametrize("reason", ["no provider in use", "details incomplete", "secret unreadable"])
+def test_mail_not_set_up_sends_nothing(fake_smtp, reason):
+    mailer = get_mailer(MailChoice("not_set_up", reason=reason), _settings())
+    with pytest.raises(MailerNotConfiguredError, match=reason):
         mailer.send(EMAIL)
     assert fake_smtp.instances == []
 

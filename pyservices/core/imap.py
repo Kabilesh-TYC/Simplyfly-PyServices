@@ -1,7 +1,7 @@
 """IMAP client wrapper (PRD API §23.4): read-only access to the inbox.
 
-``open_imap`` connects with ``imaplib.IMAP4_SSL`` (``IMAP_HOST``, ``IMAP_PORT``, timeout 60 s) and logs in with
-``IMAP_USERNAME`` / ``IMAP_PASSWORD`` (which default to the SMTP values, ``core.config``). Folders are opened with
+``open_imap`` connects with ``imaplib.IMAP4_SSL`` (``imap.gmail.com:993``, timeout 60 s) and logs in with the Gmail
+address and app password of the mail account (``core.mail_accounts``, B111). Folders are opened with
 **EXAMINE** only (``select(..., readonly=True)``), and messages are read with ``BODY.PEEK`` only, so nothing is ever
 marked read or changed in the mailbox.
 
@@ -17,12 +17,16 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
-from pyservices.core.config import Settings
-from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage, first_read_since
 
+if TYPE_CHECKING:
+    from pyservices.core.mail_accounts import MailAccount
+
 TIMEOUT_SECONDS = 60
+IMAP_HOST = "imap.gmail.com"  # B111: Gmail only, so the server is fixed
+IMAP_PORT = 993
 # §23.4 step 4: the headers read for every message, before deciding whether it is relevant.
 HEADER_FIELDS = (
     "Message-ID",
@@ -137,16 +141,12 @@ class ImapClient:
             self._connection.logout()
 
 
-def open_imap(settings: Settings) -> ImapClient:
-    """Connects and logs in (§23.4). ``ConfigMissing`` when the username or password is not set."""
-    if settings.imap_username is None:
-        raise ConfigMissing("IMAP_USERNAME")
-    if settings.imap_password is None:
-        raise ConfigMissing("IMAP_PASSWORD")
-    connection = imaplib.IMAP4_SSL(settings.imap_host, settings.imap_port, timeout=TIMEOUT_SECONDS)
+def open_imap(account: "MailAccount") -> ImapClient:
+    """Connects and logs in with the Gmail address and app password (§23.4, B111)."""
+    connection = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=TIMEOUT_SECONDS)
     client = ImapClient(connection)
     try:
-        connection.login(settings.imap_username, settings.imap_password.get_secret_value())
+        connection.login(account.address, account.secret.get_secret_value())
     except BaseException:
         client.close()
         raise

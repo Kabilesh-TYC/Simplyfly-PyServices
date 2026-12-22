@@ -1,6 +1,8 @@
 """Schema tests (PRD database §14.2 ``test_schema.py``): the 29 tables of §7–§9 and the four login tables of 0009
-(B104), ``onboarding_vendors`` of 0010 (B107), the migration, refusals and UTC."""
+(B104), ``onboarding_vendors`` of 0010 (B107), ``core_mail_accounts`` of 0012 (B111), the migration, refusals and
+UTC."""
 
+import json
 import os
 import re
 import uuid
@@ -43,7 +45,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0011"  # 0011_mail_providers (B108)
+HEAD = "0012"  # 0012_mail_accounts (B111)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -104,6 +106,15 @@ CORE_CONSTRAINTS = {
         "ck_cjr_manual_has_user",
     },
     "core_superadmins": {"uq_core_superadmins_user"},
+    "core_mail_accounts": {  # 0012 (B111)
+        "uq_core_mail_accounts_provider",
+        "uq_core_mail_accounts_one_active",
+        "ck_cma_provider",
+        "ck_cma_secret_key",
+        "ck_cma_secret_set",
+        "ck_cma_ids",
+        "ck_cma_check_ok",
+    },
 }
 # 0009 (B104): PyServices' own login, the ``accounts`` package.
 ACCOUNTS_CONSTRAINTS = {
@@ -478,8 +489,9 @@ def _assert_full_schema(connection, *extra_tables: str) -> None:
 # --- Tables, columns, constraints ----------------------------------------------------------------
 
 
-def test_34_tables_exist(test_engine: Engine):
-    assert len(TABLES) == 34  # 29, the four login tables of 0009 (B104) and onboarding_vendors of 0010 (B107)
+def test_35_tables_exist(test_engine: Engine):
+    # 29, the four login tables of 0009 (B104), onboarding_vendors of 0010 (B107) and core_mail_accounts of 0012 (B111)
+    assert len(TABLES) == 35
     with test_engine.connect() as connection:
         _assert_full_schema(connection)
     assert set(Base.metadata.tables) == TABLES
@@ -1323,3 +1335,56 @@ def test_mail_providers_keep_the_imap_bookmark_and_refuse_downgrade_with_graph_r
             connection.execute(text("DELETE FROM onboarding_inbound_emails"))
             connection.execute(text("DELETE FROM onboarding_inbox_state"))
         command.upgrade(alembic_config, "head")
+
+
+# --- 0012 (B111): mail accounts -------------------------------------------------------------------------------------
+
+FOLDERS_SETTING = (
+    "INSERT INTO core_settings (id, module, setting_key, value) "
+    "VALUES (:id, 'onboarding', 'inbox.folders', '[\"inbox\", \"junkemail\"]')"
+)
+
+
+def test_mail_accounts_move_the_saved_folders_and_round_trip(test_engine: Engine, alembic_config: Config):
+    """0012 turns a saved ``inbox.folders`` into the Gmail account's folders and deletes the setting; its downgrade
+    drops the table and the ``mail_check`` runs (the old CHECK would refuse them)."""
+    module = ScriptDirectory.from_config(alembic_config).get_revision("0012").module
+    assert module.down_revision == "0011"
+    try:
+        command.downgrade(alembic_config, "0011")
+        command.upgrade(alembic_config, "head")  # nothing saved: no row
+        with test_engine.connect() as connection:
+            assert connection.execute(text("SELECT COUNT(*) FROM core_mail_accounts")).scalar() == 0
+        command.downgrade(alembic_config, "0011")
+        with test_engine.begin() as connection:
+            connection.execute(text(FOLDERS_SETTING), {"id": new_id()})
+        command.upgrade(alembic_config, "head")
+        with test_engine.begin() as connection:
+            rows = connection.execute(
+                text("SELECT provider, address, secret_enc, active, folders FROM core_mail_accounts")
+            ).all()
+            assert [(r[0], r[1], r[2], r[3], json.loads(r[4])) for r in rows] == [
+                ("gmail", None, None, 0, ["inbox", "junkemail"])
+            ]
+            assert connection.execute(text("SELECT COUNT(*) FROM core_settings")).scalar() == 0
+            connection.execute(
+                text(
+                    "INSERT INTO core_job_runs (id, module, job, run_trigger, status) "
+                    "VALUES (:id, 'onboarding', 'mail_check', 'schedule', 'succeeded')"
+                ),
+                {"id": new_id()},
+            )
+        command.downgrade(alembic_config, "0011")
+        with test_engine.connect() as connection:
+            assert _db_version(connection) == "0011" and "core_mail_accounts" not in _db_tables(connection)
+            assert connection.execute(text("SELECT COUNT(*) FROM core_job_runs")).scalar() == 0
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            _assert_full_schema(connection)
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM core_settings"))
+            connection.execute(text("DELETE FROM core_job_runs"))
+        command.upgrade(alembic_config, "head")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM core_mail_accounts"))

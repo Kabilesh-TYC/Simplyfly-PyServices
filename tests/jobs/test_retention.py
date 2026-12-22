@@ -329,7 +329,7 @@ def test_failed_day_retried_hourly(db_session: Session, frozen: Clock) -> None:
 def test_registry_entry_runs_the_job(db_session: Session, app_settings: Settings) -> None:
     from pyservices.worker import build_registry
 
-    registry = build_registry(app_settings, mailer=None, company=None)
+    registry = build_registry(app_settings, company=None)
     assert registry["retention_cleanup"].has_work is retention_has_work
     db_session.flush()
     result = run_job(

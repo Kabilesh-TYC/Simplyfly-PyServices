@@ -20,12 +20,12 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.datastructures import UploadFile
 
-from pyservices.core.addressing import plus_address
 from pyservices.core.config import Settings
+from pyservices.core.db import DbSession
 from pyservices.core.dev import app_settings, require_dev_api_key
 from pyservices.core.errors import ApiError, ErrorBody, Utf8JSONResponse
+from pyservices.core.mail_accounts import MailChoice, current_choice
 from pyservices.core.mailer import (
-    FILE_BACKEND_FROM,
     FileMailer,
     MailerError,
     MailerNotConfiguredError,
@@ -40,6 +40,7 @@ from pyservices.modules.onboarding.dev_submissions import SubmissionStore
 from pyservices.modules.onboarding.emails import TEMPLATE_DIR, Variant, render_onboarding_email
 from pyservices.modules.onboarding.questions import QUESTIONNAIRE
 from pyservices.modules.onboarding.samples import build_sample_context
+from pyservices.modules.onboarding.services.emails import reply_address
 from pyservices.modules.onboarding.settings import OnboardingSettings, get_onboarding_settings
 
 MAX_TEST_RECIPIENTS = 5
@@ -48,7 +49,6 @@ MAX_SUBMISSION_BYTES = 5 * 1024 * 1024
 SUBMISSIONS_PATH = "/test-email/submissions"
 # 20 lowercase hex characters: some mail systems lowercase addresses, so the reply token can't depend on case.
 REPLY_TOKEN_BYTES = 10
-REPLY_TAG_PREFIX = "onb-"
 _FORM_TYPES = ("multipart/form-data", "application/x-www-form-urlencoded")
 
 
@@ -66,15 +66,13 @@ def capture_url(settings: Settings, token: str) -> str:
     return f"{settings.public_base_url.rstrip('/')}{API_PREFIX}/onboarding{SUBMISSIONS_PATH}/{token}"
 
 
-def reply_address(settings: Settings, token: str) -> str:
-    """The per-email Reply-To: the sender address plus-tagged with the token. From stays the plain sender."""
-    base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
-    if base is None:
-        raise MailerNotConfiguredError(f"the reply variant needs {settings.sender_address_keys}")
-    return plus_address(base, REPLY_TAG_PREFIX + token)
+def mail_choice(request: Request, session: DbSession) -> MailChoice:
+    """Dependency: the mail provider in use (B111), decrypted; tests override it so no database is needed."""
+    return current_choice(session, request.app.state.settings, decrypt=True)
 
 
 SettingsDep = Annotated[Settings, Depends(app_settings)]
+MailChoiceDep = Annotated[MailChoice, Depends(mail_choice)]
 StoreDep = Annotated[SubmissionStore, Depends(submission_store)]
 DEV_KEY = [Depends(require_dev_api_key)]
 
@@ -106,7 +104,7 @@ class SendTestEmailRequest(BaseModel):
 
 class SendTestEmailResponse(BaseModel):
     message_id: str
-    backend: Literal["file", "smtp", "graph"]
+    backend: Literal["file", "gmail", "microsoft"]
     variant: Variant
     recipients: list[str]
     subject: str
@@ -133,6 +131,7 @@ class SendTestEmailResponse(BaseModel):
 def send_test_email(
     body: SendTestEmailRequest,
     settings: SettingsDep,
+    choice: MailChoiceDep,
     company: Annotated[OnboardingSettings, Depends(onboarding_settings)],
     store: StoreDep,
 ) -> SendTestEmailResponse:
@@ -148,7 +147,7 @@ def send_test_email(
             context = context.model_copy(update={"form_action_url": action_url})
         elif body.variant == "reply":
             token = secrets.token_hex(REPLY_TOKEN_BYTES)
-            reply_to = reply_address(settings, token)
+            reply_to = reply_address(choice, token)
             store.issue_token(
                 variant=body.variant,
                 recipients=list(body.to),
@@ -166,7 +165,7 @@ def send_test_email(
             message_id=f"<{uuid.uuid4().hex}@pyservices.simplyfly>",  # as API §24.1 (B30)
             reply_to=reply_to,
         )
-        mailer = get_mailer(settings)
+        mailer = get_mailer(choice, settings)
         message_id = mailer.send(email)
     except MailerNotConfiguredError as exc:
         raise ApiError(503, f"mail backend not configured: {exc}") from exc
@@ -175,7 +174,7 @@ def send_test_email(
 
     return SendTestEmailResponse(
         message_id=message_id,
-        backend=settings.mail_backend,
+        backend=choice.provider or "file",
         variant=body.variant,
         recipients=email.to,
         subject=email.subject,

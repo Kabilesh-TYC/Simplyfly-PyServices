@@ -10,6 +10,7 @@ from pyservices.core.auth import require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
 from pyservices.core.http import ApiRoute, Page
+from pyservices.core.mail_accounts import current_choice
 from pyservices.core.permissions import AuthUser
 from pyservices.core.storage import FileService, get_file_service
 from pyservices.modules.onboarding.models import OnboardingInboundEmail
@@ -170,5 +171,5 @@ def reprocess_reply(
 
 @router.get("/inbox", response_model=InboxList)
 def inbox(request: Request, session: DbSession, user: Viewer) -> InboxList:
-    folders = load_settings(session)["inbox.folders"]
-    return service.inbox_folders(session, request.app.state.settings.mailbox_address, folders)
+    mail = current_choice(session, request.app.state.settings, decrypt=False)  # B111
+    return service.inbox_folders(session, mail.mailbox, mail.folders)

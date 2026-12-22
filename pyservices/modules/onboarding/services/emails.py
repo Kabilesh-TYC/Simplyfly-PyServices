@@ -37,7 +37,8 @@ from pyservices.core.history import ChangeRecorder
 from pyservices.core.http import HttpError, Page
 from pyservices.core.ids import new_id
 from pyservices.core.locking import check_and_bump
-from pyservices.core.mailer import FILE_BACKEND_FROM, MailerNotConfiguredError
+from pyservices.core.mail_accounts import MailChoice
+from pyservices.core.mailer import MailerNotConfiguredError
 from pyservices.core.module import API_PREFIX
 from pyservices.core.templates import html_to_text, render_email
 from pyservices.modules.onboarding import emails as onboarding_emails
@@ -430,12 +431,12 @@ def form_url(settings: Settings, form_token: str) -> str:
     return f"{settings.public_base_url.rstrip('/')}{PUBLIC_FORM_PATH}{form_token}"
 
 
-def reply_address(settings: Settings, reply_token: str) -> str:
-    """``plus_address(sender_address, "onb-<token>")`` (§24.3); the file mailer's sender stands in
-    when neither is set and mail is written to files."""
-    base = settings.sender_address or (FILE_BACKEND_FROM if settings.mail_backend == "file" else None)
+def reply_address(choice: MailChoice, reply_token: str) -> str:
+    """``plus_address(<sender address>, "onb-<token>")`` (§24.3, B111: the account in use, or the file mailer's
+    stand-in). ``MailerNotConfiguredError`` when mail is not set up."""
+    base = choice.sender_address
     if base is None:
-        raise MailerNotConfiguredError(f"the reply address needs {settings.sender_address_keys}")
+        raise MailerNotConfiguredError(f"mail is not set up ({choice.reason})")
     return plus_address(base, REPLY_TAG_PREFIX + reply_token)
 
 

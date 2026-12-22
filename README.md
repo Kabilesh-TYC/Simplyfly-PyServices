@@ -302,53 +302,44 @@ In `PyServices/.env` (never commit it), or as environment variables for one run:
 ```sh
 ENVIRONMENT=development
 DEV_API_KEY=...        # python -c "import secrets; print(secrets.token_urlsafe(32))"
-MAIL_BACKEND=file      # default: writes .eml files to PyServices/out/mail/, nothing is sent
-# MAIL_BACKEND=smtp    # send for real through Gmail (smtp.gmail.com:587, STARTTLS)
-SMTP_USERNAME=the-gmail-address@gmail.com
-SMTP_PASSWORD=the 16-char app password
-# MAIL_FROM_ADDRESS=   # optional; defaults to SMTP_USERNAME. The sender name is MAIL_FROM_NAME (SIMPLYFLY.AERO)
 ```
 
-Gmail needs an **app password**, not the normal account password. Create one under Google Account →
-Security → 2-Step Verification → App passwords (2-Step Verification must be on). The app starts without
-SMTP credentials; with `MAIL_BACKEND=smtp`, a missing username or password returns 503 when you send.
+The route sends through the mail provider in use (below). In development with no provider in use it writes the
+email as an `.eml` file under `PyServices/out/mail/` and sends nothing. With a provider in use but not complete it
+returns 503.
 
-### Microsoft 365 through Microsoft Graph (`MAIL_BACKEND=graph`)
+### Mail provider (Settings page)
 
-The same emails can go out from, and replies be read in, a Microsoft 365 work mailbox
-([`docs/prd-microsoft-graph-mail.md`](docs/prd-microsoft-graph-mail.md), B108–B110). Microsoft no longer accepts
-passwords for IMAP and is switching them off for SMTP, so PyServices signs in as an **app** (an Entra ID app
-registration) and calls the Graph API over HTTPS for both jobs.
+Mail is sent and replies are read through **Gmail** (SMTP and IMAP with an app password) or a **Microsoft 365**
+mailbox (the Graph API, signing in as an Entra ID app). A confirmed superadmin chooses and sets it up on the
+Settings page, section **Mail provider** ([`docs/prd-mail-settings.md`](docs/prd-mail-settings.md), B111; Graph:
+[`docs/prd-microsoft-graph-mail.md`](docs/prd-microsoft-graph-mail.md), B108–B110). Only one thing about it is in
+`.env`: `MAIL_PROVIDERS`, the providers the page offers (B112; default `microsoft`, so Gmail is shown only where
+`MAIL_PROVIDERS=microsoft,gmail`, e.g. for local testing).
 
-```sh
-MAIL_BACKEND=graph
-AZURE_TENANT_ID=...        # Entra ID → Overview → Tenant ID
-AZURE_CLIENT_ID=...        # the app registration's Application (client) ID
-AZURE_CLIENT_SECRET=...    # Certificates & secrets → the secret's Value (or AZURE_CERTIFICATE_PATH, not both)
-AZURE_MAILBOX=avex@simplyfly.aero   # sends from it and reads it
-```
+| | Gmail | Microsoft 365 |
+|---|---|---|
+| Address | the Gmail address (sends from it, reads it) | the mailbox, e.g. `avex@simplyfly.aero` |
+| IDs | none | Tenant ID (Entra ID → Overview), Client ID (the app registration's Application ID) |
+| Secret | the 16-letter app password (Google Account → Security → 2-Step Verification → App passwords) | the client secret's **Value** (Certificates & secrets) |
+| Folders to read | `[Gmail]/All Mail`, `[Gmail]/Spam` | `inbox`, `junkemail` |
 
-- The app needs the Microsoft Graph **Application** permissions `Mail.Send` and `Mail.Read` for that mailbox (PRD
-  §3 says how IT limits them to one mailbox). Plus-addressing must stay on in Exchange: replies go to
-  `mailbox+onb-<token>@…`.
-- Today the app is the one the Node backend uses and the mailbox is the one Node sends from (B109). Bounces of
-  Node's emails land there too; the reader stores only bounces of ours (B110).
-- The secret expires (at most 24 months). When it does, sign-in fails: emails stay queued and the Dashboard shows
-  inbox failures until the new secret is in `.env`. Nothing is lost.
-- The Gmail keys stay in `.env` beside these, so switching either way is `MAIL_BACKEND` plus "Folders to read".
+- Secrets are stored encrypted with `ENCRYPTION_KEYS` and never shown again: the page offers "Replace secret" only.
+  A database copied to a machine with other keys cannot read them, so that machine sends nothing.
+- The worker reads the provider in use at the start of every run: a switch or a new secret takes effect within a
+  minute, with no restart.
+- With no provider in use, a production server sends nothing and reads nothing (emails wait in the queue). In
+  development, no provider in use means File: emails are written to `MAIL_FILE_DIR`.
+- Microsoft 365: the app needs the Graph **Application** permissions `Mail.Send` and `Mail.Read`, and
+  plus-addressing must stay on (replies go to `mailbox+onb-<token>@…`). Today the app and the mailbox are the Node
+  backend's (B109); the reader stores only bounces of our emails (B110). The client secret expires (at most 24
+  months); when it does, emails wait and the Dashboard shows inbox failures until a new secret is entered.
 
-**Switching from Gmail to Microsoft 365** (on a server where migration `0011` has run):
-
-1. Stop `pyservices-worker` first (otherwise it reads the new folder names through Gmail).
-2. In `.env`: `MAIL_BACKEND=graph` and the `AZURE_*` keys. Leave `SMTP_*` / `MAIL_FROM_ADDRESS` as they are.
-3. Settings → "Folders to read" → `inbox`, `junkemail`.
-4. Restart `pyservices-api`, start `pyservices-worker`.
-5. Dashboard → the Inbox card shows a check within a minute; Replies → Inbox shows the two folders without failures.
-6. Send a reminder to the TEST airport and reply to it; the reply is matched to TEST.
-
-Replies may still arrive at the old Gmail `+onb-` addresses for a while: keep the Gmail account forwarding to the
-new mailbox for one request cycle (the token in the address still matches). **Switching back** is the same in
-reverse: stop the worker, `MAIL_BACKEND=smtp`, "Folders to read" back to `[Gmail]/All Mail`, `[Gmail]/Spam`, start.
+**Switching** (on a server where migration `0012` has run): Settings → Mail provider → fill in the provider's panel
+→ **Save** → **Use this provider** → confirm. Then send a reminder to the TEST airport and reply to it; the reply is
+matched to TEST. Both accounts stay saved, so switching back is **Use this provider** on the other panel. Replies may
+still arrive at the old address for a while: keep the old mailbox forwarding to the new one for one request cycle
+(the token in the address still matches).
 
 ### Start the app
 

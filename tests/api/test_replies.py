@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fakes import add_mail_account
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -455,13 +456,14 @@ def test_reprocess_errors(client: TestClient, admin: str, grant: Callable, data:
 # --- GET /inbox (§14.8) ---------------------------------------------------------------------------------------------
 
 
-def test_inbox(make_db_app: Callable[..., FastAPI], admin: str, data: Data) -> None:
-    client = TestClient(make_db_app(imap_username="desk@example.com"))  # the mailbox read now (B108)
+def test_inbox(make_db_app: Callable[..., FastAPI], admin: str, data: Data, crypto: Crypto) -> None:
+    add_mail_account(data.session, crypto, address="desk@example.com")  # the mailbox read now (B108, B111)
+    client = TestClient(make_db_app())
     for mailbox, folder, failures in (
         ("desk@example.com", "[Gmail]/Spam", 2),
         ("desk@example.com", "[Gmail]/All Mail", 0),
         ("old@example.com", "[Gmail]/All Mail", 4),  # an earlier mailbox: not listed
-        ("desk@example.com", "Archive", 1),  # no longer in inbox.folders: not listed
+        ("desk@example.com", "Archive", 1),  # no longer read: not listed
     ):
         data.session.add(
             OnboardingInboxState(

@@ -1,9 +1,10 @@
 """Inbox reader job (PRD API §23.4, B10): fetch phase (steps 1-6) and processing phase (step 7, §23.5).
 
-Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of ``inbox.folders``, through an
-``InboxSource`` (``core.inbox``, B108; IMAP: ``core.imap.ImapSource``, which holds steps 2-3's UIDVALIDITY / UID rules):
+Fetch phase (manual runs, or a folder is due per ``has_work``), per folder of the account in use (B111:
+``core.mail_accounts``; nothing is read when mail is written to files or not set up), through an ``InboxSource``
+(``core.inbox``, B108; IMAP: ``core.imap.ImapSource``, which holds steps 2-3's UIDVALIDITY / UID rules):
 
-1. its ``onboarding_inbox_state`` row (``mailbox`` = ``Settings.mailbox_address``), created on first use;
+1. its ``onboarding_inbox_state`` row (``mailbox`` = the account's address), created on first use;
 2-3. the new messages after the folder's bookmark ``read_cursor`` (NULL → the last 30 days), at most 500 per folder
    per run;
 4. headers; not relevant, or ``Message-ID`` already stored → only advance;
@@ -40,10 +41,10 @@ from sqlalchemy.orm import Session
 from pyservices.core import ai, clock, crypto
 from pyservices.core.config import Settings
 from pyservices.core.crypto import LIMIT_BODY
-from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.ids import new_id
 from pyservices.core.inbox import OVER_SIZE, InboxSource, InboxUnavailable, NewMessage, get_inbox_source
 from pyservices.core.jobs import JobContext
+from pyservices.core.mail_accounts import MailAccount, MailChoice, current_choice
 from pyservices.core.storage import SIZE_LIMITS, FileService, get_blob_store, sniff_content_type
 from pyservices.modules.onboarding.jobs import matching, parsing
 from pyservices.modules.onboarding.models import (
@@ -90,7 +91,7 @@ SUMMARY_KEYS = (
     "forwardRequestsFailed",
 )
 
-Connect = Callable[[Settings], InboxSource]
+Connect = Callable[[MailAccount], InboxSource]
 
 
 def error_name(exc: BaseException) -> str:
@@ -101,15 +102,18 @@ def error_name(exc: BaseException) -> str:
 # --- has_work (§23.1) and the fetch decision -------------------------------------------------------------------------
 
 
-def fetch_due(session: Session, mailbox: str | None, settings: Mapping[str, Any], now: datetime) -> bool:
-    """A folder of ``inbox.folders`` has no state row yet (B10), or its ``last_checked_at`` is NULL or older than
-    ``inbox.check_interval_minutes``."""
+def fetch_due(session: Session, choice: MailChoice, settings: Mapping[str, Any], now: datetime) -> bool:
+    """A folder of the account in use has no state row yet (B10), or its ``last_checked_at`` is NULL or older than
+    ``inbox.check_interval_minutes``. Never when nothing is read (files, not set up)."""
+    mailbox = choice.mailbox
+    if mailbox is None:
+        return False
     rows = {
         row.folder: row
         for row in session.scalars(select(OnboardingInboxState).where(OnboardingInboxState.mailbox == mailbox))
     }
     cutoff = now - timedelta(minutes=settings["inbox.check_interval_minutes"])
-    for folder in settings["inbox.folders"]:
+    for folder in choice.folders:
         row = rows.get(folder)
         if row is None or row.last_checked_at is None or row.last_checked_at < cutoff:
             return True
@@ -131,9 +135,10 @@ def replies_waiting(session: Session) -> bool:
     )
 
 
-def has_work(session: Session, *, mailbox: str | None) -> bool:
-    """§23.1 ``inbox_reader`` row (``mailbox`` = ``Settings.mailbox_address``)."""
-    return fetch_due(session, mailbox, load_settings(session), clock.utcnow()) or replies_waiting(session)
+def has_work(session: Session, *, settings: Settings) -> bool:
+    """§23.1 ``inbox_reader`` row; the mailbox and folders of the account in use (B111)."""
+    choice = current_choice(session, settings, decrypt=False)
+    return fetch_due(session, choice, load_settings(session), clock.utcnow()) or replies_waiting(session)
 
 
 # --- Message values (§23.4 step 5, DB §8.8) --------------------------------------------------------------------------
@@ -248,7 +253,7 @@ class InboxReader:
         self.session = ctx.session
         self.app_settings = settings
         self.connect = connect
-        self.mailbox = settings.mailbox_address
+        self.choice = MailChoice("not_set_up")
         self.summary = dict.fromkeys(SUMMARY_KEYS, 0)
         self.settings: dict[str, Any] = {}
         self.files: FileService | None = None
@@ -256,7 +261,8 @@ class InboxReader:
     def run(self) -> None:
         session = self.session
         self.settings = load_settings(session)  # read fresh at the start of every run (§23.1)
-        due = self.ctx.trigger == "manual" or fetch_due(session, self.mailbox, self.settings, clock.utcnow())
+        self.choice = current_choice(session, self.app_settings, decrypt=True)  # B111: no restart after a switch
+        due = self.ctx.trigger == "manual" or fetch_due(session, self.choice, self.settings, clock.utcnow())
         session.commit()
         if due:
             self.fetch()
@@ -275,22 +281,20 @@ class InboxReader:
         return self.files
 
     def fetch(self) -> None:
-        if self.mailbox is None:  # no mailbox to read (AZURE_MAILBOX, or IMAP_USERNAME / SMTP_USERNAME, not set)
-            key = self.app_settings.mailbox_address_keys
-            logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "key": key})
+        account = self.choice.account
+        if account is None:  # mail written to files, or not set up (B111): nothing to read
+            reason = self.choice.reason or "mail is written to files"
+            logger.warning("inbox_not_configured", extra={"requestId": self.ctx.run_id, "reason": reason})
             return
         source: InboxSource | None = None
         connect_error = None
         try:
-            source = self.connect(self.app_settings)
+            source = self.connect(account)
         except Exception as exc:  # every folder records it (step 6)
             connect_error = error_name(exc)
-            extra = {"requestId": self.ctx.run_id, "error": connect_error}
-            if isinstance(exc, ConfigMissing):
-                extra["key"] = str(exc)
-            logger.warning("inbox_connect_failed", extra=extra)
+            logger.warning("inbox_connect_failed", extra={"requestId": self.ctx.run_id, "error": connect_error})
         try:
-            for folder in self.settings["inbox.folders"]:
+            for folder in self.choice.folders:
                 state_id = self._state(folder)
                 self.summary["foldersChecked"] += 1
                 if source is None:
@@ -315,11 +319,11 @@ class InboxReader:
         """Step 1: the folder's state row (created with ``read_cursor = NULL`` on first use, B10)."""
         state = self.session.scalar(
             select(OnboardingInboxState).where(
-                OnboardingInboxState.mailbox == self.mailbox, OnboardingInboxState.folder == folder
+                OnboardingInboxState.mailbox == self.choice.mailbox, OnboardingInboxState.folder == folder
             )
         )
         if state is None:
-            state = OnboardingInboxState(id=new_id(), mailbox=self.mailbox, folder=folder)
+            state = OnboardingInboxState(id=new_id(), mailbox=self.choice.mailbox, folder=folder)
             self.session.add(state)
         self.session.commit()
         return state.id
@@ -421,7 +425,7 @@ class InboxReader:
         inbound = OnboardingInboundEmail(
             id=new_id(),
             received_via=via,
-            mailbox=self.mailbox,
+            mailbox=self.choice.mailbox,
             folder=folder,
             imap_uidvalidity=item.imap_uidvalidity,
             imap_uid=item.imap_uid,
@@ -566,7 +570,7 @@ class InboxReader:
         if not ids:
             return
         company = self.company or get_onboarding_settings()
-        own_address = self.app_settings.sender_address
+        own_address = self.choice.mailbox
         for inbound_id in ids:
             try:
                 outcome = forwarding.process_forward_request(

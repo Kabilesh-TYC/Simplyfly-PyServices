@@ -5,9 +5,16 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import httpx
+from pydantic import SecretStr
+from sqlalchemy.orm import Session
 
+from pyservices.core import clock
+from pyservices.core.crypto import Crypto
 from pyservices.core.graph import GraphAuth, GraphClient, GraphSource
+from pyservices.core.ids import new_id
+from pyservices.core.mail_accounts import DEFAULT_FOLDERS, MailAccount, encrypt_secret
 from pyservices.core.mailer import MailSendError, OutgoingEmail
+from pyservices.core.models.core import CoreMailAccount
 
 _HEADER_FETCH = r"\(RFC822\.SIZE BODY\.PEEK\[HEADER\.FIELDS \([^)]*\)\]\)"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -178,3 +185,52 @@ class FakeGraph:
 
     def source(self, mailbox: str = GRAPH_MAILBOX) -> GraphSource:
         return GraphSource(GraphClient(self.auth(), mailbox, 5, transport=self.transport))
+
+
+def mail_account(
+    provider: str = "gmail",
+    address: str = "desk@example.com",
+    secret: str | None = "abcdabcdabcdabcd",
+    folders: tuple[str, ...] | None = None,
+    tenant_id: str | None = None,
+    client_id: str | None = None,
+) -> MailAccount:
+    """A decrypted account (B111) for code that takes one; never a real credential."""
+    return MailAccount(
+        provider=provider,  # type: ignore[arg-type]
+        address=address,
+        folders=folders or DEFAULT_FOLDERS[provider],
+        secret=SecretStr(secret or ""),
+        tenant_id=tenant_id,
+        client_id=client_id,
+    )
+
+
+def add_mail_account(
+    session: Session,
+    cipher: Crypto,
+    provider: str = "gmail",
+    *,
+    address: str | None = "desk@example.com",
+    secret: str | None = "abcdabcdabcdabcd",
+    folders: list[str] | None = None,
+    tenant_id: str | None = None,
+    client_id: str | None = None,
+    active: bool = True,
+) -> CoreMailAccount:
+    """A ``core_mail_accounts`` row (B111), its secret encrypted with ``cipher``; in use unless ``active=False``."""
+    row = CoreMailAccount(
+        id=new_id(),
+        provider=provider,
+        address=address,
+        tenant_id=tenant_id,
+        client_id=client_id,
+        folders=folders or list(DEFAULT_FOLDERS[provider]),
+        active=active,
+    )
+    if secret is not None:
+        encrypt_secret(row, secret, cipher)
+        row.secret_set_at = clock.utcnow()
+    session.add(row)
+    session.flush()
+    return row

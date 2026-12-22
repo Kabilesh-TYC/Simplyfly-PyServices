@@ -15,6 +15,7 @@ from pyservices.modules.onboarding.routers import (
     history,
     imports,
     jobs,
+    mail_accounts,
     mailing,
     permissions,
     platform,
@@ -51,6 +52,7 @@ gated.include_router(replies.router)
 gated.include_router(jobs.router)
 gated.include_router(permissions.router)
 gated.include_router(settings.router)
+gated.include_router(mail_accounts.router)  # B111: mail provider on the Settings page
 gated.include_router(usage.router)
 gated.include_router(exports.router)
 gated.include_router(zoho_forms.router)  # §21a.2-§21a.4 (B73)

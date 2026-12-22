@@ -38,13 +38,14 @@ from pyservices.core.exceptions import (
     WrongState,
 )
 from pyservices.core.http import ApiRoute, CamelModel, Page, RequestModel, Uppercase
+from pyservices.core.mail_accounts import MailChoice
 from pyservices.core.validators import EmailAddress, validate_email_address
 from pyservices.main import create_app
-from pyservices.modules.onboarding.dev_router import onboarding_settings, submission_store
+from pyservices.modules.onboarding.dev_router import mail_choice, onboarding_settings, submission_store
 from pyservices.modules.onboarding.dev_submissions import SubmissionStore
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
-from .conftest import access_lines, make_settings
+from .conftest import LOCAL, access_lines, make_settings
 
 PREFIX = "/api/v1/test"
 ERROR_KEYS = ["error", "message", "code", "requestId"]
@@ -292,6 +293,7 @@ def test_dev_duplicate_recipient_422_holds_no_address(tmp_path) -> None:
     app = create_app(make_settings(environment="development", dev_api_key="dev-key-for-tests"))
     app.dependency_overrides[onboarding_settings] = lambda: OnboardingSettings(_env_file=None)
     app.dependency_overrides[submission_store] = lambda: SubmissionStore(root=tmp_path / "test-submissions")
+    app.dependency_overrides[mail_choice] = lambda: MailChoice("file")  # B111: no database
     response = TestClient(app).post(
         "/api/v1/onboarding/test-email",
         json={"variant": "link", "to": ["Dup.Person@example.org", "dup.person@example.org"]},
@@ -489,6 +491,16 @@ def test_every_response_has_request_id_and_no_store(client: TestClient) -> None:
         assert response.headers["Cache-Control"] == "no-store"
         assert response.headers["X-Request-ID"]
     assert len({r.headers["X-Request-ID"] for r in responses}) == len(responses)
+
+
+def test_every_route_uses_a_method_the_cors_rule_allows() -> None:
+    """A browser on the frontend's origin can call only GET, POST and PATCH (B111: a PUT route failed in the browser
+    with no test noticing). The dev routes and the accounts login are included."""
+    settings = make_settings(environment="development", dev_api_key="dev-key-for-tests", **LOCAL)
+    paths = create_app(settings).openapi()["paths"]
+    assert len(paths) > 50  # the whole API, not an empty schema
+    methods = {method.upper() for operations in paths.values() for method in operations}
+    assert methods <= {"GET", "POST", "PATCH"}
 
 
 def test_cors_for_a_different_frontend_origin(client: TestClient) -> None:

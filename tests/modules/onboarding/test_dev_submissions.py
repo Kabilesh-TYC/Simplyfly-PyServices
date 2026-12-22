@@ -9,9 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pyservices.core.config import Settings
+from pyservices.core.mail_accounts import MailChoice
 from pyservices.main import create_app
 from pyservices.modules.onboarding.dev_router import (
     MAX_SUBMISSION_BYTES,
+    mail_choice,
     onboarding_settings,
     submission_store,
 )
@@ -61,6 +63,7 @@ def make_client(tmp_path: Path, store: SubmissionStore, **settings) -> TestClien
     app = create_app(Settings(_env_file=None, **values))
     app.dependency_overrides[onboarding_settings] = lambda: OnboardingSettings(_env_file=None)
     app.dependency_overrides[submission_store] = lambda: store
+    app.dependency_overrides[mail_choice] = lambda: MailChoice("file")  # B111: no database
     return TestClient(app)
 
 

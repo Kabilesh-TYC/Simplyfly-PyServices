@@ -1,8 +1,9 @@
 """Outgoing mail: an SMTP sender (Gmail), a file writer for previews and tests (PRD API §24.3), and Microsoft Graph
 (``core/graph.py``, B108).
 
-Pick one with ``get_mailer(settings)`` based on ``MAIL_BACKEND``. The default is ``file``, so nothing
-is sent unless ``MAIL_BACKEND=smtp`` or ``graph`` is set explicitly.
+Pick one with ``get_mailer(choice, settings)`` from the mail provider in use (``core.mail_accounts``, B111): Gmail →
+``SmtpMailer``, Microsoft 365 → ``GraphMailer``, File (development only) → ``FileMailer``; when mail is not set up,
+a mailer whose every send raises ``MailerNotConfiguredError`` (the email waits, B31).
 
 Every message carries the caller's ``Message-ID`` exactly (B9: an email keeps one identity for its whole life).
 ``SmtpMailer`` makes **one** attempt with the step-by-step ``smtplib`` calls, so it knows the stage of a failure, and
@@ -22,15 +23,21 @@ from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
 from email.utils import formataddr, formatdate
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import SecretStr
 
 from pyservices.core.config import Settings
 
+if TYPE_CHECKING:
+    from pyservices.core.mail_accounts import MailChoice
+
 logger = logging.getLogger(__name__)
 
 FILE_BACKEND_FROM = "no-reply@localhost"
+SMTP_HOST = "smtp.gmail.com"  # B111: Gmail only, so the server is fixed
+SMTP_PORT = 587
+SMTP_TIMEOUT_SECONDS = 20
 
 SendStage = Literal["connect", "tls", "login", "mail_from", "rcpt", "data"]
 _ACCEPTED_RCPT = (250, 251)
@@ -163,20 +170,15 @@ def _refused(stage: SendStage, code: int, error_class: str) -> MailSendError:
 
 @dataclass
 class SmtpMailer:
-    host: str
-    port: int
-    username: str | None
-    password: SecretStr | None = field(repr=False)
+    username: str
+    password: SecretStr = field(repr=False)
     from_name: str
-    from_address: str | None
-    timeout: float = 20
+    host: str = SMTP_HOST
+    port: int = SMTP_PORT
+    timeout: float = SMTP_TIMEOUT_SECONDS
 
     def send(self, email: OutgoingEmail) -> str:
-        if not self.username or not self.password or not self.password.get_secret_value():
-            raise MailerNotConfiguredError(
-                "MAIL_BACKEND=smtp needs SMTP_USERNAME and SMTP_PASSWORD (a Gmail app password)."
-            )
-        from_address = self.from_address or self.username
+        from_address = self.username
         msg = build_message(email, self.from_name, from_address)
         addresses = [*email.to, *email.cc]
         failure = self._deliver(from_address, addresses, msg.as_bytes(policy=SMTP_POLICY))
@@ -250,21 +252,25 @@ class FileMailer:
         return email.message_id
 
 
-def get_mailer(settings: Settings) -> Mailer:
-    if settings.mail_backend == "graph":
+@dataclass(frozen=True)
+class NotSetUpMailer:
+    """Mail is not set up (no provider in use, details missing, the secret unreadable): nothing is sent."""
+
+    reason: str
+
+    def send(self, email: OutgoingEmail) -> str:
+        raise MailerNotConfiguredError(f"mail is not set up ({self.reason})")
+
+
+def get_mailer(choice: "MailChoice", settings: Settings) -> Mailer:
+    """The mailer for the provider in use (B111). ``choice`` must come from ``current_choice(..., decrypt=True)``."""
+    account = choice.account
+    if choice.kind == "file":
+        return FileMailer(directory=settings.mail_file_dir, from_name=settings.mail_from_name)
+    if account is None:
+        return NotSetUpMailer(choice.reason or "not decrypted")
+    if account.provider == "microsoft":
         from pyservices.core.graph import GraphMailer  # here: core.graph imports this module
 
-        return GraphMailer(settings)
-    if settings.mail_backend == "smtp":
-        return SmtpMailer(
-            host=settings.smtp_host,
-            port=settings.smtp_port,
-            username=settings.smtp_username,
-            password=settings.smtp_password,
-            from_name=settings.mail_from_name,
-            from_address=settings.sender_address,
-            timeout=settings.smtp_timeout_seconds,
-        )
-    return FileMailer(
-        directory=settings.mail_file_dir, from_name=settings.mail_from_name, from_address=settings.sender_address
-    )
+        return GraphMailer(account, settings.mail_from_name)
+    return SmtpMailer(username=account.address, password=account.secret, from_name=settings.mail_from_name)

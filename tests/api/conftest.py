@@ -71,6 +71,7 @@ def make_settings(**values: Any) -> Settings:
         "environment": "production",
         "public_base_url": "http://localhost:8000",
         "frontend_url": "http://localhost:5174",
+        "mail_providers": "microsoft,gmail",  # B112: the tests use both
     }
     return Settings(_env_file=None, **(defaults | values))
 

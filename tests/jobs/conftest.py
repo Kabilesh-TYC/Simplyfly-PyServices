@@ -13,7 +13,7 @@ import pytest
 from api.conftest import COMPANY
 from api.factory import Data
 from cryptography.fernet import Fernet
-from fakes import FakeImap, FakeMailer
+from fakes import FakeImap, FakeMailer, add_mail_account
 from sqlalchemy.orm import Session
 
 from pyservices.core import clock
@@ -21,12 +21,12 @@ from pyservices.core import crypto as crypto_module
 from pyservices.core.config import Settings
 from pyservices.core.crypto import Crypto
 from pyservices.core.jobs import queue_manual_run, run_job
-from pyservices.core.models.core import CoreJobRun
+from pyservices.core.models.core import CoreJobRun, CoreMailAccount
 from pyservices.modules.onboarding.jobs import inbox_reader, scheduler, sender
 
 NOW = datetime(2026, 10, 7, 6, 30, tzinfo=UTC)  # Wednesday 12:00 in Asia/Kolkata, inside the default window
 SENDER_ADDRESS = "desk@example.com"
-IMAP_PASSWORD = "test-imap-password"  # for tests only
+IMAP_PASSWORD = "testimappassword"  # for tests only: a Gmail app password is 16 letters
 ALL_MAIL = "[Gmail]/All Mail"
 SPAM = "[Gmail]/Spam"
 
@@ -66,12 +66,16 @@ def app_settings(tmp_path) -> Settings:
     return Settings(
         _env_file=None,
         public_base_url="https://pyservices.example.com",
-        mail_from_address=SENDER_ADDRESS,
         mail_file_dir=tmp_path / "mail",
-        imap_username=SENDER_ADDRESS,
-        imap_password=IMAP_PASSWORD,
+        mail_providers="microsoft,gmail",  # B112: the tests use both
         storage_local_dir=str(tmp_path / "storage"),
     )
+
+
+@pytest.fixture
+def account(db_session: Session, crypto: Crypto) -> CoreMailAccount:
+    """The mail account in use (B111): Gmail ``SENDER_ADDRESS`` with ``IMAP_PASSWORD``, reading All Mail and Spam."""
+    return add_mail_account(db_session, crypto, address=SENDER_ADDRESS, secret=IMAP_PASSWORD, folders=[ALL_MAIL, SPAM])
 
 
 @pytest.fixture
@@ -92,9 +96,11 @@ def run_scheduler(db_session: Session) -> Callable[[], CoreJobRun]:
 
 
 @pytest.fixture
-def run_sender(db_session: Session, mailer: FakeMailer, app_settings: Settings) -> Callable[..., CoreJobRun]:
+def run_sender(
+    db_session: Session, mailer: FakeMailer, app_settings: Settings, account: CoreMailAccount
+) -> Callable[..., CoreJobRun]:
     def run(with_mailer: Any = None) -> CoreJobRun:
-        fn = partial(sender.run, mailer=with_mailer or mailer, settings=app_settings)
+        fn = partial(sender.run, make_mailer=lambda choice, settings: with_mailer or mailer, settings=app_settings)
         return _run(db_session, "sender", fn)
 
     return run
@@ -111,7 +117,11 @@ def imap() -> FakeImap:
 
 @pytest.fixture
 def run_inbox(
-    db_session: Session, imap: FakeImap, app_settings: Settings, monkeypatch: pytest.MonkeyPatch
+    db_session: Session,
+    imap: FakeImap,
+    app_settings: Settings,
+    account: CoreMailAccount,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., CoreJobRun]:
     """Runs the inbox reader through the real ``open_imap``, whose ``imaplib.IMAP4_SSL`` is ``imap`` (``imap.opened``
     = the host, port and timeout used); ``manual=True`` queues and runs a manual run (always fetches)."""

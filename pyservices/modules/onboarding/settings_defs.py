@@ -246,14 +246,6 @@ ONBOARDING_SETTINGS: tuple[SettingDef, ...] = (
         max=1440,
     ),
     SettingDef(
-        "inbox.folders",
-        "string_list",
-        ["[Gmail]/All Mail", "[Gmail]/Spam"],
-        "mailing",
-        "Mailbox folders read for replies and bounces. Gmail: [Gmail]/All Mail, [Gmail]/Spam. Microsoft 365: inbox, "
-        "junkemail.",
-    ),
-    SettingDef(
         "ai.fallback_enabled",
         "bool",
         True,

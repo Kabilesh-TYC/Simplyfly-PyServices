@@ -25,7 +25,7 @@ password.
 
 import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,7 +39,8 @@ from pyservices.core.history import SYSTEM, ChangeRecorder
 from pyservices.core.http import is_lock_conflict
 from pyservices.core.ids import new_id
 from pyservices.core.jobs import JobContext
-from pyservices.core.mailer import Mailer, MailerNotConfiguredError, MailSendError, OutgoingEmail
+from pyservices.core.mail_accounts import MailChoice, current_choice
+from pyservices.core.mailer import Mailer, MailerNotConfiguredError, MailSendError, OutgoingEmail, get_mailer
 from pyservices.core.templates import EMAIL_SIZE_BUDGET_BYTES, html_size_bytes
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
@@ -65,6 +66,7 @@ MAX_ATTEMPTS = 3
 # B31: failures before the server took any recipient are not the email's fault: requeued without using an attempt.
 NOT_THE_EMAILS_FAULT = ("connect", "tls", "login", "mail_from")
 MAILER_NOT_CONFIGURED = "mailer not configured"
+MailerFactory = Callable[[MailChoice, Settings], Mailer]
 SUMMARY_KEYS = (
     "sent",
     "failed",
@@ -243,14 +245,25 @@ def _fail(email: OnboardingEmail, now: datetime, error: str) -> None:
 class Sender:
     """One run of the sender job."""
 
-    def __init__(self, ctx: JobContext, mailer: Mailer, settings: Settings) -> None:
+    def __init__(self, ctx: JobContext, settings: Settings, make_mailer: MailerFactory) -> None:
         self.ctx = ctx
         self.session = ctx.session
-        self.mailer = mailer
         self.app_settings = settings
+        self.make_mailer = make_mailer
         self.summary = dict.fromkeys(SUMMARY_KEYS, 0)
 
     def run(self) -> None:
+        # B111: the provider in use is read at the start of every run, so a switch needs no restart.
+        self.choice = current_choice(self.session, self.app_settings, decrypt=True)
+        self.mailer = self.make_mailer(self.choice, self.app_settings)
+        try:
+            self._run()
+        finally:
+            close = getattr(self.mailer, "close", None)  # GraphMailer keeps an HTTP connection for the run
+            if close is not None:
+                close()
+
+    def _run(self) -> None:
         session = self.session
         self.summary["stuckToUnknown"] = mark_stuck(session, clock.utcnow())
         settings = mailing_service.load_settings(session)  # read fresh at the start of every run (§23.1)
@@ -364,7 +377,7 @@ class Sender:
         # f. Render. The reply address not configured is not the email's fault (B31).
         reply_to = None
         with contextlib.suppress(MailerNotConfiguredError):
-            reply_to = email_service.reply_address(self.app_settings, reply_token)
+            reply_to = email_service.reply_address(self.choice, reply_token)
         if reply_to is None:
             self._not_the_emails_fault(email_id, before, MAILER_NOT_CONFIGURED, error="MailerNotConfiguredError")
         render_error = None
@@ -529,6 +542,8 @@ class Sender:
         return requeued
 
 
-def run(ctx: JobContext, *, mailer: Mailer, settings: Settings) -> None:
-    """The sender job (§23.3); ``settings`` = the app settings (``PUBLIC_BASE_URL``, the sender address)."""
-    Sender(ctx, mailer, settings).run()
+def run(ctx: JobContext, *, settings: Settings, make_mailer: MailerFactory = get_mailer) -> None:
+    """The sender job (§23.3); ``settings`` = the app settings (``PUBLIC_BASE_URL``, ``MAIL_FROM_NAME``). The mailer
+    and the sender address come from the provider in use (``core.mail_accounts``, B111); ``make_mailer`` builds the
+    mailer for it (tests pass their own)."""
+    Sender(ctx, settings, make_mailer).run()

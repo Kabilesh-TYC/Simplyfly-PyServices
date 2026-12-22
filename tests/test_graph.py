@@ -1,9 +1,8 @@
-"""Microsoft Graph sending (PRD Graph mail §5, §11.3, B108, B109): the token (secret and certificate), its cache, the
+"""Microsoft Graph sending (PRD Graph mail §5, §11.3, B108, B109, B111): the token (client secret), its cache, the
 MIME posted to ``sendMail``, every failure row of §5.3, and no secret in an exception or a log record. Offline:
 every request goes to an ``httpx.MockTransport``."""
 
 import base64
-import datetime as dt
 import json
 import logging
 from email import message_from_bytes
@@ -12,27 +11,15 @@ from email.utils import parseaddr
 from urllib.parse import parse_qs
 
 import httpx
-import jwt
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
-from fakes import GRAPH_CLIENT, GRAPH_MAILBOX, GRAPH_SECRET, GRAPH_TENANT, GRAPH_TOKEN, FakeGraph
+from fakes import GRAPH_CLIENT, GRAPH_MAILBOX, GRAPH_SECRET, GRAPH_TENANT, GRAPH_TOKEN, FakeGraph, mail_account
 
 from pyservices.core import graph
-from pyservices.core.config import Settings, check_settings
-from pyservices.core.exceptions import ConfigMissing
-from pyservices.core.graph import (
-    GraphAuthError,
-    GraphMailer,
-    GraphRequestError,
-    GraphSource,
-    get_graph_auth,
-    load_certificate,
-)
+from pyservices.core.config import Settings
+from pyservices.core.graph import GraphAuthError, GraphMailer, GraphRequestError, GraphSource, get_graph_auth
 from pyservices.core.inbox import OVER_SIZE, InboxUnavailable, get_inbox_source
-from pyservices.core.mailer import MailerNotConfiguredError, MailSendError, OutgoingEmail, get_mailer
+from pyservices.core.mail_accounts import MailAccount, MailChoice
+from pyservices.core.mailer import MailSendError, OutgoingEmail, get_mailer
 
 SECRET, TOKEN, MAILBOX, TENANT, CLIENT = GRAPH_SECRET, GRAPH_TOKEN, GRAPH_MAILBOX, GRAPH_TENANT, GRAPH_CLIENT
 EMAIL = OutgoingEmail(
@@ -53,21 +40,13 @@ def _fresh_auth_cache():
     graph._auths.clear()
 
 
-def _settings(**overrides) -> Settings:
-    values = {
-        "mail_backend": "graph",
-        "azure_tenant_id": TENANT,
-        "azure_client_id": CLIENT,
-        "azure_client_secret": SECRET,
-        "azure_mailbox": MAILBOX,
-        "mail_from_address": "gmail-sender@gmail.test",
-        "smtp_username": "gmail-sender@gmail.test",
-    }
-    return Settings(_env_file=None, **(values | overrides))
+def _account(**overrides) -> MailAccount:
+    values = {"address": MAILBOX, "secret": SECRET, "tenant_id": TENANT, "client_id": CLIENT}
+    return mail_account("microsoft", **(values | overrides))
 
 
-def _mailer(fake: FakeGraph, settings: Settings | None = None) -> GraphMailer:
-    return GraphMailer(settings or _settings(), auth=fake.auth(), transport=fake.transport)
+def _mailer(fake: FakeGraph) -> GraphMailer:
+    return GraphMailer(_account(), "SIMPLYFLY.AERO", auth=fake.auth(), transport=fake.transport)
 
 
 def _form(request: httpx.Request) -> dict[str, str]:
@@ -77,33 +56,16 @@ def _form(request: httpx.Request) -> dict[str, str]:
 # --- Settings ------------------------------------------------------------------------------------------------------
 
 
-def test_graph_mode_uses_the_azure_mailbox_for_sending_and_reading():
-    settings = _settings()
-    assert settings.sender_address == MAILBOX  # MAIL_FROM_ADDRESS stays Gmail's (B109)
-    assert settings.mailbox_address == MAILBOX
-    assert settings.sender_address_keys == "AZURE_MAILBOX"
-    gmail = _settings(mail_backend="smtp")
-    assert gmail.sender_address == "gmail-sender@gmail.test"
-    assert gmail.mailbox_address == "gmail-sender@gmail.test"
-
-
-def test_check_settings_refuses_a_secret_and_a_certificate_together(tmp_path):
-    with pytest.raises(ValueError, match="AZURE_CLIENT_SECRET and AZURE_CERTIFICATE_PATH") as info:
-        check_settings(_settings(azure_certificate_path=tmp_path / "cert.pem"))
-    assert SECRET not in str(info.value)
-    check_settings(_settings())  # one credential is fine
-
-
-def test_get_mailer_returns_the_graph_mailer():
-    assert isinstance(get_mailer(_settings()), GraphMailer)
+def test_get_mailer_returns_the_graph_mailer_for_a_microsoft_account():
+    choice = MailChoice("account", provider="microsoft", address=MAILBOX, account=_account())
+    mailer = get_mailer(choice, Settings(_env_file=None))
+    assert isinstance(mailer, GraphMailer) and mailer.account.address == MAILBOX
 
 
 def test_get_inbox_source_returns_the_graph_source():
-    source = get_inbox_source(_settings())
+    source = get_inbox_source(_account())
     assert isinstance(source, GraphSource) and source.received_via == "graph"
     source.close()
-    with pytest.raises(ConfigMissing, match="AZURE_TENANT_ID"):
-        get_inbox_source(_settings(azure_client_secret=""))
 
 
 # --- Token ---------------------------------------------------------------------------------------------------------
@@ -142,56 +104,6 @@ def test_token_renewed_five_minutes_before_expiry_and_after_forget(monkeypatch):
     assert len(fake.token_requests) == 3
 
 
-def _cert_file(tmp_path, key_first: bool = True):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PyServices test")])
-    now = dt.datetime.now(dt.UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(1)
-        .not_valid_before(now)
-        .not_valid_after(now + dt.timedelta(days=1))
-        .sign(key, hashes.SHA256())
-    )
-    key_pem = key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    )
-    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
-    path = tmp_path / "graph.pem"
-    path.write_bytes(key_pem + cert_pem if key_first else cert_pem + key_pem)
-    return path, key, cert
-
-
-@pytest.mark.parametrize("key_first", [True, False])
-def test_certificate_assertion(tmp_path, key_first):
-    path, key, cert = _cert_file(tmp_path, key_first)
-    fake = FakeGraph()
-    auth = fake.auth(load_certificate(path))
-    assert auth.token() == TOKEN
-    form = _form(fake.token_requests[0])
-    assert form["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-    assert "client_secret" not in form
-    assertion = form["client_assertion"]
-    token_url = f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token"
-    claims = jwt.decode(assertion, key.public_key(), algorithms=["RS256"], audience=token_url)
-    assert claims["iss"] == claims["sub"] == CLIENT
-    assert claims["exp"] - claims["iat"] == 600 and claims["nbf"] == claims["iat"] and claims["jti"]
-    thumbprint = base64.urlsafe_b64encode(cert.fingerprint(hashes.SHA256())).rstrip(b"=").decode()
-    assert jwt.get_unverified_header(assertion)["x5t#S256"] == thumbprint
-
-
-def test_unreadable_certificate_names_the_key_only(tmp_path):
-    path = tmp_path / "bad.pem"
-    path.write_text("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n")
-    for candidate in (path, tmp_path / "missing.pem"):
-        with pytest.raises(MailerNotConfiguredError, match="AZURE_CERTIFICATE_PATH") as info:
-            load_certificate(candidate)
-        assert info.value.__context__ is None
-
-
 @pytest.mark.parametrize(
     ("answer", "kind", "status"),
     [
@@ -211,15 +123,11 @@ def test_token_failures(answer, kind, status):
     assert info.value.__context__ is None
 
 
-def test_get_graph_auth_is_shared_and_needs_its_keys(tmp_path):
-    settings = _settings()
-    assert get_graph_auth(settings) is get_graph_auth(_settings())
-    for missing in ("azure_tenant_id", "azure_client_id", "azure_client_secret"):
-        with pytest.raises(MailerNotConfiguredError, match="AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_MAILBOX"):
-            get_graph_auth(_settings(**{missing: ""}))
-    path, _, _ = _cert_file(tmp_path)
-    auth = get_graph_auth(_settings(azure_client_secret=None, azure_certificate_path=path))
-    assert isinstance(auth._credential, graph.Certificate)
+def test_get_graph_auth_is_shared_per_tenant_client_and_secret():
+    auth = get_graph_auth(_account())
+    assert get_graph_auth(_account()) is auth
+    assert get_graph_auth(_account(secret="a-new-secret-from-IT")) is not auth  # a new secret: a new token at once
+    assert SECRET not in repr(auth)
 
 
 # --- Sending -------------------------------------------------------------------------------------------------------
@@ -240,16 +148,6 @@ def test_send_posts_our_mime_from_the_mailbox():
     assert msg["Reply-To"] == EMAIL.reply_to
     assert msg["To"] == "one@airport.test" and msg["Cc"] == "cc@Example.test"
     assert msg.get_body(("plain",)).get_content().strip() == "Hello"
-
-
-def test_send_needs_a_mailbox():
-    with pytest.raises(MailerNotConfiguredError, match="AZURE_MAILBOX"):
-        _mailer(FakeGraph(), _settings(azure_mailbox="")).send(EMAIL)
-
-
-def test_send_without_keys_is_not_configured():
-    with pytest.raises(MailerNotConfiguredError):
-        GraphMailer(_settings(azure_client_secret="")).send(EMAIL)
 
 
 def _raise(exc_class):

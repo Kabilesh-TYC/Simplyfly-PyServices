@@ -137,6 +137,22 @@ def test_check_settings_accepts_valid_keys(monkeypatch):
     check_settings(settings)
 
 
+@pytest.mark.parametrize("value", ["microsoft", "gmail", " Microsoft , gmail "])
+def test_mail_providers_accepted(monkeypatch, value):
+    """B112: the providers this server offers; the default is Microsoft 365 alone."""
+    _without_db_keys(monkeypatch)
+    check_settings(Settings(_env_file=None, mail_providers=value))
+    assert Settings(_env_file=None).offered_mail_providers == ("microsoft",)
+    assert Settings(_env_file=None, mail_providers="microsoft,gmail").offered_mail_providers == ("microsoft", "gmail")
+
+
+@pytest.mark.parametrize("value", ["", " , ", "outlook", "microsoft,smtp"])
+def test_mail_providers_malformed(monkeypatch, value):
+    _without_db_keys(monkeypatch)
+    with pytest.raises(ValueError, match="^MAIL_PROVIDERS is malformed$"):
+        check_settings(Settings(_env_file=None, mail_providers=value))
+
+
 def test_check_settings_accepts_hmac_id_of_20_characters(monkeypatch):
     _without_db_keys(monkeypatch)
     check_settings(Settings(_env_file=None, hmac_keys=f"{'h' * 19}2:{HMAC_KEY},h1:{HMAC_KEY}"))

@@ -55,7 +55,7 @@ def _newest(session: Session, *conditions: object) -> CoreJobRun | None:
 
 @router.get("/jobs", response_model=JobList)
 def list_jobs(session: DbSession, user: Superadmin, users: Users) -> JobList:
-    """The six jobs (``core.jobs.JOBS``): the newest run that is not waiting, the next scheduled run (null for a job
+    """The seven jobs (``core.jobs.JOBS``): the newest run that is not waiting, the next scheduled run (null for a job
     not in the worker's registry, B30) and the queued manual run."""
     from pyservices import worker
 
@@ -122,7 +122,7 @@ def get_run(run_id: PathId, session: DbSession, user: Superadmin, users: Users) 
 def run_now(
     job: str, request: Request, session: DbSession, user: Superadmin, body: JobRunRequest | None = None
 ) -> JobQueued:
-    """Queues a manual run (``queue_manual_run``, DB §10.12) for any of the six jobs; unknown job → 404."""
+    """Queues a manual run (``queue_manual_run``, DB §10.12) for any of the seven jobs; unknown job → 404."""
     if job not in JOBS:
         raise NotFound("job not found")
     run, created = queue_manual_run(session, MODULE, job, request.state.actor.user_id)

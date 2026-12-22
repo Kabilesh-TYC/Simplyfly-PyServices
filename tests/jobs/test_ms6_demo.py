@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from pyservices.core.config import Settings
-from pyservices.core.mailer import get_mailer
+from pyservices.core.mailer import FileMailer
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
     OnboardingAnswerSet,
@@ -35,7 +35,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingEmail,
 )
 
-from .conftest import ALL_MAIL, NOW
+from .conftest import ALL_MAIL, NOW, SENDER_ADDRESS
 
 FIXTURE = Path(__file__).parent / "replies" / "reply_demo.eml"
 BASE = "/api/v1/onboarding"
@@ -77,7 +77,7 @@ def test_ms6_demo(
     # A new cycle now (§9.6): the request goes out to the file mailbox (MS4) and the reply comes back (MS5).
     started = client.post(f"{BASE}/airports/{airport.id}/cycles", json={"reason": "Revalidate"}, headers=bearer(boss))
     assert started.status_code == 202, started.text
-    mailer = get_mailer(app_settings)
+    mailer = FileMailer(directory=app_settings.mail_file_dir, from_address=SENDER_ADDRESS)
     assert run_sender(mailer).summary["sent"] == 1
     request = db_session.get(OnboardingEmail, started.json()["emailId"])
     sent = message_from_bytes(mailer.path_for(request.message_id).read_bytes(), policy=default_policy)

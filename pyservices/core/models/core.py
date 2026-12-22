@@ -1,4 +1,4 @@
-"""The 11 ``core_*`` models (PRD database §7). They mirror the DDL column for column, constraint for constraint.
+"""The 12 ``core_*`` models (PRD database §7). They mirror the DDL column for column, constraint for constraint.
 
 ``created_at`` / ``updated_at`` come from ``clock.utcnow()`` (§6, B16); the DDL defaults are only a fallback.
 Generated columns are never written by the application.
@@ -250,7 +250,8 @@ class CoreJobRun(Base):
         Index("ix_core_job_runs_module_job_created", "module", "job", "created_at"),
         Index("ix_core_job_runs_status", "status"),
         Check(
-            "job IN ('scheduler','sender','inbox_reader','bank_validation','retention_cleanup','reencryption')",
+            "job IN ('scheduler','sender','inbox_reader','bank_validation','retention_cleanup','reencryption',"
+            "'mail_check')",
             "ck_cjr_job",
         ),
         Check("run_trigger IN ('schedule','manual')", "ck_cjr_trigger"),
@@ -284,3 +285,41 @@ class CoreSuperadmin(StandardColumns, Base):
     admin_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False)
     reason: Mapped[str] = mapped_column(String(500), nullable=False)
+
+
+class CoreMailAccount(StandardColumns, Base):
+    """B111 (migration 0012): a mail provider's account, entered on the Settings page. One row per provider; at most
+    one in use (``active_marker``). ``secret_enc`` is the Gmail app password or the Microsoft client secret, encrypted
+    with ``ENCRYPTION_KEYS`` (``enc_key_id``); it is never returned, logged or recorded in history. ``folders``: the
+    folders the inbox reader reads. ``check_requested_*`` / ``last_check_*`` belong to the ``mail_check`` job."""
+
+    __tablename__ = "core_mail_accounts"
+    __table_args__ = (
+        UniqueConstraint("provider", name="uq_core_mail_accounts_provider"),
+        UniqueConstraint("active_marker", name="uq_core_mail_accounts_one_active"),
+        Check("provider IN ('gmail','microsoft')", "ck_cma_provider"),
+        Check("(secret_enc IS NULL) = (enc_key_id IS NULL)", "ck_cma_secret_key"),
+        Check("(secret_enc IS NULL) = (secret_set_at IS NULL)", "ck_cma_secret_set"),
+        Check("provider = 'microsoft' OR (tenant_id IS NULL AND client_id IS NULL)", "ck_cma_ids"),
+        Check("(last_check_at IS NULL) = (last_check_ok IS NULL)", "ck_cma_check_ok"),
+    )
+
+    id: Mapped[str] = mapped_column(Id(), primary_key=True)
+    provider: Mapped[str] = mapped_column(Code(20), nullable=False)
+    address: Mapped[str | None] = mapped_column(Ascii(254), nullable=True)
+    tenant_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    client_id: Mapped[str | None] = mapped_column(Id(), nullable=True)
+    secret_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(1024), nullable=True)
+    enc_key_id: Mapped[str | None] = mapped_column(Ascii(20), nullable=True)
+    secret_set_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    secret_set_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    folders: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("0"), default=False)
+    active_marker: Mapped[int | None] = mapped_column(
+        mysql.TINYINT, Computed("IF(active = 1, 1, NULL)", persisted=True), nullable=True
+    )
+    check_requested_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    check_requested_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_check_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    last_check_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_check_error: Mapped[str | None] = mapped_column(String(200), nullable=True)

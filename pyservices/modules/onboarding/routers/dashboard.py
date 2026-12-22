@@ -10,6 +10,7 @@ from pyservices.core.auth import NodeAdmins, require
 from pyservices.core.db import DbSession
 from pyservices.core.errors import Utf8JSONResponse
 from pyservices.core.http import ApiRoute
+from pyservices.core.mail_accounts import current_choice
 from pyservices.core.permissions import AuthUser
 from pyservices.modules.onboarding.routers.airports import has_permission
 from pyservices.modules.onboarding.schemas.common import LocalDate
@@ -28,11 +29,13 @@ def get_dashboard(
     user: Annotated[AuthUser, Depends(require("view"))],
 ) -> Dashboard:
     superadmin = user.role == "superadmin"  # a confirmed superadmin (§3.2)
+    mail = current_choice(session, request.app.state.settings, decrypt=False)
     return service.dashboard(
         session,
         load_settings(session),
         clock.utcnow(),
-        mailbox=request.app.state.settings.mailbox_address,
+        mailbox=mail.mailbox,
+        folders=mail.folders,
         with_jobs=superadmin,
         live_admins=node_admins.list_live() if superadmin else None,
         with_ai_spend=has_permission(request, session, user, "ai_spend.view"),

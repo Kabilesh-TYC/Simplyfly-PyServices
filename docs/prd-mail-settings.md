@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 1.0 · 2026-12-22 |
-| Status | Draft for review. Nothing built. |
+| Version | 1.1 · 2026-12-22 (v1.1: `MAIL_PROVIDERS`, §16; B112) |
+| Status | Backend built (§13.1 step 1, not committed yet). Frontend and the live check not built. |
 | Scope | A superadmin chooses the mail provider (Gmail or Microsoft 365, plus File in development) and enters its credentials on the Settings page. The credentials are stored encrypted in the database; the worker picks up a change without a restart. One migration (`0012`). |
 | Decision | **B111** (`decisions.md`). |
 | Builds on | [`prd-microsoft-graph-mail.md`](prd-microsoft-graph-mail.md) (B108, B109, B110). Its mailers, inbox sources, error mapping, bookmarks and bounce rule are unchanged; only **where the choice and the credentials come from** changes. |
@@ -147,8 +147,8 @@ the Settings page shows it).
   `GET` with the same `Crypto`, which decrypts in memory and discards the value). This is also the guard against a
   laptop holding a copy of the production database: without production's keys it cannot send as production.
 - Gmail app password: spaces are removed (Google shows it in groups of four); it must then be 16 letters `a–z`
-  (any case). Microsoft client secret: 1–500 characters, no spaces or line breaks at either end; otherwise taken
-  as typed.
+  (any case). Microsoft client secret: 1–500 characters, taken as typed. Like every request string (API §3.1),
+  both are trimmed at either end before these checks.
 
 ---
 
@@ -204,7 +204,7 @@ removed. Each user reads `current_choice` instead:
 | `jobs/sender.py` | At the start of each run: `choice = current_choice(session, settings, decrypt=True)`, `mailer = get_mailer(choice, settings)`, kept for the run. The reply address (`services/emails.py: reply_address`) takes the choice's address (File: `FILE_BACKEND_FROM`, as today). `not_set_up` → `mailer not configured` (unchanged text and handling). Tests inject a mailer factory, as today they inject the mailer. |
 | `jobs/inbox_reader.py` | At the start of each run: the choice gives the mailbox (state rows), the folders (replacing `self.settings["inbox.folders"]`) and the source. `file` / `not_set_up` → log `inbox_not_configured` with the reason (no address, no key name) and read nothing; processing of stored replies still runs, as today when no mailbox is set. The forward exclusion uses the choice's address. Tests keep their `connect` injection. |
 | `services/dashboard.py: _inbox`, `services/replies.py: inbox_folders` (`GET /inbox`) | The current mailbox and folders come from the choice (`decrypt=False`) instead of `Settings.mailbox_address` and `inbox.folders`. |
-| `dev_router.py` (`POST /test-email`) | Builds its mailer from the choice; `backend` becomes `Literal["file", "gmail", "microsoft"]`; `not_set_up` → 409 with the reason. |
+| `dev_router.py` (`POST /test-email`) | Builds its mailer from the choice (a `mail_choice` dependency, so its tests need no database); `backend` becomes `Literal["file", "gmail", "microsoft"]`; `not_set_up` → 503 with the reason, as a missing Gmail key answered before. |
 | `settings_defs.py` | `inbox.folders` is removed from the catalogue (§3.2 moved its value). |
 
 A run that started before a switch finishes on the account it started with. The next run uses the new one. The
@@ -244,7 +244,10 @@ Errors follow API §1 (`{"error","message","code"?,"details"?}`). Changes are re
 }
 ```
 
-### 7.2 `PUT /mail-accounts/{provider}`
+### 7.2 `PATCH /mail-accounts/{provider}`
+
+(PATCH, not PUT: the API's CORS rule allows GET, POST and PATCH only, as `PATCH /settings`, which also creates or
+updates.)
 
 `provider` ∈ `gmail`, `microsoft` (else 404). Creates the row or updates it.
 
@@ -288,7 +291,8 @@ Answer: the `GET` body.
 
 Sets `check_requested_at` / `check_requested_by` on the row (404 `not_found` when there is no row; 422
 `mail_account_incomplete` when it is not complete). Answers **202** with the `GET` body; the result appears in
-`check` within about 15 seconds (§8). Requesting again while a check is pending changes nothing. Not recorded in
+`check` within about 15 seconds (§8). Requesting again while a check is pending restarts its time (the page
+waits a minute for the worker, then says it has not run; a new request waits again). Not recorded in
 history (it changes no business data), and `lock_version` does not move.
 
 ---
@@ -407,12 +411,12 @@ request cycle after a switch.
 
 ### 13.1 Commits
 
-1. **Backend: storage and reading.** Migration `0012`, `CoreMailAccount`, `core/mail_accounts.py`, the config and
-   certificate removal (§10), the jobs and services of §6, the re-encryption job, `GET` / `PUT` / `POST in-use`
-   (§7.1–7.3), history (§11), `.env.example` and `README.md`.
-2. **Backend: the check.** `mail_check` job (§8) and `POST /mail-accounts/{provider}/check` (§7.4).
-3. **Frontend:** the Mail provider card (§9), the Mailing card without "Folders to read", labels.
-4. **Live check** (dummy airports only): save the avex account from the page, test, use it, send to the TEST
+1. **Backend.** Migration `0012`, `CoreMailAccount`, `core/mail_accounts.py`, the config and certificate removal
+   (§10), the jobs and services of §6, the re-encryption job, the four endpoints (§7), history (§11), the
+   `mail_check` job (§8), `.env.example` and `README.md`. (Planned as two commits; one, because migration `0012`
+   adds `mail_check` to `ck_cjr_job`, and the job lists, the registry and that CHECK must agree, a test holds.)
+2. **Frontend:** the Mail provider card (§9), the Mailing card without "Folders to read", labels.
+3. **Live check** (dummy airports only): save the avex account from the page, test, use it, send to the TEST
    airport, reply, see it matched; switch to Gmail and back and see both resume.
 
 ### 13.2 Tests (all offline)
@@ -422,7 +426,7 @@ request cycle after a switch.
   key) → `not_set_up`; `file` never from a row.
 - Secrets: never in any API answer (assert on the raw JSON of every endpoint), never in history rows, never in log
   records (caplog over a save, a switch, a send and a check); Gmail app password normalisation; the 500-byte limit.
-- API: permissions (admin with every permission → 403, unconfirmed superadmin → 403); `PUT` create / update /
+- API: permissions (admin with every permission → 403, unconfirmed superadmin → 403); `PATCH` create / update /
   stale / keep-secret / clear-check-on-new-secret / in-use must stay complete; `in-use` incomplete, file outside
   development, same provider, the one-active constraint.
 - Sender and inbox reader: a switch between two runs changes the mailer and the mailbox; `not_set_up` keeps emails
@@ -455,3 +459,32 @@ request cycle after a switch.
 | M4 | First deployment leaves production without mail until the details are entered. | §12 "First deployment"; emails wait, nothing is lost. |
 | M5 | The shared Microsoft secret (B109) expires or is renewed by IT. | Enter the new secret on the page (§12 step 1–2), no server access; Node's `.env` still needs its own update. |
 | M6 | The check passes but sending fails (`Mail.Send` missing on a future app). | §8.2 says so on the page; the first send fails with `send login`-type errors and the email waits (B31). |
+
+---
+
+## 16. Changes in v1.1: the providers a server offers (B112)
+
+The client needs Microsoft 365; Gmail is for local testing. A server shows Gmail only when told to.
+
+- **`MAIL_PROVIDERS`** (`.env`, `Settings.mail_providers`): the providers offered, comma-separated, in the order the
+  page shows them; default `microsoft`. `check_settings` refuses an empty list or a name other than `gmail` /
+  `microsoft` ("MAIL_PROVIDERS is malformed"). It is a deployment choice, not a credential, so §1's "no mail keys in
+  `.env`" still holds for everything else.
+- **API (§7):** `GET /mail-accounts` lists only the offered providers, in that order. `PATCH`, `POST in-use` and
+  `POST check` for a provider not offered → 422 `provider_not_offered`.
+- **Choice (§5):** a row in use whose provider is not offered → `not_set_up`, reason "provider not offered". Nothing
+  is sent or read; queued emails wait. When an offered provider is put in use, the queue goes out through it: the
+  sender reads the provider at the start of every run and builds each email's From and reply address at send time
+  (user, 2026-12-22: "if we select the provider, all the queued mails also must be sent via the selected provider").
+- **Page (§9):** the Gmail | Microsoft 365 switch shows only when more than one provider is offered; with one, the
+  card is that provider's form. The not-set-up alert names the reason in plain words.
+- **One Save (user, 2026-12-22):** the panel's Save saves the details and puts the provider in use (one confirmation:
+  "Save and use Microsoft 365?" with the address mail will come from, the queue included); the separate "Use this
+  provider" button of §9 is gone. Save is also enabled with nothing changed while a complete account is not in use,
+  and then only puts it in use. An account still incomplete after the save is kept but not put in use. `PATCH
+  /mail-accounts/{provider}` takes `use: true` (default false): after the save, in the same transaction, the account
+  is put in use when it is ready (`not_ready` empty: complete and its secret readable), else it is just saved. One
+  request, so a save and its switch never split. `POST in-use` stays for API callers. Test connection stays its own
+  button.
+- Rejected: hiding Gmail in the frontend only (`VITE_` key): the API would still accept it; keeping a dropped
+  provider sending until switched (user: mail follows the selected provider).

@@ -17,8 +17,12 @@ from pyservices.modules.onboarding.settings_defs import MODULE, ONBOARDING_SETTI
 ADMIN = Actor(type="admin", user_id="admin-7", role="superadmin")
 DEFAULTS = {definition.key: definition.default for definition in ONBOARDING_SETTINGS}
 PRD = Path(__file__).resolve().parents[2] / "docs" / "prd-database.md"
-# Rows a later PRD changes without editing the database PRD (B108: the Graph mail PRD §9 rewords inbox.folders).
+# Rows a later PRD changes without editing the database PRD (B108: the Graph mail PRD §9 rewords inbox.folders;
+# B111: the mail settings PRD §6 removes it from the catalogue).
 GRAPH_PRD = PRD.with_name("prd-microsoft-graph-mail.md")
+MAIL_SETTINGS_PRD = PRD.with_name("prd-mail-settings.md")
+# No catalogue key is a string_list since B111; the type is still checked, on a key of its own.
+LIST_DEF = SettingDef("test.list", "string_list", [], "mailing", "A list for the type check.")
 
 
 def _superseded_descriptions() -> dict[str, str]:
@@ -26,6 +30,13 @@ def _superseded_descriptions() -> dict[str, str]:
     "<text>" ..."."""
     pattern = re.compile(r'^\| `[^`]*settings_defs\.py` \| `([a-z_]+\.[a-z_]+)` description: "([^"]+)"', re.MULTILINE)
     return dict(pattern.findall(GRAPH_PRD.read_text(encoding="utf-8")))
+
+
+def _removed_keys() -> set[str]:
+    """Every change-table row of the mail settings PRD that removes a setting: "| `settings_defs.py` | `<key>` is
+    removed from the catalogue ..."."""
+    pattern = re.compile(r"^\| `[^`]*settings_defs\.py` \| `([a-z_]+\.[a-z_]+)` is removed", re.MULTILINE)
+    return set(pattern.findall(MAIL_SETTINGS_PRD.read_text(encoding="utf-8")))
 
 
 def _service(session: Session) -> SettingsService:
@@ -83,6 +94,8 @@ def test_catalogue_matches_the_prd_table():
         }
     for key, description in _superseded_descriptions().items():
         table[key]["description"] = description
+    for key in _removed_keys():
+        del table[key]
     assert list(table) == [definition.key for definition in ONBOARDING_SETTINGS]
     for definition in ONBOARDING_SETTINGS:
         assert {name: getattr(definition, name) for name in table[definition.key]} == table[definition.key]
@@ -126,7 +139,7 @@ VALID_AND_INVALID = [
     ("weekdays", "mailing.window_days", ["sun"], []),
     ("dates", "mailing.blackout_dates", ["2026-10-02"], ["2026-02-30"]),
     ("timezone", "mailing.timezone", "Europe/London", "Mars/Olympus"),
-    ("string_list", "inbox.folders", ["INBOX"], ["INBOX", ""]),
+    ("string_list", "test.list", ["INBOX"], ["INBOX", ""]),
     ("enum_list", "bank_validation.notice_on", ["error"], ["valid"]),
     ("enum_list", "bank_validation.notice_on", [], ["error", "error"]),
     ("prices", "ai.prices", {"m": {"input": 0, "output": 1.5, "cachedInput": 0.1}}, {"m": {"input": 1, "output": 2}}),
@@ -138,7 +151,7 @@ VALID_AND_INVALID = [
 
 @pytest.mark.parametrize(("kind", "key", "valid", "invalid"), VALID_AND_INVALID)
 def test_validation_per_type(db_session: Session, kind: str, key: str, valid: object, invalid: object):
-    service = _service(db_session)
+    service = SettingsService(db_session, MODULE, (*ONBOARDING_SETTINGS, LIST_DEF))
     assert service.validate(key, valid) == valid
     with pytest.raises(SettingInvalid) as excinfo:
         service.validate(key, invalid)

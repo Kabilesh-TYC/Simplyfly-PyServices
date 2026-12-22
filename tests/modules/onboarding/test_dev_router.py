@@ -7,11 +7,13 @@ from email.policy import default as default_policy
 from pathlib import Path
 
 import pytest
+from fakes import mail_account
 from fastapi.testclient import TestClient
 
 from pyservices.core.config import Settings
+from pyservices.core.mail_accounts import MailChoice
 from pyservices.main import create_app
-from pyservices.modules.onboarding.dev_router import onboarding_settings, submission_store
+from pyservices.modules.onboarding.dev_router import mail_choice, onboarding_settings, submission_store
 from pyservices.modules.onboarding.dev_submissions import SubmissionStore
 from pyservices.modules.onboarding.emails import SUBJECT
 from pyservices.modules.onboarding.samples import SAMPLE
@@ -23,10 +25,21 @@ PASSWORD = "wxyz abcd efgh ijkl"
 BODY = {"variant": "link", "to": ["a@example.com"]}
 
 
-def make_client(tmp_path: Path, **settings) -> TestClient:
+FILE = MailChoice("file")
+NOT_SET_UP = MailChoice("not_set_up", reason="no provider in use")
+
+
+def gmail(address: str = "sender@simplyfly.test") -> MailChoice:
+    """The Gmail account in use (B111)."""
+    account = mail_account(address=address, secret=PASSWORD)
+    return MailChoice("account", provider="gmail", address=address, account=account)
+
+
+def make_client(tmp_path: Path, choice: MailChoice = FILE, **settings) -> TestClient:
     values = {"environment": "development", "dev_api_key": KEY, "mail_file_dir": tmp_path / "mail", **settings}
-    # _env_file=None and the dependency override: never read the developer's .env in tests.
+    # _env_file=None and the dependency overrides: never read the developer's .env or a database in tests.
     app = create_app(Settings(_env_file=None, **values))
+    app.dependency_overrides[mail_choice] = lambda: choice
     app.dependency_overrides[onboarding_settings] = lambda: OnboardingSettings(_env_file=None)
     # Never write tokens/submissions into the real PyServices/out/.
     app.dependency_overrides[submission_store] = lambda: SubmissionStore(root=tmp_path / "test-submissions")
@@ -213,9 +226,7 @@ def test_file_backend_success(client, variant):
 
 
 def smtp_client(tmp_path, **settings) -> TestClient:
-    return make_client(
-        tmp_path, mail_backend="smtp", smtp_username="sender@simplyfly.test", smtp_password=PASSWORD, **settings
-    )
+    return make_client(tmp_path, gmail(), **settings)
 
 
 def test_smtp_backend_success(tmp_path, fake_smtp, caplog):
@@ -225,7 +236,7 @@ def test_smtp_backend_success(tmp_path, fake_smtp, caplog):
 
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["backend"] == "smtp"
+    assert data["backend"] == "gmail"
     assert data["eml_path"] is None
     [conn] = fake_smtp.instances
     assert conn.login_args == ("sender@simplyfly.test", PASSWORD)
@@ -269,8 +280,8 @@ def test_message_id_is_generated_as_queued_emails(client):
     assert re.fullmatch(r"<[0-9a-f]{32}@pyservices\.simplyfly>", data["message_id"])
 
 
-def test_smtp_without_credentials_is_503(tmp_path, fake_smtp):
-    client = make_client(tmp_path, mail_backend="smtp")
+def test_mail_not_set_up_is_503(tmp_path, fake_smtp):
+    client = make_client(tmp_path, NOT_SET_UP)
     response = post(client)
     assert response.status_code == 503
     assert response.json()["error"].startswith("mail backend not configured: ")
@@ -280,8 +291,8 @@ def test_smtp_without_credentials_is_503(tmp_path, fake_smtp):
 # --- Reply variant ------------------------------------------------------------------------------
 
 
-def test_reply_variant_uses_plus_address_of_configured_sender(tmp_path):
-    client = make_client(tmp_path, mail_from_address="postsmtp23@gmail.com")
+def test_reply_variant_uses_plus_address_of_the_account_in_use(tmp_path, fake_smtp):
+    client = make_client(tmp_path, gmail("postsmtp23@gmail.com"))
     response = post(client, body={"variant": "reply", "to": ["a@example.com"], "airport_name": "Test Airport"})
     assert response.status_code == 200, response.text
     data = response.json()
@@ -290,7 +301,7 @@ def test_reply_variant_uses_plus_address_of_configured_sender(tmp_path):
     assert data["reply_to"] == f"postsmtp23+onb-{token}@gmail.com"
     assert data["form_action_url"] is None
 
-    msg = message_from_bytes(Path(data["eml_path"]).read_bytes(), policy=default_policy)
+    [msg] = fake_smtp.instances[0].sent
     assert msg["Reply-To"] == data["reply_to"]
     assert msg["From"].addresses[0].addr_spec == "postsmtp23@gmail.com"  # From stays the plain sender
     html = msg.get_content()
@@ -305,7 +316,7 @@ def test_reply_variant_uses_plus_address_of_configured_sender(tmp_path):
 
 
 def test_reply_tokens_differ_per_email(tmp_path):
-    client = make_client(tmp_path, mail_from_address="postsmtp23@gmail.com")
+    client = make_client(tmp_path)
     first, second = (post(client, body={"variant": "reply", "to": ["a@example.com"]}).json() for _ in range(2))
     assert first["token"] != second["token"] and first["reply_to"] != second["reply_to"]
 
@@ -320,17 +331,16 @@ def test_reply_variant_over_smtp_sets_reply_to(tmp_path, fake_smtp):
     assert msg["Reply-To"].startswith("sender+onb-") and msg["Reply-To"].endswith("@simplyfly.test")
 
 
-def test_reply_variant_without_sender_is_503(tmp_path, fake_smtp):
-    client = make_client(tmp_path, mail_backend="smtp")
+def test_reply_variant_without_mail_set_up_is_503(tmp_path, fake_smtp):
+    client = make_client(tmp_path, NOT_SET_UP)
     response = post(client, body={"variant": "reply", "to": ["a@example.com"]})
     assert response.status_code == 503
-    assert "MAIL_FROM_ADDRESS or SMTP_USERNAME" in response.json()["error"]
+    assert "mail is not set up (no provider in use)" in response.json()["error"]
     assert not (tmp_path / "test-submissions" / "tokens.json").exists()
 
 
-def test_graph_backend_success(tmp_path, monkeypatch):
-    """``backend="graph"`` is a valid answer (B108): before, the response model refused it after the email was sent.
-    The reply address is built on ``AZURE_MAILBOX``, not the Gmail sender (B109)."""
+def test_microsoft_account_success(tmp_path, monkeypatch):
+    """``backend="microsoft"`` (B111); the reply address is built on the Microsoft mailbox."""
     sent = []
 
     def send(self, email):
@@ -338,21 +348,11 @@ def test_graph_backend_success(tmp_path, monkeypatch):
         return email.message_id
 
     monkeypatch.setattr("pyservices.core.graph.GraphMailer.send", send)
-    client = make_client(
-        tmp_path,
-        mail_backend="graph",
-        azure_mailbox="desk@simplyfly.test",
-        mail_from_address="gmail@gmail.test",
-    )
-    response = post(client, {**BODY, "variant": "reply"})
+    account = mail_account("microsoft", address="desk@simplyfly.test", tenant_id="t", client_id="c")
+    choice = MailChoice("account", provider="microsoft", address=account.address, account=account)
+    response = post(make_client(tmp_path, choice), {**BODY, "variant": "reply"})
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["backend"] == "graph"
+    assert data["backend"] == "microsoft"
     assert data["reply_to"] == f"desk+onb-{data['token']}@simplyfly.test"
     assert [email.message_id for email in sent] == [data["message_id"]]
-
-
-def test_graph_backend_without_mailbox_names_its_key(tmp_path):
-    response = post(make_client(tmp_path, mail_backend="graph"), {**BODY, "variant": "reply"})
-    assert response.status_code == 503
-    assert "AZURE_MAILBOX" in response.json()["error"]

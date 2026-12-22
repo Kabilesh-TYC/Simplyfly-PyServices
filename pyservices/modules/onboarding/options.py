@@ -106,6 +106,7 @@ JOBS = (  # ck_cjr_job
     "bank_validation",
     "retention_cleanup",
     "reencryption",
+    "mail_check",  # B111
 )
 
 # The labels §5.4 fixes; every other value's label is the value with "_" -> " " and the first letter capitalised.

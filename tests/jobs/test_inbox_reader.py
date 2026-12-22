@@ -12,11 +12,14 @@ from email.parser import BytesParser
 import httpx
 import pytest
 from api.factory import Data
+from cryptography.fernet import Fernet
 from fakes import FakeGraph, FakeImap
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pyservices.core.crypto import Crypto
 from pyservices.core.inbox import Batch, InboxUnavailable, NewMessage
+from pyservices.core.mail_accounts import encrypt_secret
 from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFile
 from pyservices.modules.onboarding.jobs import inbox_reader, matching
 from pyservices.modules.onboarding.models import (
@@ -29,7 +32,7 @@ from pyservices.modules.onboarding.models import (
 )
 from pyservices.worker import inbox_reader_has_work
 
-from .conftest import ALL_MAIL, NOW, SENDER_ADDRESS, SPAM, Clock
+from .conftest import ALL_MAIL, IMAP_PASSWORD, NOW, SENDER_ADDRESS, SPAM, Clock
 from .messages import PDF, PNG, bounce, message, reply_address, reply_token, sent_email
 
 LATER = timedelta(minutes=61)  # past inbox.check_interval_minutes (60)
@@ -68,13 +71,13 @@ def airport_email(data: Data):
 
 
 def test_has_work_on_a_fresh_install(
-    db_session: Session, run_inbox: Callable, frozen: Clock, data: Data, airport_email
+    db_session: Session, run_inbox: Callable, frozen: Clock, data: Data, airport_email, app_settings
 ) -> None:
-    assert inbox_reader_has_work(db_session, mailbox=SENDER_ADDRESS) is True  # no state row yet
+    assert inbox_reader_has_work(db_session, settings=app_settings) is True  # no state row yet
     run_inbox()
-    assert inbox_reader_has_work(db_session, mailbox=SENDER_ADDRESS) is False  # both folders just checked
+    assert inbox_reader_has_work(db_session, settings=app_settings) is False  # both folders just checked
     frozen.now = NOW + LATER
-    assert inbox_reader_has_work(db_session, mailbox=SENDER_ADDRESS) is True
+    assert inbox_reader_has_work(db_session, settings=app_settings) is True
     frozen.now = NOW
     _, _, _, email = airport_email
     data.session.add(
@@ -94,7 +97,7 @@ def test_has_work_on_a_fresh_install(
         )
     )
     data.commit()
-    assert inbox_reader_has_work(db_session, mailbox=SENDER_ADDRESS) is True  # a reply waits for processing
+    assert inbox_reader_has_work(db_session, settings=app_settings) is True  # a reply waits for processing
 
 
 def test_fresh_folder_reads_only_the_last_30_days(db_session: Session, imap: FakeImap, run_inbox: Callable) -> None:
@@ -122,7 +125,7 @@ def test_examine_and_body_peek_only(db_session: Session, imap: FakeImap, run_inb
     fetches = [command for command in imap.commands if command.startswith("UID FETCH")]
     assert fetches and all("BODY.PEEK[" in command for command in fetches)  # the fake refuses anything else too
     assert sum(command.endswith("(BODY.PEEK[])") for command in fetches) == 1  # the body of the relevant one only
-    assert imap.login_args == (SENDER_ADDRESS, "test-imap-password")
+    assert imap.login_args == (SENDER_ADDRESS, IMAP_PASSWORD)
     assert imap.opened == ("imap.gmail.com", 993, 60)
 
 
@@ -471,7 +474,7 @@ def test_an_outage_stops_the_folder_without_advancing(
 def test_connection_failure_marks_every_folder(
     db_session: Session, run_inbox: Callable, error: Exception, expected: str
 ) -> None:
-    def connect(settings):
+    def connect(account):
         raise error
 
     run = run_inbox(connect=connect)
@@ -481,12 +484,24 @@ def test_connection_failure_marks_every_folder(
         assert (row.consecutive_failures, row.last_error, row.read_cursor) == (1, expected, None)
 
 
-def test_missing_imap_password(db_session: Session, run_inbox: Callable, app_settings) -> None:
-    from pyservices.core.inbox import get_inbox_source
+def test_an_unreadable_secret_reads_nothing(
+    db_session: Session, imap: FakeImap, run_inbox: Callable, account, app_settings, caplog
+) -> None:
+    """B111: a secret encrypted with other keys (a database copied from another server) is not set up."""
+    other = Crypto([("x1", Fernet.generate_key())])
+    encrypt_secret(account, IMAP_PASSWORD, other)
+    db_session.flush()
+    caplog.set_level(logging.WARNING)
+    run_inbox(manual=True)
+    assert imap.commands == [] and db_session.scalars(select(OnboardingInboxState)).first() is None
+    assert any(getattr(r, "reason", None) == "secret unreadable" for r in caplog.records)
+    assert inbox_reader_has_work(db_session, settings=app_settings) is True  # decrypt=False: it looks set up
 
-    app_settings.imap_password = None
-    run_inbox(connect=get_inbox_source)
-    assert state(db_session).last_error == "ConfigMissing"
+
+def test_no_provider_in_use_has_no_inbox_work(db_session: Session, account, app_settings) -> None:
+    account.active = False
+    db_session.flush()
+    assert inbox_reader_has_work(db_session, settings=app_settings) is False
 
 
 def test_logs_never_carry_addresses_or_bodies(
@@ -497,7 +512,7 @@ def test_logs_never_carry_addresses_or_bodies(
     imap.add(ALL_MAIL, message(to=reply_address(reply_token(email)), body="1.2 Slots: secret-slots@example.org\n"))
     run_inbox()
     text = " ".join(f"{record.getMessage()} {record.__dict__}" for record in caplog.records)
-    assert "secret-slots" not in text and "director@example.org" not in text and "test-imap-password" not in text
+    assert "secret-slots" not in text and "director@example.org" not in text and IMAP_PASSWORD not in text
     assert db_session.scalars(select(CoreChangeSet)).first() is not None  # the reply was processed
     assert db_session.scalars(select(CoreFieldChange)).first() is not None
 
@@ -586,7 +601,7 @@ def test_any_source_outage_keeps_the_bookmark_and_records_the_original_class(
 ) -> None:
     source = ListSource({"a": tagged(), "b": tagged(), "c": tagged()})
     source.outage_at = "b"
-    run = run_inbox(connect=lambda settings: source)
+    run = run_inbox(connect=lambda account: source)
     assert run.status == "succeeded" and run.summary["foldersFailed"] == 1 and source.closed
     row = state(db_session)
     assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("after-a", 1, "ConnectTimeout")
@@ -599,14 +614,14 @@ def test_any_source_outage_keeps_the_bookmark_and_records_the_original_class(
     )
     source.outage_at = None
     frozen.now = NOW + LATER
-    run_inbox(connect=lambda settings: source)
+    run_inbox(connect=lambda account: source)
     row = state(db_session)
     assert (row.read_cursor, row.consecutive_failures, row.last_error) == ("after-c", 0, None)
     assert len(stored(db_session)) == 3  # nothing was skipped by the outage
 
 
 def test_an_outage_while_connecting_records_the_original_class(db_session: Session, run_inbox: Callable) -> None:
-    def connect(settings):
+    def connect(account):
         raise InboxUnavailable("HTTP429")
 
     run_inbox(connect=connect)
@@ -627,7 +642,7 @@ def test_reading_through_graph_end_to_end(db_session: Session, run_inbox: Callab
 
     fake = FakeGraph(delta, httpx.Response(200, content=raw), delta)  # All Mail, its message, Spam
 
-    def connect(settings):
+    def connect(account):
         return fake.source()
 
     run = run_inbox(connect=connect)

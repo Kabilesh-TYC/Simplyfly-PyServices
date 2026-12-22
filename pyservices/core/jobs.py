@@ -38,7 +38,15 @@ from pyservices.core.models.core import CoreJobRun
 
 logger = logging.getLogger(__name__)
 
-JOBS = ("scheduler", "sender", "inbox_reader", "bank_validation", "retention_cleanup", "reencryption")
+JOBS = (
+    "scheduler",
+    "sender",
+    "inbox_reader",
+    "bank_validation",
+    "retention_cleanup",
+    "reencryption",
+    "mail_check",  # B111
+)
 LOCK_NAME_MAX = 64  # MySQL's limit for GET_LOCK names
 
 HasWork = Callable[[Session], bool]  # F7: the worker's per-job check before a scheduled run

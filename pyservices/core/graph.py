@@ -1,38 +1,30 @@
 """Microsoft Graph: the app-only token, a client for one mailbox, and the mailer (PRD Graph mail §5, B108, B109).
 
-``MAIL_BACKEND=graph`` sends through ``POST /users/{mailbox}/sendMail`` with the whole MIME that ``build_message``
-builds, so the From, Message-ID (B9), Reply-To and parts are the same as the SMTP path. The token comes from the
-client-credentials flow with a client secret or a certificate; one ``GraphAuth`` per process keeps it in memory.
+With Microsoft 365 in use (B111) mail is sent through ``POST /users/{mailbox}/sendMail`` with the whole MIME that
+``build_message`` builds, so the From, Message-ID (B9), Reply-To and parts are the same as the SMTP path. The token
+comes from the client-credentials flow with the client secret of the account (``core.mail_accounts``); one
+``GraphAuth`` per tenant, client and secret per process keeps it in memory.
 
-Logging rule (as ``core/mailer.py``): never a secret, private key, assertion, token, header value, response body,
+Logging rule (as ``core/mailer.py``): never a secret, token, header value, response body,
 address or email body. Failures carry a stage, an HTTP status and an exception class only.
 """
 
 import base64
-import hashlib
-import re
+import hmac
 import threading
 import time
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.policy import SMTP as SMTP_POLICY
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
-import jwt
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
-from pyservices.core.config import Settings
-from pyservices.core.exceptions import ConfigMissing
 from pyservices.core.inbox import OVER_SIZE, Batch, InboxUnavailable, NewMessage, first_read_since
+from pyservices.core.mail_accounts import MailAccount
 from pyservices.core.mailer import (
     MailerError,
-    MailerNotConfiguredError,
     MailSendError,
     OutgoingEmail,
     build_message,
@@ -43,14 +35,9 @@ GRAPH_ORIGIN = "https://graph.microsoft.com/"
 GRAPH_URL = GRAPH_ORIGIN + "v1.0"
 TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 SCOPE = "https://graph.microsoft.com/.default"
-ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-ASSERTION_LIFETIME_SECONDS = 600
+TIMEOUT_SECONDS = 30  # per HTTP request
 RENEW_BEFORE_SECONDS = 300  # fetch a new token 5 minutes before the old one runs out
 IMMUTABLE_IDS = 'IdType="ImmutableId"'  # G8: ids that survive a move between folders; sent on every request
-
-KEYS = "AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_MAILBOX and AZURE_CLIENT_SECRET or AZURE_CERTIFICATE_PATH"
-NOT_CONFIGURED = f"MAIL_BACKEND=graph needs {KEYS}."
-_PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z ]+)-----.+?-----END \1-----", re.DOTALL)
 
 
 class GraphAuthError(MailerError):
@@ -63,52 +50,29 @@ class GraphAuthError(MailerError):
         super().__init__(f"Graph sign-in {kind} ({'no answer' if status is None else f'HTTP {status}'})")
 
 
-@dataclass(frozen=True)
-class Certificate:
-    """The private key and the certificate's SHA-256 thumbprint (base64url, the assertion's ``x5t#S256`` header)."""
-
-    key: RSAPrivateKey = field(repr=False)
-    thumbprint: str
-
-
-def load_certificate(path: Path) -> Certificate:
-    """Reads a PEM file holding the certificate and its unencrypted RSA private key. ``MailerNotConfiguredError``
-    naming the key only (raised outside the ``except`` block, so no parser text or key material rides along)."""
-    try:
-        blocks = {m.group(1): m.group(0) for m in _PEM_BLOCK.finditer(path.read_bytes())}
-        cert = x509.load_pem_x509_certificate(blocks[b"CERTIFICATE"])
-        key_block = blocks.get(b"PRIVATE KEY") or blocks[b"RSA PRIVATE KEY"]
-        key = serialization.load_pem_private_key(key_block, password=None)
-    except (OSError, KeyError, ValueError, TypeError):
-        key = None
-    if not isinstance(key, RSAPrivateKey):
-        raise MailerNotConfiguredError(
-            "AZURE_CERTIFICATE_PATH is not a readable PEM file with a certificate and RSA key"
-        )
-    digest = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).digest()
-    return Certificate(key=key, thumbprint=base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii"))
-
-
 class GraphAuth:
-    """App-only token (client credentials, G14), kept in memory until 5 minutes before it runs out. Thread-safe.
-    ``credential`` is the client secret or a ``Certificate``."""
+    """App-only token (client credentials with the client secret, G14), kept in memory until 5 minutes before it runs
+    out. Thread-safe."""
 
     def __init__(
         self,
         tenant_id: str,
         client_id: str,
-        credential: str | Certificate,
-        timeout: float,
+        secret: str,
+        timeout: float = TIMEOUT_SECONDS,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.client_id = client_id
-        self._credential = credential
+        self._secret = secret
         self._timeout = timeout
         self._transport = transport
         self._lock = threading.Lock()
         self._token: str | None = None
         self._renew_at = 0.0
+
+    def uses(self, secret: str) -> bool:
+        return hmac.compare_digest(self._secret, secret)
 
     def __repr__(self) -> str:  # never the credential or the token
         return f"GraphAuth(client_id={self.client_id!r})"
@@ -130,24 +94,12 @@ class GraphAuth:
             self._token = None
 
     def _form(self) -> dict[str, str]:
-        form = {"grant_type": "client_credentials", "client_id": self.client_id, "scope": SCOPE}
-        if isinstance(self._credential, Certificate):
-            now = int(time.time())
-            claims = {
-                "aud": self.token_url,
-                "iss": self.client_id,
-                "sub": self.client_id,
-                "jti": str(uuid.uuid4()),
-                "nbf": now,
-                "iat": now,
-                "exp": now + ASSERTION_LIFETIME_SECONDS,
-            }
-            headers = {"x5t#S256": self._credential.thumbprint}
-            form["client_assertion_type"] = ASSERTION_TYPE
-            form["client_assertion"] = jwt.encode(claims, self._credential.key, algorithm="RS256", headers=headers)
-        else:
-            form["client_secret"] = self._credential
-        return form
+        return {
+            "grant_type": "client_credentials",
+            "client_id": self.client_id,
+            "client_secret": self._secret,
+            "scope": SCOPE,
+        }
 
     def _fetch(self) -> tuple[str, int]:
         error: GraphAuthError | None = None
@@ -186,22 +138,15 @@ _auths: dict[tuple[object, ...], GraphAuth] = {}
 _auths_lock = threading.Lock()
 
 
-def get_graph_auth(settings: Settings) -> GraphAuth:
-    """The process-wide ``GraphAuth`` for these settings, built on first use, so the worker's mailer, the inbox reader
-    and the dev route share one token. ``MailerNotConfiguredError`` when a key is missing or the certificate cannot be
-    read."""
-    secret = settings.azure_client_secret.get_secret_value() if settings.azure_client_secret else None
-    path = settings.azure_certificate_path
-    if not settings.azure_tenant_id or not settings.azure_client_id or not (secret or path):
-        raise MailerNotConfiguredError(NOT_CONFIGURED)
-    cache_key = (settings.azure_tenant_id, settings.azure_client_id, secret, path, settings.azure_timeout_seconds)
+def get_graph_auth(account: MailAccount) -> GraphAuth:
+    """The process-wide ``GraphAuth`` for this tenant and client, built on first use, so the sender, the inbox reader
+    and the check share one token. A new secret replaces it at once (the old secret and token are dropped)."""
+    secret = account.secret.get_secret_value()
+    cache_key = (account.tenant_id, account.client_id)
     with _auths_lock:
         auth = _auths.get(cache_key)
-        if auth is None:
-            credential = secret if secret else load_certificate(path)
-            auth = GraphAuth(
-                settings.azure_tenant_id, settings.azure_client_id, credential, settings.azure_timeout_seconds
-            )
+        if auth is None or not auth.uses(secret):
+            auth = GraphAuth(account.tenant_id or "", account.client_id or "", secret)
             _auths[cache_key] = auth
         return auth
 
@@ -271,26 +216,30 @@ def _status_failure(status: int) -> MailSendError:
 
 @dataclass
 class GraphMailer:
-    """Meets the ``Mailer`` protocol. Builds nothing at construction: a missing key surfaces on the first send as
-    ``MailerNotConfiguredError``. Only that and ``MailSendError`` ever leave ``send`` (B31: anything else would mark the
-    email ``unknown``). One HTTP client is kept for the mailer's life (the worker builds one mailer), so sends reuse
-    the connection. ``auth`` and ``transport`` are for tests."""
+    """Meets the ``Mailer`` protocol. Only ``MailSendError`` ever leaves ``send`` (B31: anything else would mark the
+    email ``unknown``). One HTTP client is kept for the mailer's life (the sender builds one mailer per run), so sends
+    reuse the connection. ``auth`` and ``transport`` are for tests."""
 
-    settings: Settings = field(repr=False)
+    account: MailAccount = field(repr=False)
+    from_name: str
     auth: GraphAuth | None = None
     transport: httpx.BaseTransport | None = None
     _client: GraphClient | None = field(default=None, init=False, repr=False)
 
     def send(self, email: OutgoingEmail) -> str:
-        mailbox = self.settings.azure_mailbox
-        if not mailbox:
-            raise MailerNotConfiguredError(NOT_CONFIGURED)
+        mailbox = self.account.address
         if self._client is None:
-            auth = self.auth or get_graph_auth(self.settings)
-            self._client = GraphClient(auth, mailbox, self.settings.azure_timeout_seconds, self.transport)
-        msg = build_message(email, self.settings.mail_from_name, mailbox)
+            auth = self.auth or get_graph_auth(self.account)
+            self._client = GraphClient(auth, mailbox, TIMEOUT_SECONDS, self.transport)
+        msg = build_message(email, self.from_name, mailbox)
         failure = self._post(base64.b64encode(msg.as_bytes(policy=SMTP_POLICY)))
         return finish_send(email, failure, "graph_send_failed")  # G1: Graph returns no id of its own
+
+    def close(self) -> None:
+        """Ends the HTTP connection (the sender calls it when its run ends)."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def _post(self, body: bytes) -> MailSendError | None:
         try:
@@ -326,7 +275,7 @@ class _Resync(Exception):
     """Internal: the stored bookmark is no longer valid."""
 
 
-def _error_code(response: httpx.Response) -> str | None:
+def error_code(response: httpx.Response) -> str | None:
     body = _json_object(response)
     error = body.get("error") if body else None
     code = error.get("code") if isinstance(error, dict) else None
@@ -341,7 +290,7 @@ def _check(response: httpx.Response) -> None:
         return
     if status in (401, 403, 429) or status >= 500:
         raise InboxUnavailable(f"HTTP{status}")
-    code = _error_code(response)
+    code = error_code(response)
     if status == 410 or code in RESYNC_CODES:
         raise _Resync
     raise GraphRequestError(status, code)
@@ -461,10 +410,6 @@ class GraphSource:
         self._client.close()
 
 
-def open_graph_source(settings: Settings) -> GraphSource:
-    """For ``get_inbox_source``. ``ConfigMissing`` naming the keys when the app registration is not configured."""
-    try:
-        auth = get_graph_auth(settings)
-    except MailerNotConfiguredError:
-        raise ConfigMissing(KEYS) from None
-    return GraphSource(GraphClient(auth, settings.azure_mailbox or "", settings.azure_timeout_seconds))
+def open_graph_source(account: MailAccount) -> GraphSource:
+    """For ``get_inbox_source``."""
+    return GraphSource(GraphClient(get_graph_auth(account), account.address, TIMEOUT_SECONDS))

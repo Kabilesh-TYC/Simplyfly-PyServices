@@ -11,7 +11,6 @@ import pytest
 from api.conftest import COMPANY
 from api.factory import Data
 from cryptography.fernet import Fernet
-from fakes import FakeMailer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -20,6 +19,7 @@ from pyservices.core.config import Settings
 from pyservices.core.jobs import JOBS, JobContext, queue_manual_run
 from pyservices.core.models.core import CoreJobRun
 from pyservices.worker import (
+    ORDER,
     REGISTERED_JOBS,
     RegisteredJob,
     Worker,
@@ -93,9 +93,9 @@ def test_scheduler_always_has_work(db_session: Session) -> None:
 
 def test_registry_holds_the_built_jobs_only() -> None:
     """B30 / B32: MS4 registers scheduler and sender, MS5 the inbox reader, MS7 the bank validation job, MS9 retention
-    cleanup and re-encryption: all six."""
-    registry = build_registry(Settings(_env_file=None), FakeMailer(), COMPANY)
-    assert set(registry) == REGISTERED_JOBS == set(JOBS)
+    cleanup and re-encryption, B111 the mail check: all seven."""
+    registry = build_registry(Settings(_env_file=None), COMPANY)
+    assert set(registry) == REGISTERED_JOBS == set(JOBS) == set(ORDER)  # a job missing from ORDER never runs
 
 
 # --- The loop ---------------------------------------------------------------------------------------------------------

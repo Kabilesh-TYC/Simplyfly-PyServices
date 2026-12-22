@@ -617,7 +617,7 @@ def reply_raw(session: Session, files: FileService, row: OnboardingInboundEmail,
 
 
 def current_inbox_states(mailbox: str | None, folders: Sequence[str]) -> Select[tuple[OnboardingInboxState]]:
-    """The state rows of the mailbox read now and of the folders in ``inbox.folders`` now (B108): rows of an earlier
+    """The state rows of the mailbox read now and of the folders read now (B108, B111): rows of an earlier
     mailbox or folder stay in the table, unread. For ``GET /inbox`` and the Dashboard's Inbox card."""
     return select(OnboardingInboxState).where(
         OnboardingInboxState.mailbox == mailbox, OnboardingInboxState.folder.in_(folders)

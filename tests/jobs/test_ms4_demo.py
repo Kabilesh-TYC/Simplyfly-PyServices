@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from pyservices.core.config import Settings
 from pyservices.core.crypto import token_hash
-from pyservices.core.mailer import FileMailer, get_mailer
+from pyservices.core.mailer import FileMailer
 from pyservices.modules.onboarding.models import OnboardingAirport, OnboardingEmail
 
 from .conftest import NOW, SENDER_ADDRESS, Clock
@@ -43,7 +43,7 @@ def test_ms4_demo(
     app_settings: Settings,
     frozen: Clock,
 ) -> None:
-    mailer = get_mailer(app_settings)  # MAIL_BACKEND=file: .eml files under tmp_path
+    mailer = FileMailer(directory=app_settings.mail_file_dir, from_address=SENDER_ADDRESS)  # .eml files under tmp_path
     assert isinstance(mailer, FileMailer)
     mail_dir = mailer.directory
     data.setting("mailing.enabled", True)

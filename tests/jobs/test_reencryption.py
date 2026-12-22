@@ -9,6 +9,7 @@ from functools import partial
 import pytest
 from api.factory import Data
 from cryptography.fernet import Fernet
+from fakes import add_mail_account
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -17,7 +18,14 @@ from pyservices.core.config import Settings
 from pyservices.core.crypto import Crypto, Hmac
 from pyservices.core.ids import new_id
 from pyservices.core.jobs import queue_manual_run, run_job
-from pyservices.core.models.core import CoreChangeSet, CoreFieldChange, CoreFieldChangeSecret, CoreFile, CoreJobRun
+from pyservices.core.models.core import (
+    CoreChangeSet,
+    CoreFieldChange,
+    CoreFieldChangeSecret,
+    CoreFile,
+    CoreJobRun,
+    CoreMailAccount,
+)
 from pyservices.core.storage import FileService, LocalBlobStore
 from pyservices.modules.onboarding.jobs import reencryption
 from pyservices.modules.onboarding.models import (
@@ -102,6 +110,7 @@ def test_every_table_moves_to_the_new_keys(
         payload_enc=old.encrypt_text('{"fields": {}, "files": []}', 1000),
         enc_key_id="old",
     )
+    mail = add_mail_account(db_session, old, address="desk@example.com", secret="abcdabcdabcdabcd")  # B111
     db_session.add_all([validation, reply, zoho])
     db_session.commit()
     secrets = db_session.scalars(select(CoreFieldChangeSecret)).all()
@@ -123,6 +132,7 @@ def test_every_table_moves_to_the_new_keys(
         "inboundEmails": 1,
         "zohoSubmissions": 1,
         "historySecrets": len(secrets),
+        "mailAccounts": 1,
         "files": 1,
     }
 
@@ -146,6 +156,8 @@ def test_every_table_moves_to_the_new_keys(
         for token in (secret.old_value_enc, secret.new_value_enc):
             if token is not None:
                 only_new.decrypt_bytes(token)
+    mail = db_session.get(CoreMailAccount, mail.id)
+    assert mail.enc_key_id == "new" and only_new.decrypt_text(mail.secret_enc) == "abcdabcdabcdabcd"
     file = db_session.get(CoreFile, file.id)
     assert file.enc_key_id == "new"
     assert only_new.decrypt_bytes(store.get(file.storage_key)) == b"%PDF-1.4 test"

@@ -5,7 +5,6 @@ import logging
 import secrets
 from collections.abc import Callable
 from datetime import timedelta
-from functools import partial
 
 import pytest
 from api.conftest import COMPANY
@@ -15,9 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from pyservices.core import crypto as crypto_module
-from pyservices.core.config import Settings
 from pyservices.core.crypto import Hmac, token_hash
-from pyservices.core.jobs import run_job
 from pyservices.core.mailer import MailerNotConfiguredError, MailSendError
 from pyservices.core.models.core import CoreChangeSet, CoreJobRun
 from pyservices.core.templates import html_to_text
@@ -280,14 +277,13 @@ def test_probe_mailer_not_configured(run_sender: Callable, data: Data, db_sessio
     assert reload(db_session, emails[0]).last_error == "mailer not configured"
 
 
-def test_reply_address_not_configured_is_not_a_render_failure(
-    run_sender: Callable, mailer: FakeMailer, data: Data, db_session: Session, app_settings: Settings
+def test_mail_not_set_up_is_not_a_render_failure(
+    run_sender: Callable, mailer: FakeMailer, data: Data, db_session: Session, account
 ) -> None:
-    smtp_settings = app_settings.model_copy(update={"mail_backend": "smtp", "mail_from_address": None})
+    """B111: the account in use without its address cannot send; the email waits without an attempt (B31)."""
+    account.address = None
     email = queued(data, db_session)
-    fn = partial(sender.run, mailer=mailer, settings=smtp_settings)
-    run = run_job("onboarding", "sender", fn, trigger="schedule", connection=db_session.connection())
-    summary(run, requeued=1)
+    summary(run_sender(), requeued=1)
     email = reload(db_session, email)
     assert (email.status, email.attempt_count, email.last_error) == ("queued", 0, "mailer not configured")
     assert mailer.attempts == []

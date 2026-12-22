@@ -19,10 +19,12 @@ Nothing here logs, and no exception raised by a source carries a password, a tok
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pyservices.core import clock
-from pyservices.core.config import Settings
+
+if TYPE_CHECKING:
+    from pyservices.core.mail_accounts import MailAccount
 
 FIRST_READ_DAYS = 30  # B10: no bookmark → the last 30 days
 
@@ -80,14 +82,13 @@ class InboxSource(Protocol):
         ...
 
 
-def get_inbox_source(settings: Settings) -> InboxSource:
-    """Connects to the mailbox of ``MAIL_BACKEND``: Microsoft Graph (``graph``) or IMAP (Gmail). ``ConfigMissing``
-    when a key is not set."""
+def get_inbox_source(account: "MailAccount") -> InboxSource:
+    """Connects to the mailbox of the account in use (B111): Microsoft Graph or IMAP (Gmail)."""
     # Imported here: both modules import this module's types.
-    if settings.mail_backend == "graph":
+    if account.provider == "microsoft":
         from pyservices.core.graph import open_graph_source
 
-        return open_graph_source(settings)
+        return open_graph_source(account)
     from pyservices.core.imap import ImapSource, open_imap
 
-    return ImapSource(open_imap(settings))
+    return ImapSource(open_imap(account))
