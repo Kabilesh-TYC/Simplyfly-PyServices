@@ -20,6 +20,9 @@ there [the Apache site](docs/apache-site.md), [the API service](docs/api-service
 [the worker service](docs/worker-service.md), [the settings file](docs/settings.md) and
 [the Node backend service](docs/node-backend-service.md).
 
+**Day to day** (restart, update, read a setting, logs, what a `GET - 404` line means), with the server's real
+paths: [`docs/server-commands.md`](docs/server-commands.md).
+
 Every command below runs on the VM over SSH as `edukondalud`; `sudo` only where shown. Secrets are typed on the VM
 only; never paste them into chat, a ticket or the repository. `~` is `/home/edukondalud`.
 

@@ -13,6 +13,7 @@ installation guide; the files in this folder explain each piece.
 | `systemd/simplyfly-backend.service` | Keeps the Node backend on 3100 running (not PyServices code) | [node-backend-service.md](node-backend-service.md) |
 | `pyservices.env.example` | Template for the settings file (secrets left blank) | [settings.md](settings.md) |
 | `README.md` | The installation guide | this page, "The installation steps" |
+| `docs/server-commands.md` | Day-to-day commands: restart, update, settings, logs | [server-commands.md](server-commands.md) |
 
 ## The pieces
 

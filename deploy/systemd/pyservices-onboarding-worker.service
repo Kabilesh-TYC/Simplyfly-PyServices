@@ -1,0 +1,26 @@
+# PyServices worker of the standalone onboarding site (B104, B115): the only process that runs this copy's jobs.
+# Install as /etc/systemd/system/pyservices-onboarding-worker.service. Exactly one copy.
+[Unit]
+Description=PyServices worker, onboarding site (sending, inbox, reminders, clean-up)
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
+
+[Service]
+User=edukondalud
+Group=edukondalud
+WorkingDirectory=/var/www/Simplyfly-onboarding/PyServices
+Environment=TZ=UTC
+ExecStart=/var/www/Simplyfly-onboarding/PyServices/.venv/bin/pyservices-worker
+# SIGTERM lets the current job finish before the worker exits.
+KillSignal=SIGTERM
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=10
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/www/Simplyfly-onboarding/PyServices/logs /var/www/Simplyfly-onboarding/PyServices/out
+
+[Install]
+WantedBy=multi-user.target

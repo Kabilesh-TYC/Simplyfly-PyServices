@@ -1,0 +1,28 @@
+# PyServices API of the standalone onboarding site, beside the first copy on 8080 (B104, B115). Install as
+# /etc/systemd/system/pyservices-onboarding-api.service.
+[Unit]
+Description=PyServices API, onboarding site (uvicorn, 127.0.0.1:8081)
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
+
+[Service]
+User=edukondalud
+Group=edukondalud
+WorkingDirectory=/var/www/Simplyfly-onboarding/PyServices
+# The app reads .env from this folder by itself (no PYSERVICES_ENV_FILE).
+Environment=TZ=UTC
+# 127.0.0.1 only: Apache is the only way in. Two processes: 2 x (10 + 10) database connections at most.
+ExecStart=/var/www/Simplyfly-onboarding/PyServices/.venv/bin/uvicorn pyservices.main:create_app --factory \
+    --host 127.0.0.1 --port 8081 --workers 2 \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-server-header
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+# The whole disk read-only, the code included; it writes only its logs and its stored files.
+ProtectSystem=strict
+ReadWritePaths=/var/www/Simplyfly-onboarding/PyServices/logs /var/www/Simplyfly-onboarding/PyServices/out
+
+[Install]
+WantedBy=multi-user.target
