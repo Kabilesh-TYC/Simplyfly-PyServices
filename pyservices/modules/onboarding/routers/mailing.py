@@ -77,8 +77,8 @@ def update_mailing(
     airport_id: PathId, body: MailingUpdate, request: Request, session: DbSession, user: MailingEditor
 ) -> AirportMailing:
     airport = lock_airport(session, str(airport_id))
-    changes = {field: getattr(body, field) for field in ("auto_mailing_enabled", "interval_days_override")}
-    changes = {field: value for field, value in changes.items() if field in body.model_fields_set}
+    fields = ("auto_mailing_enabled", "interval_days_override", "next_send_on")
+    changes = {field: getattr(body, field) for field in fields if field in body.model_fields_set}
     service.update_mailing(
         session,
         airport,

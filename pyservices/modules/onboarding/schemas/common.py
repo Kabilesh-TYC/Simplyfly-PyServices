@@ -48,6 +48,9 @@ class AirportMailing(CamelModel):
     pause_source: Literal["admin", "system"] | None
     next_send_due_at: DateTimeZ | None
     next_send_kind: str | None
+    next_send_manual: bool  # B114: the day was picked by a person
+    sending_days: list[str]  # mailing.window_days and mailing.blackout_dates: the days that can be picked
+    days_off: list[str]
     last_sent_at: DateTimeZ | None
     state: str
     blockers: list[Blocker]

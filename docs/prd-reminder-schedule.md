@@ -181,7 +181,7 @@ stored (`components/ReminderScheduleEditor.tsx`, the control for `int_list`).
 - 0: the "Remind after" row shows "No reminders are sent."
 - "Default" / "Changed …", "Not saved", Undo, Reset to default and errors are shown once, on the "Remind after" row.
 - Changes go through the page's existing "Not saved" / Undo / Save bar with its reason, like every other key.
-- `settingValueText` shows the list as "after 2, 1, 7 days" (the confirmation, "was …" and the default), "No reminders"
+- `settingValueText` shows the list as "2, 1, 7 days" (the confirmation, "was …" and the default), "No reminders"
   when empty.
 
 **History labels:** History takes a setting's name from the same label list as the page and falls back to the key in

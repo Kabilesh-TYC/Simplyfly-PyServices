@@ -27,7 +27,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingEmail,
 )
 from pyservices.modules.onboarding.services.emails import ZOHO_TEMPLATE, zoho_form_base
-from pyservices.modules.onboarding.services.mailing import load_settings
+from pyservices.modules.onboarding.services.mailing import clear_next_send, load_settings
 from pyservices.modules.onboarding.settings import OnboardingSettings
 
 logger = logging.getLogger(__name__)
@@ -160,6 +160,8 @@ def recalculate_airport(
       mailing.no_response_retry_days`` when cancelled as "request not delivered"), newest ``no_response`` →
       ``closed_at + mailing.no_response_retry_days``.
 
+    A day picked by a person (``next_send_manual``, B114) is kept while an email of the same kind is still planned.
+
     The caller holds the airport row lock (§3.6) and commits; ``settings`` default to the stored onboarding settings.
     Called by the API (§9.2, §9.4, §9.7, later §11.5) and the worker (scheduler, sender).
     """
@@ -171,7 +173,11 @@ def recalculate_airport(
     ).one()
     session.flush()
     due = _next_send(session, airport, mailing, settings, now)
-    mailing.next_send_due_at, mailing.next_send_kind = due if due is not None else (None, None)
+    if due is None:
+        clear_next_send(mailing)
+    elif not (mailing.next_send_manual and mailing.next_send_kind == due[1]):  # B114: a picked day stays
+        mailing.next_send_due_at, mailing.next_send_kind = due
+        mailing.next_send_manual = False
     session.flush()
 
 
@@ -349,7 +355,7 @@ def process_airport(
         cycle.reminders_sent += 1  # automatic reminders and their counters are not recorded (D15)
         cycle.last_reminder_at = now
         counts["remindersQueued"] = 1
-    mailing.next_send_due_at, mailing.next_send_kind = None, None
+    clear_next_send(mailing)
     session.flush()
     return counts
 

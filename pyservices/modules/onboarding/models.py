@@ -142,6 +142,7 @@ class OnboardingAirportMailing(StandardColumns, Base):
     pause_source: Mapped[str | None] = mapped_column(Code(10), nullable=True)
     next_send_due_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     next_send_kind: Mapped[str | None] = mapped_column(Code(10), nullable=True)
+    next_send_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("0"))  # B114
     last_sent_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 

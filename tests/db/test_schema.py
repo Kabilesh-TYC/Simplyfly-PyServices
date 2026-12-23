@@ -45,7 +45,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0013"  # 0013_reminder_schedule (B113)
+HEAD = "0014"  # 0014_next_send_manual (B114)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -1459,3 +1459,16 @@ def test_reminder_schedule_replaces_interval_and_maximum(test_engine: Engine, al
         with test_engine.begin() as connection:
             connection.execute(text("DELETE FROM core_settings"))
         command.upgrade(alembic_config, "head")
+
+
+def test_next_send_manual_downgrade_and_upgrade(test_engine: Engine, alembic_config: Config):
+    """0014 (B114): one column, off by default."""
+    try:
+        command.downgrade(alembic_config, "0013")
+        with test_engine.connect() as connection:
+            columns = {column["name"] for column in inspect(connection).get_columns("onboarding_airport_mailing")}
+        assert "next_send_manual" not in columns
+    finally:
+        command.upgrade(alembic_config, "head")
+    with test_engine.connect() as connection:
+        _assert_full_schema(connection)

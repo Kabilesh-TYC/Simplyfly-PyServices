@@ -42,6 +42,7 @@ MAILING = "onboarding_airport_mailing"
 CYCLES = "onboarding_cycles"
 COUNTED_EMAIL_STATUSES = ("sending", "sent", "unknown")  # the daily / hourly limits count their addresses
 PAUSE_COLUMNS = ("pause_code", "paused_until", "pause_source", "pause_reason")
+MAX_DAYS_AHEAD = 730  # B114: of a picked day, as the longest interval_days_override
 MSG_ALREADY_QUEUED = "A request or reminder of this cycle is already waiting to be sent."  # §9.8, §10.5 (B58)
 
 
@@ -163,6 +164,12 @@ def mailing_of(session: Session, airport_id: str) -> OnboardingAirportMailing:
     ).one()
 
 
+def clear_next_send(mailing: OnboardingAirportMailing) -> None:
+    """Nothing is planned: an email was just queued, or none is due. A picked day ends here too (B114). Scheduler
+    fields, not recorded (DB §10.6)."""
+    mailing.next_send_due_at, mailing.next_send_kind, mailing.next_send_manual = None, None, False
+
+
 # --- Views ---------------------------------------------------------------------------------------------------------
 
 
@@ -187,6 +194,9 @@ def mailing_view(
         pause_source=mailing.pause_source,
         next_send_due_at=mailing.next_send_due_at,
         next_send_kind=mailing.next_send_kind,
+        next_send_manual=mailing.next_send_manual,
+        sending_days=settings["mailing.window_days"],
+        days_off=settings["mailing.blackout_dates"],
         last_sent_at=mailing.last_sent_at,
         state=state,
         blockers=[
@@ -313,17 +323,65 @@ def update_mailing(
     now: datetime,
 ) -> OnboardingAirportMailing:
     """§9.2 (the airport row is locked): ``changes`` holds the sent keys of ``auto_mailing_enabled`` /
-    ``interval_days_override``; then ``recalculate_airport`` in the same transaction."""
+    ``interval_days_override`` / ``next_send_on`` (B114, applied last); then ``recalculate_airport`` in the same
+    transaction."""
     from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
 
     mailing = lock_mailing(session, airport.id)
     check_and_bump(mailing, lock_version)
     for field, value in changes.items():
-        _set(recorder, MAILING, mailing, _label(airport), field, value)
+        if field != "next_send_on":
+            _set(recorder, MAILING, mailing, _label(airport), field, value)
+    if "interval_days_override" in changes:
+        mailing.next_send_manual = False  # the last edit wins (B114)
     mailing.updated_by = recorder.actor.user_id
     session.flush()
     recalculate_airport(session, airport.id, now=now, settings=settings)
+    if "next_send_on" in changes:
+        _pick_next_send(session, airport, mailing, changes["next_send_on"], recorder, settings, now)
     return mailing
+
+
+def _pick_next_send(
+    session: Session,
+    airport: OnboardingAirport,
+    mailing: OnboardingAirportMailing,
+    day: date | None,
+    recorder: ChangeRecorder,
+    settings: Mapping[str, Any],
+    now: datetime,
+) -> None:
+    """B114: the next email goes out on ``day`` when the window opens; None = back to the automatic date. Recorded,
+    unlike the dates the scheduler sets."""
+    from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
+
+    before = mailing.next_send_due_at
+    if day is None:
+        mailing.next_send_manual = False
+        recalculate_airport(session, airport.id, now=now, settings=settings)
+    else:
+        if mailing.next_send_kind is None:
+            raise WrongState("No next email is planned, so its day cannot be changed.")
+        mailing.next_send_due_at, mailing.next_send_manual = _sending_time(day, settings, now), True
+    recorder.changed(MAILING, mailing.id, _label(airport), "next_send_due_at", before, mailing.next_send_due_at)
+    session.flush()
+
+
+def _sending_time(day: date, settings: Mapping[str, Any], now: datetime) -> datetime:
+    """When the sending window opens on ``day`` (``now`` when it is open already); 422 when nothing can be sent then."""
+    zone = _zone(settings)
+    opens = datetime.combine(day, _clock_time(settings["mailing.window_start"]), tzinfo=zone).astimezone(UTC)
+    closes = datetime.combine(day, _clock_time(settings["mailing.window_end"]), tzinfo=zone).astimezone(UTC)
+    message = None
+    if closes <= now:
+        message = "Pick a later day: sending is already over on this one."
+    elif (day - clock.local_date(now, settings["mailing.timezone"])).days > MAX_DAYS_AHEAD:
+        message = f"Pick a day within the next {MAX_DAYS_AHEAD} days."
+    elif not _is_window_day(day, settings) or _is_blackout(day, settings):
+        message = "Nothing is sent on this day. Pick a sending day."
+    if message is not None:
+        raise HttpError(422, "validation_failed", message, [{"field": "nextSendOn", "message": message}])
+    return max(opens, now)
 
 
 def pause_mailing(
@@ -539,7 +597,7 @@ def start_cycle_now(
         company=company,
         now=now,
     )
-    mailing.next_send_due_at, mailing.next_send_kind = None, None  # a scheduler field: not recorded (DB §10.6)
+    clear_next_send(mailing)
     record_cycle_started(recorder_for(airport.id, email.id), airport, cycle)
     session.flush()
     return cycle, email
@@ -612,6 +670,7 @@ def send_reminder(
     label = cycle_label(airport, cycle)
     _set(recorder, CYCLES, cycle, label, "reminders_sent", cycle.reminders_sent + 1)
     _set(recorder, CYCLES, cycle, label, "last_reminder_at", now)
+    clear_next_send(mailing)
     cycle.updated_by = user_id
     session.flush()
     return email

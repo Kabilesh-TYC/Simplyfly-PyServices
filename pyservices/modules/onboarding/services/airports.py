@@ -566,7 +566,7 @@ def delete_airport(
             email.status, email.failed_at, email.last_error = "failed", now, "withdrawn: airport deleted"
     # 6. Mailing: next_send_due_at / next_send_kind cleared (scheduler fields, not recorded). Recipients untouched.
     mailing = mailing_service.mailing_of(session, airport.id)
-    mailing.next_send_due_at, mailing.next_send_kind = None, None
+    mailing_service.clear_next_send(mailing)
     session.flush()
     return airport
 

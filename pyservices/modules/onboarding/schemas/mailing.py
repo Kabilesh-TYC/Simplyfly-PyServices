@@ -11,10 +11,12 @@ IntervalDays = Annotated[int, Field(ge=1, le=730)]
 
 
 class MailingUpdate(RequestModel):
-    """§9.2: only the keys that are sent change; ``intervalDaysOverride: null`` removes the override."""
+    """§9.2: only the keys that are sent change; ``intervalDaysOverride: null`` removes the override,
+    ``nextSendOn: null`` a picked day (B114)."""
 
     auto_mailing_enabled: bool = None  # type: ignore[assignment]  # optional, but never null when sent
     interval_days_override: IntervalDays | None = None
+    next_send_on: LocalDate | None = None  # B114: the day of the next email, once
     lock_version: int
     reason: Reason | None = None
 
