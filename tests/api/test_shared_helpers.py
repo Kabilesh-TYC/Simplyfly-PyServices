@@ -337,6 +337,7 @@ def test_not_restorable(row: CoreFieldChange, state: dict | None, truncated: boo
         (change("onboarding_airports", "iata_code", old="BOM"), {"iata_code": None}),
         (change("onboarding_recipients", "mail_role"), {}),
         (change("onboarding_airport_mailing", "interval_days_override"), {}),
+        (change("onboarding_airport_mailing", "reminder_days_override"), {}),
         (change("onboarding_airport_mailing", "paused_until"), {}),
     ],
 )

@@ -45,7 +45,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0014"  # 0014_next_send_manual (B114)
+HEAD = "0015"  # 0015_airport_reminders (B116)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -1468,6 +1468,19 @@ def test_next_send_manual_downgrade_and_upgrade(test_engine: Engine, alembic_con
         with test_engine.connect() as connection:
             columns = {column["name"] for column in inspect(connection).get_columns("onboarding_airport_mailing")}
         assert "next_send_manual" not in columns
+    finally:
+        command.upgrade(alembic_config, "head")
+    with test_engine.connect() as connection:
+        _assert_full_schema(connection)
+
+
+def test_airport_reminders_downgrade_and_upgrade(test_engine: Engine, alembic_config: Config):
+    """0015 (B116): one column, NULL by default."""
+    try:
+        command.downgrade(alembic_config, "0014")
+        with test_engine.connect() as connection:
+            columns = {column["name"] for column in inspect(connection).get_columns("onboarding_airport_mailing")}
+        assert "reminder_days_override" not in columns
     finally:
         command.upgrade(alembic_config, "head")
     with test_engine.connect() as connection:

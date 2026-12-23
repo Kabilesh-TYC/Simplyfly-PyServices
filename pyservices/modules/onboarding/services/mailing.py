@@ -180,14 +180,20 @@ def mailing_view(
     settings: Mapping[str, Any],
     now: datetime,
 ) -> AirportMailing:
+    from pyservices.modules.onboarding.jobs.scheduler import reminder_progress
     from pyservices.modules.onboarding.services import status  # status imports this module
 
     session.flush()
+    sent_at, count_from = reminder_progress(session, airport, mailing, settings)
     _, state = status.statuses_of(session, airport.id, settings, now)
     return AirportMailing(
         auto_mailing_enabled=mailing.auto_mailing_enabled,
         interval_days_override=mailing.interval_days_override,
         effective_interval_days=effective_interval_days(mailing, settings),
+        reminder_days_override=mailing.reminder_days_override,
+        reminder_days_default=settings["reminders.schedule_days"],
+        reminders_sent_at=sent_at,
+        reminders_count_from=count_from,
         paused_until=mailing.paused_until,
         pause_code=mailing.pause_code,
         pause_reason=mailing.pause_reason,
@@ -323,8 +329,8 @@ def update_mailing(
     now: datetime,
 ) -> OnboardingAirportMailing:
     """§9.2 (the airport row is locked): ``changes`` holds the sent keys of ``auto_mailing_enabled`` /
-    ``interval_days_override`` / ``next_send_on`` (B114, applied last); then ``recalculate_airport`` in the same
-    transaction."""
+    ``interval_days_override`` / ``reminder_days_override`` (B116) / ``next_send_on`` (B114, applied last); then
+    ``recalculate_airport`` in the same transaction."""
     from pyservices.modules.onboarding.jobs.scheduler import recalculate_airport
 
     mailing = lock_mailing(session, airport.id)
@@ -614,10 +620,9 @@ def send_reminder(
     now: datetime,
 ) -> OnboardingEmail:
     """§9.8: locks the airport row, then the open cycle (§3.6); checks → 409: ``mailing_disabled`` · ``paused`` ·
-    ``no_open_cycle`` · ``already_queued`` · ``max_reminders`` · ``no_to_recipient`` · ``daily_limit`` ·
-    ``company_details_missing`` (O19). Queues a
+    ``no_open_cycle`` · ``already_queued`` · ``no_to_recipient`` · ``daily_limit`` ·
+    ``company_details_missing`` (O19). The reminder limit is for automatic reminders only (B117). Queues a
     reminder (admin, ``ignoreWindow``); the cycle's ``reminders_sent += 1``, ``last_reminder_at = now`` (M7)."""
-    from pyservices.modules.onboarding.jobs.scheduler import reminder_limit_applies
     from pyservices.modules.onboarding.services import status
     from pyservices.modules.onboarding.services.airports import lock_airport, open_cycle_of
     from pyservices.modules.onboarding.services.emails import (
@@ -645,8 +650,6 @@ def send_reminder(
     )
     if pending:
         raise HttpError(409, "already_queued", MSG_ALREADY_QUEUED)
-    if reminder_limit_applies(cycle, settings):
-        raise HttpError(409, "max_reminders", "The cycle has had the maximum number of reminders.")
     counts = status.usable_counts(session, airport.id)
     if lacks_recipient(counts, settings):
         raise HttpError(409, "no_to_recipient", "The airport has no usable To recipient.")

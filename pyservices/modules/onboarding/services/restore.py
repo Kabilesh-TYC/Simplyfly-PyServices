@@ -85,7 +85,15 @@ RESTORABLE_FIELDS: Mapping[str, frozenset[str]] = {
         }
     ),  # not email, deleted_at, deleted_by, nor the bounce and import columns
     "onboarding_airport_mailing": frozenset(
-        {"auto_mailing_enabled", "interval_days_override", "pause_code", "paused_until", "pause_reason", "pause_source"}
+        {
+            "auto_mailing_enabled",
+            "interval_days_override",
+            "reminder_days_override",
+            "pause_code",
+            "paused_until",
+            "pause_reason",
+            "pause_source",
+        }
     ),
 }
 # Restored by fieldChangeIds on any action (their row may have been deleted by a reset).
@@ -126,6 +134,7 @@ FIELD_ORDER: Mapping[str, tuple[str, ...]] = {
     MAILING: (
         "auto_mailing_enabled",
         "interval_days_override",
+        "reminder_days_override",
         "pause_code",
         "paused_until",
         "pause_source",
@@ -134,7 +143,7 @@ FIELD_ORDER: Mapping[str, tuple[str, ...]] = {
 }
 RECIPIENT_EDIT = ("name", "designation", "designation_other", "phone")  # §8.3
 DO_NOT_CONTACT = ("do_not_contact", "do_not_contact_reason")  # §8.5: one value
-MAILING_EDIT = ("auto_mailing_enabled", "interval_days_override")  # §9.2
+MAILING_EDIT = ("auto_mailing_enabled", "interval_days_override", "reminder_days_override")  # §9.2
 PAUSE = ("pause_code", "paused_until", "pause_source", "pause_reason")  # §9.3 / §9.4: one value (B41)
 
 MSG_INVALID = "The request is invalid."

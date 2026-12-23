@@ -173,6 +173,6 @@ def blockers(
             OnboardingCycle.airport_id == airport.id, OnboardingCycle.status == "awaiting_answer"
         )
     )
-    if cycle is not None and reminder_limit_applies(cycle, settings):
+    if cycle is not None and reminder_limit_applies(cycle, mailing, settings):
         found.append(("max_reminders_reached", None))
     return found

@@ -42,6 +42,10 @@ class AirportMailing(CamelModel):
     auto_mailing_enabled: bool
     interval_days_override: int | None
     effective_interval_days: int
+    reminder_days_override: list[int] | None  # B116: the airport's own reminders; None = reminders.schedule_days
+    reminder_days_default: list[int]
+    reminders_sent_at: list[DateTimeZ | None]  # of the request awaiting an answer; None = not sent
+    reminders_count_from: DateTimeZ | None  # the next reminder's days count from here
     paused_until: DateTimeZ | None
     pause_code: str | None
     pause_reason: str | None

@@ -136,6 +136,7 @@ class OnboardingAirportMailing(StandardColumns, Base):
     airport_id: Mapped[str] = mapped_column(Id(), nullable=False)
     auto_mailing_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
     interval_days_override: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    reminder_days_override: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True), nullable=True)  # B116
     paused_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     pause_code: Mapped[str | None] = mapped_column(Code(20), nullable=True)
     pause_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)

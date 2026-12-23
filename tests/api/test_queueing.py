@@ -319,9 +319,6 @@ def test_send_reminder_conflicts_in_order(client: TestClient, boss: str, data: D
     expect("already_queued")
     queued.status, queued.sent_at = "sent", NOW - timedelta(days=3)
     data.commit()
-    expect("max_reminders")  # the only entry of reminders.schedule_days is used, after_max = no_response
-    cycle.reminders_sent = 0
-    data.commit()
     expect("no_to_recipient")
     data.recipient(airport)
     data.recipient(airport, designation="terminal_manager")
@@ -331,23 +328,20 @@ def test_send_reminder_conflicts_in_order(client: TestClient, boss: str, data: D
     assert remind(client, boss, airport).status_code == 202
 
 
-def test_send_reminder_keep_reminding_has_no_max(client: TestClient, boss: str, data: Data) -> None:
-    data.setting("mailing.enabled", True)
-    data.setting("reminders.after_max", "keep_reminding")
-    airport = mailable(data)
-    awaiting(data, airport, reminders_sent=5)
-    assert remind(client, boss, airport).status_code == 202
-
-
 @pytest.mark.parametrize("after_max", ["no_response", "pause_airport", "keep_reminding"])
-def test_send_reminder_empty_list_allows_none(client: TestClient, boss: str, data: Data, after_max: str) -> None:
-    """B113: no entries means no reminders, by hand either, whatever reminders.after_max says."""
+@pytest.mark.parametrize(("schedule", "sent"), [([2, 1], 2), ([2, 1], 5), ([], 0)])
+def test_send_reminder_has_no_limit(
+    client: TestClient, boss: str, data: Data, after_max: str, schedule: list[int], sent: int
+) -> None:
+    """B117: by hand also after the last reminder of the list, or without a list; it counts as the others do."""
     data.setting("mailing.enabled", True)
     data.setting("reminders.after_max", after_max)
-    data.setting("reminders.schedule_days", [])
+    data.setting("reminders.schedule_days", schedule)
     airport = mailable(data)
-    awaiting(data, airport)
-    assert_error(remind(client, boss, airport), 409, "max_reminders")
+    cycle = awaiting(data, airport, reminders_sent=sent)
+    assert remind(client, boss, airport).status_code == 202
+    data.session.refresh(cycle)
+    assert (cycle.reminders_sent, cycle.last_reminder_at) == (sent + 1, NOW)
 
 
 def test_send_reminder_errors(client: TestClient, admin: str, boss: str, data: Data, grant) -> None:

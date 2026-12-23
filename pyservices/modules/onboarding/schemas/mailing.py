@@ -8,14 +8,16 @@ from pyservices.core.http import CamelModel, RequestModel
 from pyservices.modules.onboarding.schemas.common import Cycle, EmailListItem, LocalDate, Reason, ShortReason
 
 IntervalDays = Annotated[int, Field(ge=1, le=730)]
+ReminderDays = Annotated[list[Annotated[int, Field(ge=1, le=90)]], Field(max_length=10)]  # as reminders.schedule_days
 
 
 class MailingUpdate(RequestModel):
-    """§9.2: only the keys that are sent change; ``intervalDaysOverride: null`` removes the override,
-    ``nextSendOn: null`` a picked day (B114)."""
+    """§9.2: only the keys that are sent change; ``intervalDaysOverride: null`` and
+    ``reminderDaysOverride: null`` (B116) remove the override, ``nextSendOn: null`` a picked day (B114)."""
 
     auto_mailing_enabled: bool = None  # type: ignore[assignment]  # optional, but never null when sent
     interval_days_override: IntervalDays | None = None
+    reminder_days_override: ReminderDays | None = None  # B116
     next_send_on: LocalDate | None = None  # B114: the day of the next email, once
     lock_version: int
     reason: Reason | None = None

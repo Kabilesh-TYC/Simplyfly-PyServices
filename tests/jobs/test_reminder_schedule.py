@@ -120,3 +120,18 @@ def test_a_changed_list_applies_to_open_cycles(run_scheduler: Callable, data: Da
     summary(run_scheduler(), airportsChecked=1)
     assert data.mailing(airport).next_send_due_at is None
     assert db_session.get(OnboardingCycle, cycle.id).status == "awaiting_answer"
+
+
+def test_an_airports_own_list(run_scheduler: Callable, data: Data, db_session: Session) -> None:
+    """B116: reminded and closed by its own list; the other airport by the setting ([2, 1])."""
+    own, _ = waiting(data, 3 * DAY)
+    data.mailing(own).reminder_days_override = [4]
+    due, _ = waiting(data, 4 * DAY)
+    data.mailing(due).reminder_days_override = [4]
+    done, cycle = waiting(data, 10 * DAY, 7 * DAY)  # one reminder sent, 7 days ago
+    data.mailing(done).reminder_days_override = [4]
+    waiting(data, 3 * DAY)
+    data.commit()
+    summary(run_scheduler(), airportsChecked=4, remindersQueued=2, noResponse=1)
+    assert data.mailing(own).next_send_due_at == NOW + DAY
+    assert db_session.get(OnboardingCycle, cycle.id).status == "no_response"

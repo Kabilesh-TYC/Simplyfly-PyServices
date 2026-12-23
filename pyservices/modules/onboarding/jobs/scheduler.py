@@ -54,20 +54,59 @@ NO_RESPONSE_PAUSE = {
 }
 
 
-def reminder_limit_applies(cycle: OnboardingCycle, settings: Mapping[str, Any]) -> bool:
-    """B113: every reminder of ``reminders.schedule_days`` was used, unless ``reminders.after_max`` is
+def reminder_schedule(mailing: OnboardingAirportMailing, settings: Mapping[str, Any]) -> list[int]:
+    """B116: the airport's own reminder waits, else ``reminders.schedule_days``."""
+    override = mailing.reminder_days_override
+    return override if override is not None else settings["reminders.schedule_days"]
+
+
+def reminder_limit_applies(
+    cycle: OnboardingCycle, mailing: OnboardingAirportMailing, settings: Mapping[str, Any]
+) -> bool:
+    """B113: every reminder of the airport's ``reminder_schedule`` was used, unless ``reminders.after_max`` is
     ``keep_reminding``; an empty list means no reminders whatever ``after_max`` says."""
-    schedule = settings["reminders.schedule_days"]
+    schedule = reminder_schedule(mailing, settings)
     return cycle.reminders_sent >= len(schedule) and (
         settings["reminders.after_max"] != "keep_reminding" or not schedule
     )
 
 
-def reminder_wait_days(cycle: OnboardingCycle, settings: Mapping[str, Any]) -> int:
+def reminder_wait_days(cycle: OnboardingCycle, mailing: OnboardingAirportMailing, settings: Mapping[str, Any]) -> int:
     """B113: the days before the cycle's next reminder; after the end of the list (``keep_reminding``) its last wait
     repeats. Only when ``reminder_limit_applies`` is false, so the list is never empty."""
-    schedule = settings["reminders.schedule_days"]
+    schedule = reminder_schedule(mailing, settings)
     return schedule[min(cycle.reminders_sent, len(schedule) - 1)]
+
+
+def _is_mailed(airport: OnboardingAirport, mailing: OnboardingAirportMailing) -> bool:
+    return airport.is_active and airport.email_contactable and mailing.auto_mailing_enabled
+
+
+def _reminders_count_from(emails: list[OnboardingEmail], settings: Mapping[str, Any]) -> datetime | None:
+    """What the next reminder's wait counts from: when the newest of the open cycle's ``emails`` ended (B113: so a
+    reminder that failed does not make the next one due at once). None when no reminder can follow: reminders are off,
+    an email is still ``queued`` / ``sending``, or none was sent."""
+    statuses = {email.status for email in emails}
+    if not settings["reminders.enabled"] or statuses & {"queued", "sending"} or "sent" not in statuses:
+        return None
+    return max(ended for email in emails if (ended := _ended_at(email)) is not None)
+
+
+def reminder_progress(
+    session: Session, airport: OnboardingAirport, mailing: OnboardingAirportMailing, settings: Mapping[str, Any]
+) -> tuple[list[datetime | None], datetime | None]:
+    """B116, for the airport page: when each reminder of the cycle awaiting an answer was sent, oldest first (None =
+    not sent), and what the next one's wait counts from."""
+    cycle = session.scalar(
+        select(OnboardingCycle).where(
+            OnboardingCycle.airport_id == airport.id, OnboardingCycle.status == "awaiting_answer"
+        )
+    )
+    if cycle is None:
+        return [], None
+    emails = _cycle_emails(session, cycle.id)
+    sent_at = [email.sent_at for email in reversed(emails) if email.kind == "reminder"]
+    return sent_at, _reminders_count_from(emails, settings) if _is_mailed(airport, mailing) else None
 
 
 def _next_send(
@@ -77,7 +116,7 @@ def _next_send(
     settings: Mapping[str, Any],
     now: datetime,
 ) -> tuple[datetime, str] | None:
-    if not airport.is_active or not airport.email_contactable or not mailing.auto_mailing_enabled:
+    if not _is_mailed(airport, mailing):
         return None
     override = mailing.interval_days_override
     interval = timedelta(days=override if override is not None else settings["mailing.default_interval_days"])
@@ -90,16 +129,10 @@ def _next_send(
         if open_cycle.status == "answer_received":
             return None
         # awaiting_answer
-        if not settings["reminders.enabled"]:
+        count_from = _reminders_count_from(_cycle_emails(session, open_cycle.id), settings)
+        if count_from is None or reminder_limit_applies(open_cycle, mailing, settings):
             return None
-        emails = _cycle_emails(session, open_cycle.id)
-        if any(email.status in ("queued", "sending") for email in emails):
-            return None
-        if all(email.status != "sent" for email in emails) or reminder_limit_applies(open_cycle, settings):
-            return None
-        # B113: from when the newest one ended, so a reminder that failed does not make the next one due at once.
-        last_ended = max(ended for email in emails if (ended := _ended_at(email)) is not None)
-        return last_ended + timedelta(days=reminder_wait_days(open_cycle, settings)), "reminder"
+        return count_from + timedelta(days=reminder_wait_days(open_cycle, mailing, settings)), "reminder"
 
     # No open cycle: kind "request", first matching rule.
     newest = session.scalar(
@@ -218,11 +251,15 @@ def _set_all(recorder: ChangeRecorder, entity: str, row: Any, label: str, values
 
 
 def _reminder_limit_reached(
-    cycle: OnboardingCycle, emails: list[OnboardingEmail], settings: Mapping[str, Any], now: datetime
+    cycle: OnboardingCycle,
+    mailing: OnboardingAirportMailing,
+    emails: list[OnboardingEmail],
+    settings: Mapping[str, Any],
+    now: datetime,
 ) -> bool:
     """Step 2: the limit applies, the newest request / reminder ended (B57: sent, failed or unknown, ``_ended_at``)
     at least ``FINAL_WAIT_DAYS`` ago, and no email of the cycle is ``queued`` / ``sending``."""
-    if cycle.status != "awaiting_answer" or not reminder_limit_applies(cycle, settings) or not emails:
+    if cycle.status != "awaiting_answer" or not reminder_limit_applies(cycle, mailing, settings) or not emails:
         return False
     if any(email.status in ("queued", "sending") for email in emails):
         return False
@@ -298,7 +335,7 @@ def process_airport(
             _set_all(recorder, mailing_service.CYCLES, cycle, cycle_label, values)
             counts["notDelivered"] = 1
         # 2. Reminder limit.
-        elif _reminder_limit_reached(cycle, emails, settings, now):
+        elif _reminder_limit_reached(cycle, mailing, emails, settings, now):
             recorder = _system_recorder(session, airport.id, None)
             _set_all(recorder, mailing_service.CYCLES, cycle, cycle_label, {"status": "no_response", "closed_at": now})
             if settings["reminders.after_max"] == "pause_airport":
