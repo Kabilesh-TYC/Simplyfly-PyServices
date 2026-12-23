@@ -379,11 +379,41 @@
     }
   }
 
+  // With India chosen the box holds the 10 digits after +91 (B119): a pasted +91, 91 or leading 0 is taken off first, so
+  // the cut never keeps the wrong ten. A number typed with another country's + code is left as it is.
+  var INDIA_DIGITS = 10;
+
+  function cleanPhone(input) {
+    var value = input.value.replace(/[^0-9 ()+\-]/g, "").replace(/(?!^)\+/g, "");
+    var select = input.parentElement.querySelector(".dial select");
+    if (!select || select.value !== "India") {
+      return value;
+    }
+    value = value.replace(/^\+91[\s\-]*/, "");
+    if (value.charAt(0) === "+") {
+      return value;
+    }
+    if (/^91/.test(value) && value.replace(/[^0-9]/g, "").length === INDIA_DIGITS + 2) {
+      value = value.replace(/^91[\s\-]*/, "");
+    }
+    value = value.replace(/^(\(?)0/, "$1");
+    var seen = 0;
+    for (var i = 0; i < value.length; i += 1) {
+      if (/[0-9]/.test(value.charAt(i))) {
+        seen += 1;
+        if (seen > INDIA_DIGITS) {
+          return value.slice(0, i).trimEnd();
+        }
+      }
+    }
+    return value;
+  }
+
   form.addEventListener("input", function (event) {
     if (event.target.hasAttribute("data-ifsc")) {
       event.target.value = event.target.value.toUpperCase();
     } else if (event.target.type === "tel") {
-      keepOnly(event.target, event.target.value.replace(/[^0-9 ()+\-]/g, "").replace(/(?!^)\+/g, ""));
+      keepOnly(event.target, cleanPhone(event.target));
     } else if (event.target.getAttribute("data-field") === "accountNumber") {
       keepOnly(event.target, event.target.value.replace(/[^0-9]/g, ""));
     } else if (event.target.tagName === "TEXTAREA") {
@@ -406,6 +436,8 @@
     }
     if (event.target.matches(".dial select")) {
       showCode(event.target);
+      var phone = event.target.closest(".input-wrap").querySelector("input[type=tel]");
+      keepOnly(phone, cleanPhone(phone));
     }
     refresh();
   });

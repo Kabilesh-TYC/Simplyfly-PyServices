@@ -45,7 +45,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingRecipient,
 )
 
-HEAD = "0015"  # 0015_airport_reminders (B116)
+HEAD = "0016"  # 0016_vendor_bank_details (B118)
 PRD_DATABASE = PROJECT_ROOT / "docs" / "prd-database.md"
 VIEW_CHECKS = {"core_permission_defaults": "ck_cpd_view_always_on", "core_admin_permissions": "ck_cap_view_always_on"}
 
@@ -130,6 +130,7 @@ VENDOR_CONSTRAINTS = {
         "fk_ove_airport",
         "ck_ove_category",
         "ck_ove_email_or_phone",
+        "ck_ove_bank",  # 0016 (B118)
     },
 }
 # Every constraint and index name of §8 and §9, per table (PRIMARY KEY excluded).
@@ -1483,5 +1484,43 @@ def test_airport_reminders_downgrade_and_upgrade(test_engine: Engine, alembic_co
         assert "reminder_days_override" not in columns
     finally:
         command.upgrade(alembic_config, "head")
+    with test_engine.connect() as connection:
+        _assert_full_schema(connection)
+
+
+def test_vendor_bank_details_downgrade_refuses_while_used_then_round_trips(test_engine: Engine, alembic_config: Config):
+    """0016 (B118): refused while a vendor has bank details, so none is lost."""
+    airport_id, vendor_id = new_id(), new_id()
+    try:
+        with test_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_airports (id, icao_code, name, operator_name, operator_type, state, city, "
+                    "atc_satco_applicable, email_contactable, is_active, source) VALUES (:id, 'VZZV', 'Test Airport', "
+                    "'Test Operator', 'private', 'Test State', 'Test City', FALSE, TRUE, TRUE, 'manual')"
+                ),
+                {"id": airport_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO onboarding_vendors (id, airport_id, category, organization_name, email,"
+                    " account_holder_enc, account_number_enc, ifsc_enc, enc_key_id)"
+                    " VALUES (:id, :airport_id, 'gha', 'Example GHA', 'ops@example.com', 'x', 'x', 'x', 't1')"
+                ),
+                {"id": vendor_id, "airport_id": airport_id},
+            )
+        with pytest.raises(RuntimeError, match="bank details"):
+            command.downgrade(alembic_config, "0015")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_vendors WHERE id = :id"), {"id": vendor_id})
+        command.downgrade(alembic_config, "0015")
+        with test_engine.connect() as connection:
+            columns = {column["name"] for column in inspect(connection).get_columns("onboarding_vendors")}
+        assert "enc_key_id" not in columns and "phone" in columns
+    finally:
+        command.upgrade(alembic_config, "head")
+        with test_engine.begin() as connection:
+            connection.execute(text("DELETE FROM onboarding_vendors WHERE id = :id"), {"id": vendor_id})
+            connection.execute(text("DELETE FROM onboarding_airports WHERE id = :id"), {"id": airport_id})
     with test_engine.connect() as connection:
         _assert_full_schema(connection)

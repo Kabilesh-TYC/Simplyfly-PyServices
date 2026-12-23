@@ -833,6 +833,12 @@ class OnboardingVendor(StandardColumns, Base):
         ForeignKeyConstraint(["airport_id"], ["onboarding_airports.id"], name="fk_ove_airport"),
         Check("category IN ('gha','catering','mro')", "ck_ove_category"),
         Check("email IS NOT NULL OR phone IS NOT NULL", "ck_ove_email_or_phone"),
+        Check(
+            "(account_holder_enc IS NULL) = (enc_key_id IS NULL) "
+            "AND (account_number_enc IS NULL) = (enc_key_id IS NULL) AND (ifsc_enc IS NULL) = (enc_key_id IS NULL) "
+            "AND (bank_branch_enc IS NULL OR enc_key_id IS NOT NULL)",
+            "ck_ove_bank",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Id(), primary_key=True)
@@ -842,3 +848,9 @@ class OnboardingVendor(StandardColumns, Base):
     contact_person: Mapped[str | None] = mapped_column(String(150), nullable=True)
     email: Mapped[str | None] = mapped_column(Ascii(254), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Bank details (B118, migration 0016): one account, all NULL when there is none.
+    account_holder_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(1200), nullable=True)
+    bank_branch_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(1200), nullable=True)
+    account_number_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(128), nullable=True)
+    ifsc_enc: Mapped[bytes | None] = mapped_column(mysql.VARBINARY(128), nullable=True)
+    enc_key_id: Mapped[str | None] = mapped_column(Ascii(20), nullable=True)

@@ -30,6 +30,7 @@ VENDOR_KEYS = {
     "contactPerson",
     "email",
     "phone",
+    "bank",
     "createdAt",
     "updatedAt",
     "lockVersion",

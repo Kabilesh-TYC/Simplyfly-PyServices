@@ -33,6 +33,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswerSet,
     OnboardingBankValidation,
     OnboardingInboundEmail,
+    OnboardingVendor,
     OnboardingZohoSubmission,
 )
 from pyservices.modules.onboarding.services.answers import Submission
@@ -111,7 +112,18 @@ def test_every_table_moves_to_the_new_keys(
         enc_key_id="old",
     )
     mail = add_mail_account(db_session, old, address="desk@example.com", secret="abcdabcdabcdabcd")  # B111
-    db_session.add_all([validation, reply, zoho])
+    vendor = OnboardingVendor(  # B118
+        id=new_id(),
+        airport_id=airport.id,
+        category="mro",
+        organization_name="Example MRO",
+        email="ops@example.com",
+        account_holder_enc=old.encrypt_text("Example MRO Ltd", 800),
+        account_number_enc=old.encrypt_text("000111222333", 31),
+        ifsc_enc=old.encrypt_text("ABCD0123456", 31),
+        enc_key_id="old",
+    )
+    db_session.add_all([validation, reply, zoho, vendor])
     db_session.commit()
     secrets = db_session.scalars(select(CoreFieldChangeSecret)).all()
     assert secrets and {secret.enc_key_id for secret in secrets} == {"old"}
@@ -131,6 +143,7 @@ def test_every_table_moves_to_the_new_keys(
         "answerSets": 1,
         "inboundEmails": 1,
         "zohoSubmissions": 1,
+        "vendorBankDetails": 1,
         "historySecrets": len(secrets),
         "mailAccounts": 1,
         "files": 1,
@@ -151,6 +164,8 @@ def test_every_table_moves_to_the_new_keys(
     assert reply.enc_key_id == "new" and only_new.decrypt_text(reply.html_body_enc) == "<p>the reply</p>"
     zoho = db_session.get(OnboardingZohoSubmission, zoho.id)
     assert zoho.enc_key_id == "new" and only_new.decrypt_text(zoho.payload_enc) == '{"fields": {}, "files": []}'
+    vendor = db_session.get(OnboardingVendor, vendor.id)
+    assert vendor.enc_key_id == "new" and only_new.decrypt_text(vendor.account_number_enc) == "000111222333"
     for secret in db_session.scalars(select(CoreFieldChangeSecret)):
         assert secret.enc_key_id == "new"
         for token in (secret.old_value_enc, secret.new_value_enc):

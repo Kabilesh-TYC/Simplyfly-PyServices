@@ -1,10 +1,10 @@
 """Re-encryption job (PRD API §23.9), manual only.
 
 For bank accounts, bank validations, answer sets (raw payload), inbound emails (bodies), Zoho Forms deliveries
-(payload, B73), ``core_field_change_secrets``, ``core_mail_accounts`` (the mail secrets, B111) and ``core_files``:
-rows whose ``enc_key_id`` is not the current key get every encrypted column re-encrypted with the current key
-(``Crypto.reencrypt``; files through ``FileService.reencrypt``) and ``enc_key_id`` set. Bank accounts whose
-``hmac_key_id`` is not the current HMAC key get the HMAC recomputed from the decrypted IFSC and account number.
+(payload, B73), vendors' bank details (B118), ``core_field_change_secrets``, ``core_mail_accounts`` (the mail secrets,
+B111) and ``core_files``: rows whose ``enc_key_id`` is not the current key get every encrypted column re-encrypted with
+the current key (``Crypto.reencrypt``; files through ``FileService.reencrypt``) and ``enc_key_id`` set. Bank accounts
+whose ``hmac_key_id`` is not the current HMAC key get the HMAC recomputed from the decrypted IFSC and account number.
 
 Batches of 200: each batch is read ``FOR UPDATE`` and written in one transaction (one commit per batch), so a value
 changed meanwhile is never overwritten with its old value. Counts go to the run summary; no ``lock_version`` change and
@@ -29,6 +29,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingAnswerSet,
     OnboardingBankValidation,
     OnboardingInboundEmail,
+    OnboardingVendor,
     OnboardingZohoSubmission,
 )
 
@@ -48,6 +49,7 @@ SUMMARY_KEYS = (
     "answerSets",
     "inboundEmails",
     "zohoSubmissions",
+    "vendorBankDetails",
     "historySecrets",
     "mailAccounts",
     "files",
@@ -96,6 +98,14 @@ class Reencryption:
             zoho,
             zoho.enc_key_id.is_not(None) & (zoho.enc_key_id != key),
             lambda row: self._columns(row, ("payload_enc",), "zohoSubmissions"),
+        )
+        vendor = OnboardingVendor
+        self._each(
+            vendor,
+            vendor.enc_key_id.is_not(None) & (vendor.enc_key_id != key),
+            lambda row: self._columns(
+                row, ("account_holder_enc", "bank_branch_enc", "account_number_enc", "ifsc_enc"), "vendorBankDetails"
+            ),
         )
         secret = CoreFieldChangeSecret
         self._each(

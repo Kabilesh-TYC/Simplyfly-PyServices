@@ -508,7 +508,9 @@ def _bank_access_kinds() -> dict[str, ColumnElement[bool]]:
     bank_attachments = select(OnboardingAttachment.id).where(OnboardingAttachment.question_key.in_(BANK_QUESTIONS))
     what = func.json_unquote(func.json_extract(row.new_value, "$.what"))
     return {
-        "bank_reveal": and_(viewed, row.entity_type == "onboarding_answer_bank_accounts"),
+        "bank_reveal": and_(  # B118: also a vendor's
+            viewed, row.entity_type.in_(("onboarding_answer_bank_accounts", "onboarding_vendors"))
+        ),
         "validation_reveal": and_(viewed, row.entity_type == "onboarding_bank_validations"),
         "attachment_download": and_(
             viewed, row.entity_type == "onboarding_attachments", row.entity_id.in_(bank_attachments)
