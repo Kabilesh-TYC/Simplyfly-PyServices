@@ -130,7 +130,7 @@ def test_the_button_of_answer_by(
     assert "Update Airport Details" in outgoing.html
     if answer_by == "link":
         form_token = test_hmac.email_token(email.id, "form")
-        assert f"/api/v1/onboarding/public/forms/{form_token}" in outgoing.html
+        assert f"/f/{form_token}" in outgoing.html
         assert "zohopublic" not in outgoing.html
     else:
         reply_token = test_hmac.email_token(email.id, "reply")

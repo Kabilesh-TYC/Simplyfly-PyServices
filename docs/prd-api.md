@@ -2,11 +2,18 @@
 
 | | |
 |---|---|
-| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89); 2.3.45 = a manual entry for the request the airport did not answer (B90); 2.3.46 = the affirmation asked on submit (B91); 2.3.47 = the thank-you note (B92); 2.3.48 = no question list in the link and Zoho emails (B93); 2.3.49 = a version setting per request template (B94); 2.3.50 = a preview per template version (B95); 2.3.51 = no question list in the reply and forward emails (B96); 2.3.52 = no One-time / Every 60 days cards (B97); 2.3.53 = justified paragraphs (B98); 2.3.54 = the "Other ways to respond" box (B99); 2.3.55 = the forward callout (B100); 2.3.56 = Forward to a Colleague in the web form and Zoho emails (B101); 2.3.57 = answers from an address that is not a contact (B102); 2.3.58 = emails that read well as plain text (B103) |
+| Version | 2.3 · 2026-10-07 · replaces 2.1 (2026-10-06); 2.2.1 = request transactions and the connection pool (B19); 2.3 = several answers per question (B20); 2.3.1 = MS1 wiring against the built DB layer (B24), no endpoint change; 2.3.2 = MS1 review (B25); 2.3.3 = MS2 details (B26); 2.3.4 = MS2 review (B27); 2.3.5 = MS3 details (B28); 2.3.6 = MS3 review (B29); 2.3.7 = MS4 details (B30); 2.3.8 = MS4 review (B31); 2.3.9 = MS5 details (B32); 2.3.10 = MS5 review (B33); 2.3.11 = MS6 details (B34); 2.3.12 = MS6 review (B35); 2.3.13 = MS6 review, logic (B36); 2.3.14 = MS6 fix review (B37); 2.3.15 = review screen fields (B38); 2.3.16 = alsoUsedBy scope (B39); 2.3.17 = MS7 details (B40); 2.3.18 = MS8 details (B41); 2.3.19 = MS9 details (B42); 2.3.20 = onboarding module and access (B43); 2.3.21 = MS12 access gate (B44); 2.3.22 = operations pages in the module (B45); 2.3.23 = airport editing in the module (B46); 2.3.24 = history in the module (B47); 2.3.25 = airport-scoped history reads (B48); 2.3.26 = emails and exports in the module (B49); 2.3.27 = airports and cycles in the module (B50); 2.3.28 = OpenAI as the default AI provider (B51) and the AI usage page (B52); 2.3.29 = bank value reveal in the module (B53); 2.3.30 = one connection per request for Node lookups (B54) and the import apply re-check (B55); 2.3.31 = DB review fixes (B56-B65); 2.3.32 = forward to a colleague (B66); 2.3.33 = the forward email template (B67); 2.3.34 = company details checked before queueing, preview errors (B70); 2.3.35 = the weekly activity grid (B71); 2.3.36 = email previews as sandboxed HTML (B72); 2.3.37 = Zoho Forms (B73); 2.3.38 = three email templates (B74); 2.3.39 = follow-up on answers (B75); 2.3.40 = the hosted form redesigned, a cheque per bank account (B78); 2.3.41 = why a reply was ignored (B84); 2.3.42 = the airports XLSX export as the master list (B87); 2.3.43 = form submissions in the replies list (B88); 2.3.44 = answers entered on the hosted form by a person (B89); 2.3.45 = a manual entry for the request the airport did not answer (B90); 2.3.46 = the affirmation asked on submit (B91); 2.3.47 = the thank-you note (B92); 2.3.48 = no question list in the link and Zoho emails (B93); 2.3.49 = a version setting per request template (B94); 2.3.50 = a preview per template version (B95); 2.3.51 = no question list in the reply and forward emails (B96); 2.3.52 = no One-time / Every 60 days cards (B97); 2.3.53 = justified paragraphs (B98); 2.3.54 = the "Other ways to respond" box (B99); 2.3.55 = the forward callout (B100); 2.3.56 = Forward to a Colleague in the web form and Zoho emails (B101); 2.3.57 = answers from an address that is not a contact (B102); 2.3.58 = emails that read well as plain text (B103); 2.3.59 = the short form link `/f/{token}` (B115) |
 | Status | Approved design — **build exactly as written** |
 | Scope | HTTP API under `/api/v1` (platform + onboarding module, 18 groups + jobs), the worker process and its six jobs, the hosted form page, the sample admin view |
 | Depends on | [`prd-database.md`](prd-database.md) v2.3.3 — tables (§7–§9 there), core services (§10 there), setting catalogue (§11), permission catalogue (§12). Referenced below as **DB §n**. |
 | Reasons | [`decisions.md`](decisions.md). This document plus the DB PRD is everything needed to build; no other document is required. |
+
+### Changes in v2.3.59 (2026-12-23, decision B115; no schema change)
+
+- §21, §24.3: the form link in emails is `{PUBLIC_BASE_URL}/f/{form_token}`. The four §21 endpoints answer at
+  `/f/{token}` as well as at `/api/v1/onboarding/public/forms/{token}`, which emails sent before still use. The token
+  is unchanged (43 characters). `Module.root_router` mounts these routes outside `/api/v1`; nothing else is there.
+- §28 item 4: the proxy also routes `/f/` to PyServices and masks it in its access log.
 
 ### Changes in v2.3.58 (2026-11-04, decision B103; no schema change)
 
@@ -2383,7 +2390,9 @@ billing email, fee description, validation status — **unmasked**. Encrypts it 
 
 ## 21. Group 17 — Public form (`link` template)
 
-No login; the token in the URL is the key. Paths under `/public/forms/{token}`. Token lookup (every endpoint): a
+No login; the token in the URL is the key. Paths under `/public/forms/{token}`, and the same endpoints at the root of
+the host under `/f/{token}` (B115), the address in the emails. The page works at both: its script posts to the address
+it was opened at. Token lookup (every endpoint): a
 token that does not match `^[A-Za-z0-9_-]{43}$` → 404 before hashing (B23: `token_hash` is ASCII-only);
 `token_hash(token)` = `onboarding_emails.form_token_hash` of an email with `status IN ('sent','unknown')`; not found →
 404 (generic page / JSON); `link_expires_at <= now` → 410 `link_expired`; airport deleted → 404.
@@ -3232,7 +3241,7 @@ right person to answer it. We are writing to you at their request."
   draft (`reply_draft_body`, full level), which the rules parser reads (§23.5). Their HTML has no whitespace around its layout tags and none holding a line break (`core.templates.tidy_layout_whitespace`; nothing shown changes), so a gateway that deletes the tags leaves no indented lines. Template markers: `data-text="skip"`,
   `data-text="slot:answers"`. Older versions keep `html_to_text` of their HTML (B30) and their preheader. The text
   parts are pinned by `tests/modules/onboarding/golden/text/`.
-- `form_url = f"{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}"`;
+- `form_url = f"{PUBLIC_BASE_URL}/f/{form_token}"` (B115);
   `reply_to = plus_address(MAIL_FROM_ADDRESS or SMTP_USERNAME, f"onb-{reply_token}")` (existing `core.addressing`).
 - request/reminder: existing `render_onboarding_email(variant=template_key, OnboardingEmailContext(...))` with the
   `render_context` values + `form_url` + `reply_to_address`, using the questionnaire
@@ -3605,7 +3614,7 @@ Each milestone = one build prompt; done when its tests and its demo pass.
    Before the first migration: as the migrator, create and drop a test trigger on the target. A migration that stops
    part-way leaves tables without a version row (recovery: DB §16, `README.md` "Database (MySQL)", B19).
 4. HTTPS, nginx route `/api/v1/` to PyServices, `client_max_body_size 6m`, `limit_req` on `/api/v1/onboarding/public/`
-   and `/api/v1/onboarding/webhooks/`, nginx access-log format masks `/public/forms/<token>`; uvicorn runs with
+   and `/api/v1/onboarding/webhooks/`, nginx access-log format masks `/public/forms/<token>` and `/f/<token>` (B115: `/f/` is routed to PyServices too); uvicorn runs with
    `--proxy-headers --forwarded-allow-ips=127.0.0.1` so `request.client.host` is the real client IP (used for
    `Actor.ip` when `privacy.record_ip` is on).
    - Transport (A29, §3.7): TLS 1.2+ only; HTTP → HTTPS `301`; `Strict-Transport-Security: max-age=31536000`;

@@ -200,7 +200,7 @@ def test_the_forward_is_the_same_kind_as_the_forwarded_email(
     assert "asked us to send our request to you" in html  # the note naming who asked
     assert f"{reply_address(reply_token(email)).split('@')[0]}-fwd@" in html  # its own forward button
     if expected == "forward_link":
-        assert "/api/v1/onboarding/public/forms/" in html and "As the concerned Point of Contact" in html
+        assert "https://pyservices.example.com/f/" in html and "As the concerned Point of Contact" in html
         form = find_form(db_session, crypto.get_hmac().email_token(email.id, "form"), NOW)  # the colleague's form
         assert (form.email.id, form.email.cycle_id) == (email.id, forwarded_email.cycle_id)
     elif expected == "forward_zoho":

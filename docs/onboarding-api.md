@@ -1052,7 +1052,7 @@ origin as its API — no frontend dependency, no CORS. No login: the token in th
 
 | Method and path | Purpose |
 |---|---|
-| `GET /onboarding/public/forms/{token}` | The form page (HTML) — the link in the email points here |
+| `GET /onboarding/public/forms/{token}` | The form page (HTML). The link in the email points to the same page at `/f/{token}` (B115) |
 | `GET /onboarding/public/forms/{token}/data` | The form's data (JSON) |
 | `POST /onboarding/public/forms/{token}/files` | Upload one file |
 | `POST /onboarding/public/forms/{token}` | Submit |

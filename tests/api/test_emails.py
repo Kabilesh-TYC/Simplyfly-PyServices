@@ -216,7 +216,7 @@ def test_preview_link_template(client: TestClient, admin: str, boss: str, data: 
     assert email.template_key == "link"
     html = client.get(f"{BASE}/emails/{email.id}/preview", headers=bearer(admin)).text
     assert "https://••••" in html  # the form URL placeholder
-    assert "/public/forms/" not in html
+    assert "/public/forms/" not in html and "http://localhost:8000/f/" not in html
 
 
 # --- GET /templates/{key}/versions/{version}/preview (B95) ---------------------------------------------------------
@@ -237,7 +237,7 @@ def test_template_preview_every_version(client: TestClient, admin: str, db_sessi
     assert "Sample Airport" in html and "XXXX" in html
     assert "TEST-CIN-0001" in html  # the company details the server has
     assert "example.invalid" not in html  # the stand-ins only validate the context
-    assert "/public/forms/" not in html
+    assert "/public/forms/" not in html and "http://localhost:8000/f/" not in html
     text = client.get(f"{url}?format=text", headers=bearer(admin))
     assert text.status_code == 200
     assert text.headers["content-type"] == "text/plain; charset=utf-8"

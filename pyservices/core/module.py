@@ -21,5 +21,7 @@ class Module:
     # Development-only routes, also mounted at /api/v1/<name>, but only when ENVIRONMENT=development
     # and DEV_API_KEY is set (see core/dev.py). Protect each route with `require_dev_api_key`.
     dev_router: APIRouter | None = None
+    # Mounted at the root of the host, outside /api/v1, for the few addresses people see (B115: the /f/<token> links).
+    root_router: APIRouter | None = None
     # The module's permission catalogue (PRD database §10.9, §12); `core.auth.require(..., module=name)` checks it.
     permissions: tuple[PermissionDef, ...] = ()

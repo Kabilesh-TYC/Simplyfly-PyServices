@@ -39,7 +39,6 @@ from pyservices.core.ids import new_id
 from pyservices.core.locking import check_and_bump
 from pyservices.core.mail_accounts import MailChoice
 from pyservices.core.mailer import MailerNotConfiguredError
-from pyservices.core.module import API_PREFIX
 from pyservices.core.templates import html_to_text, render_email
 from pyservices.modules.onboarding import emails as onboarding_emails
 from pyservices.modules.onboarding import options, questions, samples
@@ -130,7 +129,7 @@ OPEN_CYCLE_STATUSES = status.OPEN_CYCLE_STATUSES
 REMINDER_PREFIX = "Reminder: "
 DEFAULT_RECIPIENT_NAME = "Airport Director"
 MESSAGE_ID_DOMAIN = "pyservices.simplyfly"
-PUBLIC_FORM_PATH = f"{API_PREFIX}/onboarding/public/forms/"
+SHORT_FORM_PREFIX = "/f"  # B115: the form link in emails; the longer /api/v1/... address still opens
 REPLY_TAG_PREFIX = "onb-"
 
 # §10.3 / B30: placeholders, and the valid stand-ins the context is validated with before they are put in.
@@ -427,8 +426,8 @@ def email_tokens(email: OnboardingEmail, hmac: Hmac) -> tuple[str, str]:
 
 
 def form_url(settings: Settings, form_token: str) -> str:
-    """``{PUBLIC_BASE_URL}/api/v1/onboarding/public/forms/{form_token}`` (§24.3)."""
-    return f"{settings.public_base_url.rstrip('/')}{PUBLIC_FORM_PATH}{form_token}"
+    """``{PUBLIC_BASE_URL}/f/{form_token}`` (§24.3, B115)."""
+    return f"{settings.public_base_url.rstrip('/')}{SHORT_FORM_PREFIX}/{form_token}"
 
 
 def reply_address(choice: MailChoice, reply_token: str) -> str:

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -166,7 +167,7 @@ def test_page(client: TestClient, form: Callable, data: Data, db_session: Sessio
 
 def test_full_strength_token_only(client: TestClient, form: Callable, monkeypatch: pytest.MonkeyPatch) -> None:
     """F3 / B9: the form token is the whole 256-bit HMAC (43 characters); a shorter one, e.g. its first 22 characters,
-    is refused before hashing, and the form is served under /api/v1 only (no short link outside it)."""
+    is refused before hashing, at the short address /f/ too (B115: the path is short, never the token)."""
     _, token = form()
     assert len(token) == 43
     assert client.get(f"{BASE}/public/forms/{token}").status_code == 200
@@ -176,7 +177,7 @@ def test_full_strength_token_only(client: TestClient, form: Callable, monkeypatc
 
     monkeypatch.setattr(service, "token_hash", no_hashing)
     assert client.get(f"{BASE}/public/forms/{token[:22]}").status_code == 404
-    assert client.get(f"/f/{token}").status_code == 404  # routing: no such path
+    assert client.get(f"/f/{token[:22]}").status_code == 404
 
 
 def test_static_files(client: TestClient) -> None:
@@ -556,3 +557,49 @@ def test_a_colleague_submits_the_form_of_a_forward(
     answer_set = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == forward.id)).one()
     assert (answer_set.airport_id, answer_set.cycle_id) == (airport.id, cycle.id)
     assert (answer_set.channel, answer_set.status) == ("hosted_form", "needs_review")
+
+
+# --- B115: the short address /f/{token} -----------------------------------------------------------------------------
+
+
+def test_short_link_opens_and_submits_the_form(
+    client: TestClient, form: Callable, data: Data, db_session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The page, an upload and the submission at the address in the email, as the page's script calls them (relative
+    to where it was opened); the same form at the longer address; the log never holds the token."""
+    caplog.set_level(logging.INFO)
+    airport = data.airport(icao_code="VASL")
+    current_set(db_session, airport)
+    email, token = form(airport)
+    page = client.get(f"/f/{token}")
+    assert page.status_code == 200, page.text
+    assert_headers(page)
+    assert (page.headers["Content-Security-Policy"], page.headers["Referrer-Policy"]) == (CSP, "no-referrer")
+    assert page.text == client.get(f"{BASE}/public/forms/{token}").text
+    assert client.get(f"/f/{token}/data").json() == client.get(f"{BASE}/public/forms/{token}/data").json()
+    uploaded = client.post(f"/f/{token}/files", files={"file": ("slots.pdf", PDF, "application/pdf")})
+    assert uploaded.status_code == 201, uploaded.text
+    body = BODY | {"files": [{"fileId": uploaded.json()["fileId"], "questionKey": "bank_aai_ans"}]}
+    submitted = client.post(f"/f/{token}", json=body)
+    assert submitted.status_code == 201, submitted.text
+    stored = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.email_id == email.id)).one()
+    assert stored.channel == "hosted_form"
+
+    routes = {getattr(r, "route", None) for r in caplog.records if r.name == "pyservices.access"}
+    assert routes >= {"/f/{token}", "/f/{token}/data", "/f/{token}/files"}
+    app_records = [r for r in caplog.records if not r.name.startswith("httpx")]  # the test client logs its URLs
+    assert all(token not in r.getMessage() and token not in str(r.__dict__) for r in app_records)
+
+
+def test_short_link_unknown_and_expired(client: TestClient, form: Callable) -> None:
+    unknown = client.get(f"/f/{'A' * 43}")
+    assert unknown.status_code == 404 and "Form not found" in unknown.text
+    _, token = form(link_expires_at=NOW)
+    assert client.get(f"/f/{token}").status_code == 410
+    assert_error(client.post(f"/f/{token}", json=BODY), 410, "link_expired")
+
+
+def test_only_the_form_is_outside_the_api_prefix(db_app: FastAPI) -> None:
+    """The access-gate test covers /api/v1/onboarding only, so nothing else may be mounted at the root."""
+    outside = {path for path in db_app.openapi()["paths"] if not path.startswith("/api/v1/")}
+    assert outside == {"/f/{token}", "/f/{token}/data", "/f/{token}/files"}

@@ -490,7 +490,8 @@ wording §24.5 (draft: client approval needed before go-live).
 2. Put routes on the module's `APIRouter`. They are served under `/api/v1/<name>`. Put
    development-only tools on a separate `dev_router`, protected with
    `Depends(core.dev.require_dev_api_key)` and passed as `Module(dev_router=...)`. It is mounted only
-   when `ENVIRONMENT=development` and `DEV_API_KEY` is set.
+   when `ENVIRONMENT=development` and `DEV_API_KEY` is set. `Module(root_router=...)` is mounted at the root of
+   the host, for addresses people see (the `/f/<token>` form links, B115).
 3. For module settings, add a `BaseSettings` subclass with `env_prefix="<NAME>_"` that reuses
    `core.config.BASE_SETTINGS_CONFIG`, and document its variables in `.env.example`.
 4. For emails, call `core.templates.render_email(template, context, template_dirs=[module.template_dir])`.

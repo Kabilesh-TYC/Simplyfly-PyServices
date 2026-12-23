@@ -38,9 +38,13 @@ from pyservices.modules.onboarding.schemas.public_form import (
 from pyservices.modules.onboarding.services import manual_entry
 from pyservices.modules.onboarding.services import public_form as service
 from pyservices.modules.onboarding.services import replies as reply_service
+from pyservices.modules.onboarding.services.emails import SHORT_FORM_PREFIX
 from pyservices.modules.onboarding.services.mailing import load_settings
 
 router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
+# The airport's form, at two addresses (B115): /f/<token>, the link in the emails, and /public/forms/<token> under the
+# API, the link in emails sent before. The page's script posts to the address the page was opened at.
+form_router = APIRouter(route_class=ApiRoute, default_response_class=Utf8JSONResponse)
 
 PAGE_HEADERS = {
     "Content-Security-Policy": (
@@ -115,7 +119,7 @@ def _entry(
     return form, entry_access(request, session, node_admins, form.entry.user_id)
 
 
-@router.get("/public/forms/{token}", response_class=HTMLResponse)
+@form_router.get("/{token}", response_class=HTMLResponse)
 def form_page(token: str, session: DbSession) -> HTMLResponse:
     """§21.1: the page; an unknown link gets the generic 404 page, an expired one the 410 page."""
     try:
@@ -129,12 +133,12 @@ def form_page(token: str, session: DbSession) -> HTMLResponse:
     return _page("form", 200, service.page_context(session, form))
 
 
-@router.get("/public/forms/{token}/data", response_model=PublicFormData)
+@form_router.get("/{token}/data", response_model=PublicFormData)
 def form_data(token: str, session: DbSession) -> PublicFormData:
     return service.form_data(session, service.find_form(session, token, clock.utcnow()))
 
 
-@router.post("/public/forms/{token}/files", response_model=FileUploaded, status_code=201)
+@form_router.post("/{token}/files", response_model=FileUploaded, status_code=201)
 def upload_file(token: str, session: DbSession, files: Files, file: Annotated[UploadFile, File()]) -> FileUploaded:
     """§21.3: PDF / PNG / JPEG by content, at most 5 MiB, at most 20 per email."""
     now = clock.utcnow()
@@ -143,7 +147,7 @@ def upload_file(token: str, session: DbSession, files: Files, file: Annotated[Up
     return FileUploaded(file_id=service.save_upload(session, form, files, file.filename or "", data, now))
 
 
-@router.post("/public/forms/{token}", response_model=FormReceived, status_code=201)
+@form_router.post("/{token}", response_model=FormReceived, status_code=201)
 def submit_form(
     token: str, body: FormSubmission, session: DbSession, raw: Annotated[bytes, Depends(raw_body)]
 ) -> FormReceived:
@@ -151,6 +155,11 @@ def submit_form(
     return service.submit(
         session, token, body, raw.decode("utf-8", errors="replace"), load_settings(session), clock.utcnow()
     )
+
+
+router.include_router(form_router, prefix="/public/forms")
+short_router = APIRouter()  # mounted at the root of the host (Module.root_router)
+short_router.include_router(form_router, prefix=SHORT_FORM_PREFIX)
 
 
 # --- §21b (B89): a person's entry ------------------------------------------------------------------------------------

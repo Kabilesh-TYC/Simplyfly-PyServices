@@ -186,6 +186,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in modules:
         prefix = f"{API_PREFIX}/{module.name}"
         app.include_router(module.router, prefix=prefix, tags=[module.name])
+        if module.root_router is not None:
+            app.include_router(module.root_router, tags=[module.name])
         # Dev routes are not registered at all unless enabled, so they 404 and stay out of OpenAPI.
         if module.dev_router is not None and settings.dev_routes_enabled:
             app.include_router(module.dev_router, prefix=prefix, tags=[f"{module.name} (dev only)"])

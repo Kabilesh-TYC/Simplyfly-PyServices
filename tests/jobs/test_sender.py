@@ -138,7 +138,7 @@ def test_link_template_form_url(
     email = queued(data, db_session)
     run_sender()
     form_token = test_hmac.email_token(email.id, "form")
-    assert f"https://pyservices.example.com/api/v1/onboarding/public/forms/{form_token}" in mailer.sent[0].html
+    assert f"https://pyservices.example.com/f/{form_token}" in mailer.sent[0].html
 
 
 def test_mailing_disabled_sends_nothing_but_marks_stuck(
