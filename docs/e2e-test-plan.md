@@ -155,13 +155,13 @@ mail for any name, nothing bounces and the user picks another). Two real bounces
 | # | Step | Expected | Result |
 |---|---|---|---|
 | 11.1 | `TSTB` with two To addresses: kabilesh.j and the dead one. Start a cycle | One email, sent to both | PASS |
-| 11.2 | Wait for the bounce, then Fetch now | Under Replies as a bounce, matched to `TSTB`; not listed as an answer | FAIL: bug 20. Fetched and matched to `TSTB`, but as "Automatic reply", Ignored |
-| 11.3 | Recipients card | The dead address is marked bounced with the reason; kabilesh.j is not. Mailing goes on | FAIL: bug 20, the address still says "Will be emailed" |
-| 11.4 | Dashboard "Not delivered, last 7 days", the email's page, History | Counted once; bounced address named; change made by System | FAIL: bug 20, 0 counted |
-| 11.5 | Send a reminder | Goes to kabilesh.j only | BLOCKED by bug 20 (it would go to the dead address again) |
-| 11.6 | Clear the bounce mark, make the dead address the only To, send a reminder | Second bounce | BLOCKED by bug 20; second bounce not sent |
-| 11.7 | After it: Mailing card | Paused by itself, "No To recipient"; nothing planned goes out; Send reminder is refused with a plain reason | Not by a bounce (bug 20). With the dead address set to Do not contact by hand: PASS, paused, reminder button off |
-| 11.8 | Make kabilesh.j a To again | The pause ends by itself | PASS (same way) |
+| 11.2 | Wait for the bounce, then Fetch now | Under Replies as a bounce, matched to `TSTB`; not listed as an answer | PASS after the fix `89ab0ba` (second bounce, 10:12 pm): "Bounced email", matched to `TSTB`, Ignored. First bounce: FAIL, bug 20 |
+| 11.3 | Recipients card | The dead address is marked bounced with the reason; kabilesh.j is not. Mailing goes on | PASS after the fix: marked "Bounced" with a reason (its wording: bug 30); kabilesh.j not marked |
+| 11.4 | Dashboard "Not delivered, last 7 days", the email's page, History | Counted once; bounced address named; change made by System | PASS after the fix: Dashboard "1 address still bouncing"; the email says "Partly bounced" and names the address; History: changed by System |
+| 11.5 | Send a reminder | Goes to kabilesh.j only | Not sent. From the airport page: only kabilesh.j "Will be emailed", the dead address "Bounced" |
+| 11.6 | Clear the bounce mark, make the dead address the only To, send a reminder | Second bounce | PASS after the fix: sent as a new request with the dead address as the only To, kabilesh.j as CC |
+| 11.7 | After it: Mailing card | Paused by itself, "No To recipient"; nothing planned goes out; Send reminder is refused with a plain reason | PASS by a real bounce: paused by itself, "No usable To recipient", reminder button off |
+| 11.8 | Make kabilesh.j a To again | The pause ends by itself | PASS by a real bounce: the pause ended at once |
 | 11.9 | Setting "When no main address works" = send to the CC addresses; dead address as To, kabilesh.j as CC | Not paused; the email goes to kabilesh.j. Setting put back after | PASS (same way): the reminder went to kabilesh.j only |
 
 ## 12. Dashboard, History, exports, AI usage
