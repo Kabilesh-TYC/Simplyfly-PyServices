@@ -88,10 +88,17 @@ def message(
     return msg.as_bytes(policy=SMTP)
 
 
-def bounce(original_message_id: str, failed: list[tuple[str, str, str | None]], *, to: str = SENDER_ADDRESS) -> bytes:
+def bounce(
+    original_message_id: str,
+    failed: list[tuple[str, str, str | None]],
+    *,
+    to: str = SENDER_ADDRESS,
+    microsoft: bool = False,
+) -> bytes:
     """A delivery status notification (``multipart/report; report-type=delivery-status``) for
     ``original_message_id``: a text part, the ``message/delivery-status`` part with one per-recipient block per
-    ``(address, status, diagnostic code)``, and the original's headers (``text/rfc822-headers``)."""
+    ``(address, status, diagnostic code)``, and the original's headers (``text/rfc822-headers``).
+    ``microsoft``: with the sender and the headers of Exchange Online's own bounces."""
     blocks = [EmailMessage()]
     blocks[0]["Reporting-MTA"] = "dns; mx.example.net"
     for address, code, diagnostic in failed:
@@ -111,7 +118,12 @@ def bounce(original_message_id: str, failed: list[tuple[str, str, str | None]], 
     text = EmailMessage()
     text.set_content("Your message could not be delivered.")
     outer = EmailMessage()
-    outer["From"] = "Mail Delivery Subsystem <mailer-daemon@example.net>"
+    if microsoft:
+        outer["From"] = "Microsoft Outlook <MicrosoftExchange329e71ec88ae4615bbc36ab6ce41109e@example.net>"
+        outer["In-Reply-To"] = outer["References"] = original_message_id
+        outer["Auto-Submitted"] = "auto-replied"
+    else:
+        outer["From"] = "Mail Delivery Subsystem <mailer-daemon@example.net>"
     outer["To"] = to
     outer["Subject"] = "Delivery Status Notification (Failure)"
     outer["Date"] = format_datetime(NOW)

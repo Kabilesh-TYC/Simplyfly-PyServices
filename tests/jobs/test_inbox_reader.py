@@ -36,6 +36,7 @@ from .conftest import ALL_MAIL, IMAP_PASSWORD, NOW, SENDER_ADDRESS, SPAM, Clock
 from .messages import PDF, PNG, bounce, message, reply_address, reply_token, sent_email
 
 LATER = timedelta(minutes=61)  # past inbox.check_interval_minutes (60)
+DELTA_LINK = "https://graph.microsoft.com/v1.0/users/x/mailFolders/inbox/messages/delta?$deltatoken=end"
 
 
 def stored(db_session: Session) -> list[OnboardingInboundEmail]:
@@ -628,28 +629,47 @@ def test_an_outage_while_connecting_records_the_original_class(db_session: Sessi
     assert {state(db_session, folder).last_error for folder in (ALL_MAIL, SPAM)} == {"HTTP429"}
 
 
+def graph_with(raw: bytes, *, without: str | None = None) -> FakeGraph:
+    """A mock Graph with one message, in the first folder; ``without``: a header its header list leaves out."""
+    headers = [
+        {"name": name, "value": str(value)} for name, value in matching.parse_headers(raw).items() if name != without
+    ]
+
+    def delta(request: httpx.Request) -> httpx.Response:
+        items = [] if "Spam" in str(request.url) else [{"id": "AAMk-1", "internetMessageHeaders": headers}]
+        return httpx.Response(200, json={"value": items, "@odata.deltaLink": DELTA_LINK})
+
+    return FakeGraph(delta, httpx.Response(200, content=raw), delta)  # All Mail, its message, Spam
+
+
 def test_reading_through_graph_end_to_end(db_session: Session, run_inbox: Callable, airport_email) -> None:
     """The real ``GraphSource`` against a mock Graph (PRD Graph mail §6.4): a reply is stored with
     ``received_via='graph'``, its headers come from the delta call, and the folder keeps the delta link."""
     _, _, _, email = airport_email
     raw = message(in_reply_to=email.message_id, subject="graph reply")
-    headers = [{"name": name, "value": str(value)} for name, value in matching.parse_headers(raw).items()]
-    delta_link = "https://graph.microsoft.com/v1.0/users/x/mailFolders/inbox/messages/delta?$deltatoken=end"
-
-    def delta(request: httpx.Request) -> httpx.Response:
-        items = [] if "Spam" in str(request.url) else [{"id": "AAMk-1", "internetMessageHeaders": headers}]
-        return httpx.Response(200, json={"value": items, "@odata.deltaLink": delta_link})
-
-    fake = FakeGraph(delta, httpx.Response(200, content=raw), delta)  # All Mail, its message, Spam
-
-    def connect(account):
-        return fake.source()
-
-    run = run_inbox(connect=connect)
+    fake = graph_with(raw)
+    run = run_inbox(connect=lambda account: fake.source())
     assert run.summary["messagesStored"] == 1 and run.summary["foldersFailed"] == 0
     [inbound] = stored(db_session)
     assert (inbound.received_via, inbound.kind, inbound.matched_email_id) == ("graph", "reply", email.id)
     assert (inbound.imap_uid, inbound.imap_uidvalidity) == (None, None)
-    assert state(db_session, ALL_MAIL).read_cursor == delta_link
+    assert state(db_session, ALL_MAIL).read_cursor == DELTA_LINK
     assert all(r.method == "GET" for r in fake.requests)
     assert [r.url.path.endswith("/$value") for r in fake.requests].count(True) == 1  # headers needed no request
+
+
+def test_microsoft_bounce_is_recognised_without_its_type_in_the_header_list(
+    db_session: Session, run_inbox: Callable, data: Data, airport_email
+) -> None:
+    """Exchange's bounce whose ``Content-Type`` is missing from Graph's header list: the full message decides."""
+    _, recipient, _, email = airport_email
+    data.email_recipient(email, "to", email_address=recipient.email, recipient_id=recipient.id)
+    diagnostic = "smtp;550 5.4.1 Recipient address rejected: Access denied."
+    raw = bounce(email.message_id, [(recipient.email, "5.4.1", diagnostic)], microsoft=True)
+    fake = graph_with(raw, without="Content-Type")
+    run = run_inbox(connect=lambda account: fake.source())
+    assert run.summary["bounces"] == 1
+    [inbound] = stored(db_session)
+    assert (inbound.kind, inbound.match_status, inbound.matched_email_id) == ("bounce", "matched", email.id)
+    recipient = db_session.get(OnboardingRecipient, recipient.id)
+    assert (recipient.bounced_at, recipient.bounce_reason) == (NOW, diagnostic)

@@ -397,6 +397,8 @@ class InboxReader:
         if fetched is not OVER_SIZE:
             raw = fetched
             message = BytesParser(policy=default_policy).parsebytes(raw)
+            # Decided again on the full message: Graph's header list can lack what marks a bounce (its Content-Type).
+            found = matching.relevance(session, message)
             if matching.is_foreign_bounce(session, found, message):
                 return "not ours"  # B110: a bounce of someone else's email (a mailbox shared with Node)
         self._insert(
