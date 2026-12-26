@@ -313,7 +313,7 @@ def approve(
 ) -> OnboardingEmail:
     """§11.12: only ``awaiting_approval``; 409 ``not_mailable`` when the airport is deleted, inactive or not
     contactable, or the follow-up has no usable address (step 4c); 409 ``wrong_state`` when its answer set is no
-    longer the airport's current answers. ``queued``, ``queued_at``, approver; ``ignoreWindow`` false."""
+    longer the airport's current answers. ``queued``, ``queued_at``, approver; ``ignoreWindow`` true (B122)."""
     airport, email = _lock(session, email_id, deleted_ok=True)
     check_and_bump(email, lock_version)
     if email.status != "awaiting_approval":
@@ -332,7 +332,7 @@ def approve(
     _record(recorder, airport, email, "queued_at", now)
     _record(recorder, airport, email, "approved_by_user_id", user_id)
     _record(recorder, airport, email, "approved_at", now)
-    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": False}
+    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": True}
     email.updated_by = user_id
     session.flush()
     return email

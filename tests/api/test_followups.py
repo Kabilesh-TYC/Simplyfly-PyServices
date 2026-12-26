@@ -262,6 +262,7 @@ def test_approve_queues_it(client: TestClient, admin: str, data: Data, db_sessio
     assert response.json() == {"emailId": drafted["id"]}
     email = drafted_email(db_session, drafted["id"])
     assert (email.status, email.queued_at, email.approved_by_user_id, email.approved_at) == ("queued", NOW, admin, NOW)
+    assert email.settings_snapshot["ignoreWindow"] is True  # B122
     [change_set] = new_change_sets(db_session, airport.id, before)
     assert [row.field for row in field_changes(db_session, change_set.id)] == [
         "status",

@@ -843,7 +843,7 @@ def requeue(
     message) when another request / reminder of the cycle is ``queued`` or ``sending``; (B66) a forward needs its cycle
     ``awaiting_answer`` too, without the ``already_queued`` check. The airport, the cycle and the
     email are locked in the §3.6 order (``_lock_email``). ``queued`` again with ``queued_at = now``, ``last_error``
-    cleared and ``ignoreWindow`` false; the tokens and ``message_id`` are kept (DB F3, B9)."""
+    cleared and ``ignoreWindow`` true (B122); the tokens and ``message_id`` are kept (DB F3, B9)."""
     airport, email = _lock_email(session, email_id, deleted_ok=True)
     check_and_bump(email, lock_version)
     if email.status not in ("unknown", "failed"):
@@ -872,7 +872,7 @@ def requeue(
     _record(recorder, airport, email, "status", "queued")
     _record(recorder, airport, email, "queued_at", now)
     _record(recorder, airport, email, "last_error", None)
-    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": False}
+    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": True}
     email.updated_by = recorder.actor.user_id
     session.flush()
     return email

@@ -353,7 +353,7 @@ def test_mark_sent_errors(client: TestClient, admin: str, boss: str, data: Data)
 def test_requeue_keeps_tokens_and_message_id(client: TestClient, boss: str, data: Data, db_session: Session) -> None:
     queued_at = NOW - timedelta(hours=3)
     email = unknown_email(
-        data, queued_at=queued_at, settings_snapshot={"ignoreWindow": True, "mailing.daily_limit": 150}
+        data, queued_at=queued_at, settings_snapshot={"ignoreWindow": False, "mailing.daily_limit": 150}
     )
     identity = (email.form_token_hash, email.reply_token_hash, email.message_id)
     response = client.post(
@@ -364,7 +364,7 @@ def test_requeue_keeps_tokens_and_message_id(client: TestClient, boss: str, data
     assert response.json() == {"emailId": email.id}
     db_session.refresh(email)
     assert (email.status, email.queued_at, email.last_error, email.lock_version) == ("queued", NOW, None, 2)
-    assert email.settings_snapshot == {"ignoreWindow": False, "mailing.daily_limit": 150}
+    assert email.settings_snapshot == {"ignoreWindow": True, "mailing.daily_limit": 150}
     assert (email.form_token_hash, email.reply_token_hash, email.message_id) == identity  # DB F3, B9
     [(change_set, changes)] = history(db_session, email.airport_id)
     assert (change_set.source, change_set.reason) == ("admin_edit", "Send again")

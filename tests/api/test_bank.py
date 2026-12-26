@@ -686,7 +686,7 @@ def approve(client: TestClient, user: str, email: OnboardingEmail, lock_version:
 def test_approve_success_and_history(client: TestClient, admin: str, data: Data, db_session: Session) -> None:
     airport = data.airport()
     data.recipient(airport)
-    drafted = notice(data, airport, make_set(db_session, airport).id, settings_snapshot={"ignoreWindow": True})
+    drafted = notice(data, airport, make_set(db_session, airport).id, settings_snapshot={"ignoreWindow": False})
     before, lock = len(change_sets(db_session, airport.id)), drafted.lock_version
     response = approve(client, admin, drafted)  # bank_notices.approve is on by default
     assert response.status_code == 202, response.text
@@ -694,7 +694,7 @@ def test_approve_success_and_history(client: TestClient, admin: str, data: Data,
     assert response.json() == {"emailId": drafted.id}
     row = reload(db_session, drafted)
     assert (row.status, row.queued_at, row.approved_by_user_id, row.approved_at) == ("queued", NOW, admin, NOW)
-    assert row.settings_snapshot["ignoreWindow"] is False and row.lock_version == lock + 1
+    assert row.settings_snapshot["ignoreWindow"] is True and row.lock_version == lock + 1
     [change_set] = new_change_sets(db_session, airport.id, before)
     assert change_set.source == "admin_edit"
     assert [(c.entity_type, c.field) for c in field_changes(db_session, change_set.id)] == [

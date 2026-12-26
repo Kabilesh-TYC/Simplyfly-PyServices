@@ -135,7 +135,7 @@ def test_a_forward_request_adds_cc_recipients_and_queues_a_forward_to_each(
     assert emails[0].render_context["recipientName"] == "Sir/Madam"
     assert (emails[0].template_key, emails[0].template_version) == ("forward", "3")  # B96 (2: B73, 1: B67)
     assert emails[0].render_context["forwardedBy"] == "Ms Director (director@example.org)"
-    assert emails[0].settings_snapshot["ignoreWindow"] is False
+    assert {e.settings_snapshot["ignoreWindow"] for e in emails} == {True}  # B122
     assert (run.summary["forwardRequests"], run.summary["forwardRequestsForwarded"]) == (1, 1)
     [change_set] = db_session.scalars(
         select(CoreChangeSet).where(CoreChangeSet.related_type == "inbound_email", CoreChangeSet.related_id == row.id)

@@ -901,7 +901,7 @@ def approve_notice(
 ) -> OnboardingEmail:
     """§12.8: only ``awaiting_approval``; 409 ``not_mailable`` when the airport is deleted, inactive or not
     contactable, or has no usable To recipient (with ``bounce.no_to_action = 'use_cc'`` a usable CC is enough, as the
-    sender then uses CC as To, §23.3 step 4c). ``queued``, ``queued_at``, approver; ``ignoreWindow`` false."""
+    sender then uses CC as To, §23.3 step 4c). ``queued``, ``queued_at``, approver; ``ignoreWindow`` true (B122)."""
     from pyservices.modules.onboarding.services.emails import usable_recipients
 
     airport, email = _lock_notice(session, email_id, deleted_ok=True)
@@ -920,7 +920,7 @@ def approve_notice(
     _record_email(recorder, airport, email, "queued_at", now)
     _record_email(recorder, airport, email, "approved_by_user_id", user_id)
     _record_email(recorder, airport, email, "approved_at", now)
-    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": False}
+    email.settings_snapshot = {**email.settings_snapshot, "ignoreWindow": True}
     email.updated_by = user_id
     session.flush()
     return email

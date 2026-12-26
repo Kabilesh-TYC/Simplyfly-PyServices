@@ -9,7 +9,7 @@ token, and hands it here in its processing phase, one transaction per request:
 - otherwise each address typed in the new text (the quoted part cut as for replies; our own addresses and the sender
   left out) is ``invalid``, ``already_recipient`` (a live recipient of the airport), ``limit_reached`` (the cycle has
   had its forwards) or ``forwarded``: a new CC recipient (designation other, source ``forwarded``) and a ``forward``
-  email to that recipient only, queued for the sending window.
+  email to that recipient only, sent at once, also outside the sending hours (B122).
 
 The outcome is stored in ``forward_result`` and the request ends ``parsed``. Lock order (§3.6): the airport, the
 cycle, then the request. Nothing here logs an address or a body.
@@ -205,7 +205,7 @@ def process_forward_request(
                 forward_template=forward_template_for(original.template_key if original else None, settings),  # B101
                 triggered_by="system",
                 user_id=None,
-                ignore_window=False,
+                ignore_window=True,  # B122: a person at the airport just asked for it
                 settings=settings,
                 company=company,
                 now=now,
