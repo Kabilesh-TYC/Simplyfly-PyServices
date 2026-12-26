@@ -49,6 +49,9 @@ ITEM_KEYS = {
     "zohoStatus",
     "zohoError",
     "replaced",
+    "answerSetStatus",
+    "possibleAirports",
+    "possibleAirportCount",
 }
 DETAIL_KEYS = ITEM_KEYS | {
     "toAddresses",
@@ -147,6 +150,28 @@ def test_list_replies(client: TestClient, admin: str, data: Data, store) -> None
     assert_error(client.get(f"{BASE}/replies"), 403, "forbidden")
     expired = client.get(f"{BASE}/replies", headers=bearer(admin, expires_in=-10))
     assert (expired.status_code, expired.json()) == (401, {"error": "expired token"})
+
+
+def test_list_names_the_senders_airports_and_the_answers_status(
+    client: TestClient, admin: str, boss: str, data: Data
+) -> None:
+    """B124: a row to match names the live airports its sender is a contact of; a matched one, its answers' status."""
+    airports = [data.airport(name=f"Shared {number}") for number in range(6)]
+    for airport in airports:
+        data.recipient(airport, email="shared@example.org")
+    data.recipient(data.airport(), email="shared@example.org", deleted_at=NOW, deleted_by=boss)
+    data.recipient(data.airport(deleted_at=NOW, deleted_by=boss), email="shared@example.org")
+    several = inbound(data, match_status="ambiguous", from_address="Shared@Example.org", received_at=NOW)
+    stranger = inbound(data, from_address="stranger@example.org", received_at=NOW - timedelta(hours=1))
+    matched = inbound(data, airports[0], from_address="shared@example.org", received_at=NOW - timedelta(hours=2))
+    data.answer_set(airports[0], inbound_email_id=matched.id)
+    response = client.get(f"{BASE}/replies?matchStatus=unmatched,ambiguous,matched", headers=bearer(admin))
+    rows = {item["id"]: item for item in response.json()["items"]}
+    codes = sorted(airport.icao_code for airport in airports)
+    assert [airport["icaoCode"] for airport in rows[several.id]["possibleAirports"]] == codes[:5]
+    assert rows[several.id]["possibleAirportCount"] == 6
+    assert (rows[stranger.id]["possibleAirports"], rows[stranger.id]["possibleAirportCount"]) == ([], 0)
+    assert (rows[matched.id]["possibleAirports"], rows[matched.id]["answerSetStatus"]) == ([], "needs_review")
 
 
 def test_replies_of_deleted_airports_need_records_delete(client: TestClient, admin: str, boss: str, data: Data) -> None:

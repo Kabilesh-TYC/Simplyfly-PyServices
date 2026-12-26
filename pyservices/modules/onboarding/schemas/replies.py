@@ -12,7 +12,9 @@ class ReplyListItem(CamelModel):
     """B88: a row is an inbound email (``source`` ``email``), a hosted form submission (``web_form``: its answer set)
     or a Zoho Forms delivery (``zoho_form``); ``kind`` and ``processingStatus`` are an email's only, ``fromAddress``
     is a form's typed address (if any), ``zohoStatus`` / ``zohoError`` a Zoho delivery's (§21a.2), ``replaced`` a form
-    set replaced by a newer submission (A33)."""
+    set replaced by a newer submission (A33). B124: ``answerSetStatus`` is the status of ``answerSetId``;
+    ``possibleAirports`` (the first ones by ICAO code, ``possibleAirportCount`` all of them) are the airports the
+    sender is a contact of, while the row waits to be matched."""
 
     id: str
     source: Literal["email", "web_form", "zoho_form"] = "email"
@@ -32,6 +34,9 @@ class ReplyListItem(CamelModel):
     zoho_status: str | None = None
     zoho_error: str | None = None
     replaced: bool = False
+    answer_set_status: str | None = None
+    possible_airports: list[AirportRef] = []
+    possible_airport_count: int = 0
 
 
 class AiCall(CamelModel):

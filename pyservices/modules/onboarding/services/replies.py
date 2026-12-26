@@ -33,6 +33,7 @@ from pyservices.modules.onboarding.models import (
     OnboardingEmail,
     OnboardingInboundEmail,
     OnboardingInboxState,
+    OnboardingRecipient,
     OnboardingZohoSubmission,
 )
 from pyservices.modules.onboarding.schemas.common import AirportRef
@@ -68,6 +69,7 @@ SOURCES = ("email", "web_form", "zoho_form")  # B88
 ZOHO_TO_MATCH = ("unmatched", "failed")  # §21a.4: the deliveries a person assigns
 REPLACED_NOTE = "replaced by a newer submission"  # A33, the system's note on a replaced form set
 SORTS = ("-receivedAt", "receivedAt")
+POSSIBLE_AIRPORTS = 5  # B124: how many of a sender's airports a list row names
 _REPLY_TOKEN_RE = re.compile(r"(\+onb-)[^@]*@", re.IGNORECASE)
 MASKED_TOKEN = r"\1••••@"
 # §14.3: no scripts, no event handlers (nh3 keeps only its safe attributes), no remote images; links get
@@ -247,6 +249,32 @@ def mask_reply_token(address: str) -> str:
     return _REPLY_TOKEN_RE.sub(MASKED_TOKEN, address)
 
 
+def _sender_airports(session: Session, addresses: set[str]) -> dict[str, list[AirportRef]]:
+    """B124: per normalised address, the live airports it is a contact of, by ICAO code (the rule of the sender step
+    of the inbox reader's ``match_reply``)."""
+    found: dict[str, list[AirportRef]] = {}
+    if not addresses:
+        return found
+    for address, airport_id, icao_code, name in session.execute(
+        select(
+            OnboardingRecipient.email_normalized,
+            OnboardingAirport.id,
+            OnboardingAirport.icao_code,
+            OnboardingAirport.name,
+        )
+        .join(OnboardingAirport, OnboardingAirport.id == OnboardingRecipient.airport_id)
+        .where(
+            OnboardingRecipient.email_normalized.in_(addresses),
+            OnboardingRecipient.deleted_at.is_(None),
+            OnboardingAirport.deleted_at.is_(None),
+        )
+        .distinct()
+        .order_by(OnboardingAirport.icao_code)
+    ):
+        found.setdefault(address, []).append(AirportRef(id=airport_id, icao_code=icao_code, name=name))
+    return found
+
+
 def reply_list_items(session: Session, rows: Sequence[OnboardingInboundEmail]) -> list[ReplyListItem]:
     session.flush()
     ids = [row.id for row in rows]
@@ -262,15 +290,21 @@ def reply_list_items(session: Session, rows: Sequence[OnboardingInboundEmail]) -
             .group_by(OnboardingAttachment.inbound_email_id)
         ).all()
     )
-    newest: dict[str, str] = {}
-    for inbound_id, set_id in session.execute(
-        select(OnboardingAnswerSet.inbound_email_id, OnboardingAnswerSet.id)
+    newest: dict[str, tuple[str, str]] = {}
+    for inbound_id, set_id, status in session.execute(
+        select(OnboardingAnswerSet.inbound_email_id, OnboardingAnswerSet.id, OnboardingAnswerSet.status)
         .where(OnboardingAnswerSet.inbound_email_id.in_(ids))
         .order_by(OnboardingAnswerSet.created_at.desc(), OnboardingAnswerSet.id.desc())
     ):
-        newest.setdefault(inbound_id, set_id)
-    return [
-        ReplyListItem(
+        newest.setdefault(inbound_id, (set_id, status))
+    possible = _sender_airports(
+        session, {row.from_normalized for row in rows if row.match_status in DEFAULT_MATCH_STATUSES}
+    )
+
+    def item(row: OnboardingInboundEmail) -> ReplyListItem:
+        set_id, set_status = newest.get(row.id, (None, None))
+        senders = possible.get(row.from_normalized, []) if row.match_status in DEFAULT_MATCH_STATUSES else []
+        return ReplyListItem(
             id=row.id,
             received_at=row.received_at,
             kind=row.kind,
@@ -282,12 +316,15 @@ def reply_list_items(session: Session, rows: Sequence[OnboardingInboundEmail]) -
             airport=airports.get(row.matched_airport_id),
             matched_email_id=row.matched_email_id,
             processing_status=row.processing_status,
-            answer_set_id=newest.get(row.id),
+            answer_set_id=set_id,
             attachment_count=counts.get(row.id, 0),
             content_deleted=row.content_deleted_at is not None,
+            answer_set_status=set_status,
+            possible_airports=senders[:POSSIBLE_AIRPORTS],
+            possible_airport_count=len(senders),
         )
-        for row in rows
-    ]
+
+    return [item(row) for row in rows]
 
 
 def _ai_call(session: Session, ai_call_id: str | None) -> AiCall | None:
@@ -517,6 +554,7 @@ def web_form_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
             attachment_count=counts.get(answer_set.id, 0),
             content_deleted=False,
             replaced=answer_set.status == "rejected" and answer_set.review_note == REPLACED_NOTE,
+            answer_set_status=answer_set.status,
         )
         for answer_set in sets
     ]
@@ -529,15 +567,21 @@ def zoho_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
     rows = session.scalars(select(OnboardingZohoSubmission).where(OnboardingZohoSubmission.id.in_(ids))).all()
     airports = _airport_refs(session, {row.airport_id for row in rows if row.airport_id is not None})
     set_ids = [row.answer_set_id for row in rows if row.answer_set_id is not None]
-    replaced = set(
-        session.scalars(
-            select(OnboardingAnswerSet.id).where(
-                OnboardingAnswerSet.id.in_(set_ids),
-                OnboardingAnswerSet.status == "rejected",
-                OnboardingAnswerSet.review_note == REPLACED_NOTE,
+    sets = {
+        set_id: (status, status == "rejected" and note == REPLACED_NOTE)
+        for set_id, status, note in session.execute(
+            select(OnboardingAnswerSet.id, OnboardingAnswerSet.status, OnboardingAnswerSet.review_note).where(
+                OnboardingAnswerSet.id.in_(set_ids)
             )
         )
-    )
+    }
+    typed = {
+        row.id: row.submitted_by_email.strip().lower()
+        for row in rows
+        if row.status in ZOHO_TO_MATCH and row.submitted_by_email
+    }
+    senders = _sender_airports(session, set(typed.values()))
+    possible = {row_id: senders.get(address, []) for row_id, address in typed.items()}
     return [
         ReplyListItem(
             id=row.id,
@@ -557,7 +601,10 @@ def zoho_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
             content_deleted=row.payload_deleted_at is not None and row.answer_set_id is None,  # moved, not gone
             zoho_status=row.status,
             zoho_error=row.error,
-            replaced=row.answer_set_id in replaced,
+            replaced=sets.get(row.answer_set_id, (None, False))[1],
+            answer_set_status=sets.get(row.answer_set_id, (None, False))[0],
+            possible_airports=possible.get(row.id, [])[:POSSIBLE_AIRPORTS],
+            possible_airport_count=len(possible.get(row.id, [])),
         )
         for row in rows
     ]
