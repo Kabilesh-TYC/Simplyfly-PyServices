@@ -2,9 +2,10 @@
 
 The rules parser is pure functions (``parse_reply_text`` = steps 1-8):
 
-1. text = the text body, or the HTML converted to text (``core.templates.html_to_text``, B30);
-2. the quoted part is cut (``On … wrote:``, ``--Original Message--``, a ``_____`` line, or ``From:`` followed within
-   4 lines by ``Sent:`` / ``Date:``) and lines starting with ``>`` dropped;
+1. text = the text body, its lines broken by the sender's mail app joined again (B120), or the HTML converted to text
+   (``core.templates.html_to_text``, B30);
+2. the quoted part is cut (``On … wrote:``, also broken over up to 3 lines, ``--Original Message--``, a ``_____``
+   line, or ``From:`` followed within 4 lines by ``Sent:`` / ``Date:``) and lines starting with ``>`` dropped;
 3. question lines (``1.1`` … ``4.3`` followed by ``…:``) start a question's value, which runs to the next question
    line or the ``Attachments`` line;
 4. bank questions: sub-field lines and five-part lines give accounts (B20: two accounts' fields are never mixed);
@@ -70,8 +71,9 @@ QUESTION_COUNT = 14
 
 # --- Patterns (§23.5) ------------------------------------------------------------------------------------------------
 
+_ON_WROTE = re.compile(r"^On .+ wrote:\s*$")
+_ON_WROTE_LINES = 3  # mail apps break the line too
 _QUOTE_STARTS = (
-    re.compile(r"^On .+ wrote:\s*$"),
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}"),
     re.compile(r"^_{5,}\s*$"),
 )
@@ -96,6 +98,8 @@ _NO = frozenset({"no", "n", "false"})
 # address (rule 6: dropped, never cut down to its ASCII part).
 _ADDRESS_WORD = re.compile(r"[^\s,;:<>()\[\]\"']+@[^\s,;:<>()\[\]\"']+")
 PHONE_DIGITS = (7, 15)
+JOINED_LINES = 500  # B120: only the first lines of the text are joined (a reply's answers are at its top)
+_CELL_END = re.compile(r"</(?:li|td|th|h[1-6])\s*>", re.IGNORECASE)  # line ends that html_to_text does not know
 MULTI_LINE = 5  # step 7: a block of more than 5 lines is low confidence
 
 # Question number ("1.1") → question key, in questionnaire order.
@@ -136,9 +140,30 @@ class ParsedReply:
 
 def reply_text(text_body: str | None, html_body: str | None) -> str:
     """Step 1."""
-    if text_body is not None:
-        return text_body
-    return html_to_text(html_body) if html_body is not None else ""
+    if text_body is None:
+        return html_to_text(html_body) if html_body is not None else ""
+    return join_broken_lines(text_body, html_body) if html_body is not None else text_body
+
+
+def _plain(line: str) -> str:
+    """The line without the ``*`` of bold text, whitespace runs as one space."""
+    return " ".join(line.replace("*", "").split())
+
+
+def join_broken_lines(text: str, html: str) -> str:
+    """B120: Gmail breaks the text body's lines at about 77 characters, its HTML does not. A line is joined to the one
+    before it only when the HTML has the two as one line, so lines the sender wrote apart stay apart."""
+    html_lines = "\n".join(_plain(line) for line in html_to_text(_CELL_END.sub("<br>", html)).splitlines())
+    lines = text.splitlines(keepends=True)
+    joined: list[str] = []
+    for line in lines[:JOINED_LINES]:
+        if joined and line.strip() and joined[-1].strip():
+            whole = f"{joined[-1].rstrip()} {line.lstrip()}"
+            if _plain(whole) in html_lines:
+                joined[-1] = whole
+                continue
+        joined.append(line)
+    return "".join(joined + lines[JOINED_LINES:])
 
 
 def cut_quoted(text: str) -> list[str]:
@@ -146,8 +171,11 @@ def cut_quoted(text: str) -> list[str]:
     lines = text.splitlines()
     end = len(lines)
     for index, line in enumerate(lines):
-        if any(pattern.match(line) for pattern in _QUOTE_STARTS) or (
-            _FROM_LINE.match(line) and any(_SENT_LINE.match(after) for after in lines[index + 1 : index + 5])
+        if (
+            any(pattern.match(line) for pattern in _QUOTE_STARTS)
+            or any(_ON_WROTE.match(" ".join(lines[index : index + n])) for n in range(1, _ON_WROTE_LINES + 1))
+            or _FROM_LINE.match(line)
+            and any(_SENT_LINE.match(after) for after in lines[index + 1 : index + 5])
         ):
             end = index
             break

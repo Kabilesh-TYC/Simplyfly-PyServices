@@ -175,11 +175,12 @@ Billing email: cargo@example.com
     "quote",
     [
         "On Wed, 7 Oct 2026 at 12:00, Desk <desk@example.com> wrote:",
+        "On Wed, 7 Oct 2026 at 12:00, Desk <\ndesk@example.com> wrote:",
         "-----Original Message-----",
         "________________________________",
         "From: Desk <desk@example.com>\nTo: Airport <apd@example.org>\nSent: Wednesday, 7 October 2026 12:00",
     ],
-    ids=["on-wrote", "original-message", "underscores", "from-sent"],
+    ids=["on-wrote", "on-wrote-broken", "original-message", "underscores", "from-sent"],
 )
 def test_quoted_text_is_cut(quote: str) -> None:
     text = f"1.4 PPR mandatory: No\n\n{quote}\n1.1 Slot format: Yes\n2.1 AOCC contact: quoted@example.com\n"
@@ -207,6 +208,70 @@ def test_html_only_reply() -> None:
 def test_text_body_wins_over_html() -> None:
     assert reply_text("1.4 PPR mandatory: Yes", "<p>1.4 PPR mandatory: No</p>") == "1.4 PPR mandatory: Yes"
     assert reply_text(None, None) == ""
+
+
+GHA = "3.1 Ground Handling Agencies (GHAs): Test Handling Ltd, gha@example.com, 98765 00024"
+ALPHA = "Alpha Handling Ltd, alpha@example.com, 98765 00001"
+BETA = "Beta Handling Ltd, beta@example.com, 98765 00002"
+
+
+def test_lines_broken_by_gmail_are_joined() -> None:
+    """B120: Gmail breaks the plain text at about 77 characters; its HTML has the lines whole."""
+    text = (
+        "2.3 ATC and SATCO email ID & phone: ATC tower, reply.atc@example.com, 98765\r\n"
+        "00022\r\n"
+        "3.1 Ground Handling Agencies (GHAs): Test Handling Ltd,\r\n"
+        "gha@example.com, 98765\r\n"
+        "00024\r\n"
+        "\r\n"
+        "4.1 Bank details for AAI & ANS charges:\r\n"
+        "Account holder name: Airports Authority of India Test Airport Collection\r\n"
+        "Account\r\n"
+        "Account number: 1234567890\r\n"
+    )
+    html = (
+        '<div dir="ltr">2.3 ATC and SATCO email ID &amp; phone: ATC tower, '
+        '<a href="mailto:reply.atc@example.com">reply.atc@example.com</a>, 98765 00022<br>'
+        f"{GHA}<br><br>4.1 Bank details for AAI &amp; ANS charges:<br>"
+        "Account holder name: Airports Authority of India Test Airport Collection Account<br>"
+        "Account number: 1234567890</div>"
+    )
+    result = parse(reply_text(text, html))
+    [atc] = result.submission.contacts["atc"]
+    assert (atc.organization_name, atc.email, atc.phone) == ("ATC tower", "reply.atc@example.com", "98765 00022")
+    [gha] = result.submission.contacts["gha"]
+    assert (gha.organization_name, gha.email, gha.phone) == ("Test Handling Ltd", "gha@example.com", "98765 00024")
+    [account] = accounts(result, "bank_aai_ans")
+    assert account.account_holder == "Airports Authority of India Test Airport Collection Account"
+    assert account.account_number == "1234567890"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f"<div>3.1 GHAs:<br>{ALPHA}<br>{BETA}</div>",
+        f"<div>3.1 GHAs:</div><div>{ALPHA}</div><div>{BETA}</div>",
+        f"<p>3.1 GHAs:</p>\n<p>{ALPHA}</p>\n<p>{BETA}</p>",
+        f"<p>3.1 GHAs:</p><ul><li>{ALPHA}</li> <li>{BETA}</li></ul>",
+        f"<p>3.1 GHAs:</p><table><tr><td>{ALPHA}</td> <td>{BETA}</td></tr></table>",
+        f"<pre>3.1 GHAs:\n{ALPHA}\n{BETA}</pre>",
+    ],
+    ids=["br", "div", "p", "list", "table", "pre"],
+)
+def test_lines_written_apart_stay_apart(html: str) -> None:
+    text = f"3.1 GHAs:\n{ALPHA}\n{BETA}"
+    assert reply_text(text, html) == text
+
+
+def test_a_line_is_joined_despite_bold_marks_and_spaces() -> None:
+    text = "*3.1 GHAs:* Test Handling Ltd,\ngha@example.com"
+    html = "<div><b>3.1 GHAs:</b>&nbsp;Test Handling Ltd, gha@example.com</div>"
+    assert reply_text(text, html) == "*3.1 GHAs:* Test Handling Ltd, gha@example.com"
+
+
+def test_without_html_the_text_is_unchanged() -> None:
+    text = "3.1 GHAs: Test Handling Ltd,\r\ngha@example.com\r\n"
+    assert reply_text(text, None) == text
 
 
 def test_none_available_flags() -> None:
