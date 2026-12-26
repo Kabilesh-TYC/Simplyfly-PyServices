@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from pyservices.core.crypto import token_hash
@@ -20,6 +20,7 @@ from pyservices.core.exceptions import FileTooLarge, NotFound
 from pyservices.core.history import Actor, ChangeRecorder
 from pyservices.core.http import HttpError
 from pyservices.core.ids import new_id
+from pyservices.core.locking import bump
 from pyservices.core.models.core import CoreFile
 from pyservices.core.storage import FileService, sniff_content_type
 from pyservices.modules.onboarding import options, questions
@@ -58,6 +59,7 @@ from pyservices.modules.onboarding.services.answers import (
 )
 
 MODULE = "onboarding"
+ATTACHMENTS = "onboarding_attachments"
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 LIVE_STATUSES = ("sent", "unknown")
 FORM_META = {"source": "form", "confidence": "high"}
@@ -187,6 +189,41 @@ def _prefill(session: Session, airport: OnboardingAirport) -> tuple[Prefill, lis
     return Prefill(answers=answers, contacts=contacts), accounts
 
 
+def _current_documents(session: Session, form: FormContext) -> dict[str, list[str]]:
+    """B121: per document question, the names of the files a submission without a new one keeps: those of the airport's
+    form still waiting for review (a newer form takes them over), else the current set's, its own or kept."""
+    current_id = form.airport.current_answer_set_id
+    current = session.get(OnboardingAnswerSet, current_id) if current_id is not None else None
+    kept = answer_service.kept_documents(session, current) if current is not None else []
+    waiting = _waiting_forms(form.airport.id) if form.email is not None else None
+    names = {}
+    for key in answer_service.DOCUMENT_ANSWERS:
+        files = [
+            file
+            for answer_set in (session.scalars(waiting) if waiting is not None else ())
+            for file in answer_service.question_files(session, answer_set.id, key)
+        ]
+        if not files and current is not None:
+            files = answer_service.question_files(session, current.id, key)
+        if not files:
+            files = [file for file in kept if file.question_key == key]
+        names[key] = [session.get(CoreFile, file.file_id).original_filename for file in files]
+    return names
+
+
+def _waiting_forms(airport_id: str) -> Select[tuple[OnboardingAnswerSet]]:
+    """The airport's form submissions still waiting for review, oldest first (a newer one replaces them)."""
+    return (
+        select(OnboardingAnswerSet)
+        .where(
+            OnboardingAnswerSet.airport_id == airport_id,
+            OnboardingAnswerSet.status == "needs_review",
+            OnboardingAnswerSet.channel == "hosted_form",
+        )
+        .order_by(OnboardingAnswerSet.created_at, OnboardingAnswerSet.id)
+    )
+
+
 def form_data(session: Session, form: FormContext) -> PublicFormData:
     """§21.2."""
     prefill, accounts = _prefill(session, form.airport)
@@ -217,6 +254,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
     accounts by ending only, and the file inputs. B78: each yes/no's role (``_answer_role``), the inputs of each
     contact category (``CONTACT_FIELDS``) and whether a question's files go per account."""
     prefill, accounts = _prefill(session, form.airport)
+    documents = _current_documents(session, form)
     meta = build_meta()
     answer_keys = {item.key: item for item in meta.answer_keys}
     values = {item.question_key: item.value for item in prefill.answers}
@@ -254,6 +292,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
                     "accounts": [a for a in accounts if a.purpose == question.bank_purpose],
                     "fee_description": question.bank_purpose == answer_service.FEE_DESCRIPTION_PURPOSE,
                     "attachments": question.attachments,
+                    "documents": documents.get(question.key, []),
                 }
             )
         sections.append({"number": section.number, "title": section.title, "intro": section.intro, "questions": items})
@@ -392,7 +431,8 @@ def submit(
     user id, B3): (1) earlier ``needs_review`` ``hosted_form`` sets of the airport rejected through
     ``reject_answer_set`` (note ``replaced by a newer submission``, reviewer NULL); (2) the new set through
     ``create_answer_set`` (``hosted_form`` / ``form``, this email and its cycle, the request JSON as raw payload);
-    (3) the files as ``form_upload`` attachments of the set, ``delete_after = NULL``. Lock order (§3.6): the airport,
+    (3) the files as ``form_upload`` attachments of the set, ``delete_after = NULL``; a replaced set's document goes to
+    the new set when that says Yes and brings none (B121). Lock order (§3.6): the airport,
     the cycle, the email, then the answer sets. 422 ``affirmed`` without the sender's confirmation (B91)."""
     form = find_form(session, token, now)
     if body.affirmed is not True:
@@ -418,16 +458,7 @@ def submit(
         timeline=("airport", airport.id),
         related=("answer_set", answer_set_id),
     )
-    earlier = session.scalars(
-        select(OnboardingAnswerSet)
-        .where(
-            OnboardingAnswerSet.airport_id == airport.id,
-            OnboardingAnswerSet.status == "needs_review",
-            OnboardingAnswerSet.channel == "hosted_form",
-        )
-        .order_by(OnboardingAnswerSet.created_at, OnboardingAnswerSet.id)
-        .with_for_update()
-    ).all()
+    earlier = session.scalars(_waiting_forms(airport.id).with_for_update()).all()
     for answer_set in earlier:
         reject_answer_set(answer_set, REPLACED_NOTE, None, recorder)
     create_answer_set(
@@ -460,5 +491,19 @@ def submit(
             )
         )
         file.delete_after = None
+    sent = {question_key for _, question_key, _ in uploads}
+    for question_key, answer_key in answer_service.DOCUMENT_ANSWERS.items():  # B121
+        if question_key in sent or submission.answers.get(answer_key) is not True:
+            continue
+        for attachment in [
+            file for old in earlier for file in answer_service.question_files(session, old.id, question_key)
+        ]:
+            label = f"{airport.icao_code}: attachment"
+            recorder.changed(
+                ATTACHMENTS, attachment.id, label, "answer_set_id", attachment.answer_set_id, answer_set_id
+            )
+            attachment.answer_set_id = answer_set_id
+            bump(attachment)
+            session.get(CoreFile, attachment.file_id).delete_after = None
     session.flush()
     return FormReceived(reference=answer_set_id[:8].upper(), received_at=now)

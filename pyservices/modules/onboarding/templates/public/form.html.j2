@@ -161,7 +161,7 @@
           </div>
           {% endfor %}
           {% if question.attachments and not question.bank_purpose %}
-          <div class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each · up to {{ max_files }} files in all</em></span>{{ drop_box(question.key, multiple=true) }}</div>
+          <div class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each · up to {{ max_files }} files in all</em></span>{% if question.documents %}<span class="file-hint">Current document{{ "s" if question.documents | length > 1 }}: {{ question.documents | join(", ") }}. {{ "They are" if question.documents | length > 1 else "It is" }} kept unless you attach another.</span>{% endif %}{{ drop_box(question.key, multiple=true) }}</div>
           {% endif %}
         </div>
         {% endif %}

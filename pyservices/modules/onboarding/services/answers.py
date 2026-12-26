@@ -534,7 +534,60 @@ def live_accounts_of(session: Session, answer_set_id: str) -> list[OnboardingAns
     return sorted(rows, key=lambda row: (_PURPOSE_ORDER.get(row.purpose, 99), row.position))
 
 
-EARLIER_DEPTH = 50  # B78: how many based-on sets back an unchanged account's cheque is looked for
+EARLIER_DEPTH = 50  # B78, B121: how many sets back an unchanged account's cheque or a kept document is looked for
+# B121: the questions whose files are the airport's documents (no account), with the yes / no answer they belong to.
+DOCUMENT_ANSWERS = {
+    key: storage.answer_keys[0].key
+    for key, storage in questions.CURRENT.QUESTION_STORAGE.items()
+    if storage.attachments and storage.bank_purpose is None
+}
+
+
+def question_files(session: Session, answer_set_id: str, question_key: str) -> list[OnboardingAttachment]:
+    """The set's own files of a question, oldest first."""
+    return list(
+        session.scalars(
+            select(OnboardingAttachment)
+            .where(
+                OnboardingAttachment.answer_set_id == answer_set_id,
+                OnboardingAttachment.question_key == question_key,
+            )
+            .order_by(OnboardingAttachment.created_at, OnboardingAttachment.id)
+        )
+    )
+
+
+def kept_documents(session: Session, answer_set: OnboardingAnswerSet) -> list[OnboardingAttachment]:
+    """B121: the documents (slot format) kept from an earlier confirmed version. For each document question answered
+    Yes without a file of the set's own: the confirmed versions before it, newest first; the first one with files gives
+    them, and one without files whose answer is not Yes ends the search (the document was given up there)."""
+    if answer_set.status == "confirmed":
+        last = answer_set.version_number - 1
+    else:  # in review: up to the current version; rejected: up to the one it was based on
+        last_id = answer_set.based_on_answer_set_id
+        if answer_set.status == "needs_review":
+            last_id = session.scalar(
+                select(OnboardingAirport.current_answer_set_id).where(OnboardingAirport.id == answer_set.airport_id)
+            )
+        last = session.scalar(select(OnboardingAnswerSet.version_number).where(OnboardingAnswerSet.id == last_id)) or 0
+    own_answers = session.get(OnboardingAnswer, answer_set.id)
+    found: list[OnboardingAttachment] = []
+    for question_key, answer_key in DOCUMENT_ANSWERS.items():
+        if getattr(own_answers, answer_key, None) is not True or question_files(session, answer_set.id, question_key):
+            continue
+        versions = session.execute(
+            select(OnboardingAnswerSet.id, getattr(OnboardingAnswer, answer_key))
+            .join(OnboardingAnswer, OnboardingAnswer.answer_set_id == OnboardingAnswerSet.id)
+            .where(OnboardingAnswerSet.airport_id == answer_set.airport_id, OnboardingAnswerSet.version_number <= last)
+            .order_by(OnboardingAnswerSet.version_number.desc())
+            .limit(EARLIER_DEPTH)
+        ).all()
+        for set_id, value in versions:
+            files = question_files(session, set_id, question_key)
+            found.extend(files)
+            if files or value is not True:
+                break
+    return found
 
 
 def earlier_attachments(session: Session, answer_set: OnboardingAnswerSet) -> list[OnboardingAttachment]:
@@ -542,7 +595,7 @@ def earlier_attachments(session: Session, answer_set: OnboardingAnswerSet) -> li
     kept or carried over (``keepCurrent``, B13: its values and HMAC copied) has its cheque on the set it came with. For
     each live account with an HMAC and no attachment of its own at that position: the based-on sets, newest first,
     while the account there (same purpose and position, live) has the same HMAC; the first such set's attachments of
-    that question and position."""
+    that question and position. B121: and the documents kept from an earlier version."""
     own = set(
         session.execute(
             select(OnboardingAttachment.question_key, OnboardingAttachment.bank_position).where(
@@ -584,7 +637,7 @@ def earlier_attachments(session: Session, answer_set: OnboardingAnswerSet) -> li
             set_id = session.scalar(
                 select(OnboardingAnswerSet.based_on_answer_set_id).where(OnboardingAnswerSet.id == set_id)
             )
-    return found
+    return found + kept_documents(session, answer_set)
 
 
 def plain_values(account: OnboardingAnswerBankAccount) -> dict[str, str | None]:
