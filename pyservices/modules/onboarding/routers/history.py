@@ -24,6 +24,7 @@ from pyservices.modules.onboarding.schemas.history import (
     ChangeSetDetail,
     ChangeSetItem,
     FieldChangeReveal,
+    MyWork,
     RestoreDone,
     RestorePreview,
     RestoreRequest,
@@ -104,6 +105,20 @@ def list_history(
     check_module(filters, user)
     filters = visible_filters(request, session, user, filters)
     return service.list_history(session, filters, page, limit, load_settings(session)["mailing.timezone"])
+
+
+@router.get("/history/mine", response_model=MyWork)
+def my_work(
+    request: Request,
+    session: DbSession,
+    user: HistoryViewer,
+    occurred_from: Annotated[LocalDate | None, Query(alias="occurredFrom")] = None,
+    occurred_to: Annotated[LocalDate | None, Query(alias="occurredTo")] = None,
+) -> MyWork:
+    """§15.1a (B127): what the signed-in person did, in groups; the dates as in §15.1."""
+    filters = service.HistoryFilters(actor_user_id=user.user_id, occurred_from=occurred_from, occurred_to=occurred_to)
+    filters = visible_filters(request, session, user, filters)
+    return service.my_work(session, filters, load_settings(session)["mailing.timezone"])
 
 
 @router.get("/airports/{airport_id}/timeline", response_model=Page[ChangeSetItem])

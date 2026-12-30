@@ -51,7 +51,7 @@ from pyservices.modules.onboarding.schemas.replies import (
     ReplyWarning,
     SkippedAttachment,
 )
-from pyservices.modules.onboarding.services.airports import UserRefs, invalid, lock_airport
+from pyservices.modules.onboarding.services.airports import UserRefs, airport_refs, invalid, lock_airport
 from pyservices.modules.onboarding.services.answers import reject_answer_set, valid_bank_position
 
 MODULE = "onboarding"
@@ -279,10 +279,7 @@ def reply_list_items(session: Session, rows: Sequence[OnboardingInboundEmail]) -
     session.flush()
     ids = [row.id for row in rows]
     airport_ids = {row.matched_airport_id for row in rows if row.matched_airport_id is not None}
-    airports = {
-        airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
-        for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
-    }
+    airports = airport_refs(session, airport_ids)
     counts = dict(
         session.execute(
             select(OnboardingAttachment.inbound_email_id, func.count())
@@ -516,19 +513,12 @@ def list_replies(
     )
 
 
-def _airport_refs(session: Session, airport_ids: set[str]) -> dict[str, AirportRef]:
-    return {
-        airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
-        for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
-    }
-
-
 def web_form_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
     """B88: hosted form submissions (their ``hosted_form`` answer sets) as replies list rows."""
     if not ids:
         return []
     sets = session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.id.in_(ids))).all()
-    airports = _airport_refs(session, {answer_set.airport_id for answer_set in sets})
+    airports = airport_refs(session, {answer_set.airport_id for answer_set in sets})
     counts = dict(
         session.execute(
             select(OnboardingAttachment.answer_set_id, func.count())
@@ -565,7 +555,7 @@ def zoho_items(session: Session, ids: Sequence[str]) -> list[ReplyListItem]:
     if not ids:
         return []
     rows = session.scalars(select(OnboardingZohoSubmission).where(OnboardingZohoSubmission.id.in_(ids))).all()
-    airports = _airport_refs(session, {row.airport_id for row in rows if row.airport_id is not None})
+    airports = airport_refs(session, {row.airport_id for row in rows if row.airport_id is not None})
     set_ids = [row.answer_set_id for row in rows if row.answer_set_id is not None]
     sets = {
         set_id: (status, status == "rejected" and note == REPLACED_NOTE)

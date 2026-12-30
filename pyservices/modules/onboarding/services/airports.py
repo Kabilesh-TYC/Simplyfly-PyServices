@@ -33,7 +33,7 @@ from pyservices.modules.onboarding.schemas.airports import (
     FacetValue,
     ListMailing,
 )
-from pyservices.modules.onboarding.schemas.common import RecipientCounts, UserRef
+from pyservices.modules.onboarding.schemas.common import AirportRef, RecipientCounts, UserRef
 from pyservices.modules.onboarding.services import mailing as mailing_service
 from pyservices.modules.onboarding.services import status
 from pyservices.modules.onboarding.services.answers import reject_answer_set
@@ -94,6 +94,16 @@ def visible_airport(session: Session, airport_id: str, *, can_see_deleted: bool)
     if airport is None or (airport.deleted_at is not None and not can_see_deleted):
         raise NotFound("airport not found")
     return airport
+
+
+def airport_refs(session: Session, airport_ids: set[str]) -> dict[str, AirportRef]:
+    """The airports by id, as the lists show them (deleted ones too)."""
+    if not airport_ids:
+        return {}
+    return {
+        airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
+        for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
+    }
 
 
 def lock_airport(session: Session, airport_id: str, *, deleted_ok: bool = False) -> OnboardingAirport:

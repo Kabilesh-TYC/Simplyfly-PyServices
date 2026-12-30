@@ -27,7 +27,6 @@ from pyservices.modules.onboarding.models import (
     OnboardingAttachment,
     OnboardingRecipient,
 )
-from pyservices.modules.onboarding.schemas.common import AirportRef
 from pyservices.modules.onboarding.schemas.history import (
     ActionCounts,
     BankAccessItem,
@@ -35,10 +34,14 @@ from pyservices.modules.onboarding.schemas.history import (
     ChangeSetDetail,
     ChangeSetItem,
     FieldChange,
+    MyWork,
+    MyWorkGroup,
+    MyWorkItem,
     RelatedRef,
     RevealedValue,
     TimelineRef,
 )
+from pyservices.modules.onboarding.services.airports import airport_refs
 from pyservices.modules.onboarding.services.restore import RESTORABLE_FIELDS, is_restorable
 
 MODULE = "onboarding"
@@ -330,13 +333,7 @@ def airport_condition(airport_id: str) -> ColumnElement[bool]:
     )
 
 
-def list_history(
-    session: Session, filters: HistoryFilters, page: int, limit: int, timezone: str
-) -> Page[ChangeSetItem]:
-    """§15.1: the change sets of ``filters.module`` (``onboarding``, or ``core`` for confirmed superadmins, B42), newest
-    first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``. With ``airport_id`` (and on the timeline,
-    §15.2) the items and the ``actions`` filter are airport-scoped (B48). ``hide_deleted_airports`` (B59): change sets
-    on a deleted airport's timeline are left out."""
+def _conditions(filters: HistoryFilters, timezone: str) -> list[ColumnElement[bool]]:
     conditions: list[ColumnElement[bool]] = [CoreChangeSet.module == filters.module]
     if filters.hide_deleted_airports:
         conditions.append(not_on_deleted_airport())
@@ -365,6 +362,17 @@ def list_history(
         conditions.append(CoreChangeSet.occurred_at >= clock.day_bounds_utc(filters.occurred_from, timezone)[0])
     if filters.occurred_to is not None:
         conditions.append(CoreChangeSet.occurred_at < clock.day_bounds_utc(filters.occurred_to, timezone)[1])
+    return conditions
+
+
+def list_history(
+    session: Session, filters: HistoryFilters, page: int, limit: int, timezone: str
+) -> Page[ChangeSetItem]:
+    """§15.1: the change sets of ``filters.module`` (``onboarding``, or ``core`` for confirmed superadmins, B42), newest
+    first (tie-breaker ``id`` ascending); dates inclusive in ``timezone``. With ``airport_id`` (and on the timeline,
+    §15.2) the items and the ``actions`` filter are airport-scoped (B48). ``hide_deleted_airports`` (B59): change sets
+    on a deleted airport's timeline are left out."""
+    conditions = _conditions(filters, timezone)
     total = session.scalar(select(func.count()).select_from(CoreChangeSet).where(*conditions))
     change_sets = session.scalars(
         select(CoreChangeSet)
@@ -375,6 +383,182 @@ def list_history(
     ).all()
     items = _items(session, change_sets, filters.airport_id)
     return Page[ChangeSetItem].of(items, total=total, page=page, limit=limit)
+
+
+# --- §15.1a What the person did (B127) --------------------------------------------------------------------------------
+
+MY_WORK_LIMIT = 100  # the newest of a group; its total counts all
+MY_WORK_GROUPS = ("review", "emails", "replies", "airports")
+_ANSWER_SETS, _AIRPORTS, _RECIPIENTS = "onboarding_answer_sets", "onboarding_airports", "onboarding_recipients"
+_CYCLES, _EMAILS, _REPLIES = "onboarding_cycles", "onboarding_emails", "onboarding_inbound_emails"
+_MAILING, _VENDORS, _IMPORTS = "onboarding_airport_mailing", "onboarding_vendors", "onboarding_imports"
+_ATTACHMENTS, _ZOHO = "onboarding_attachments", "onboarding_zoho_submissions"
+_NUMBERS = {  # the field an action's number is read from
+    "answers_confirmed": (_ANSWER_SETS, "version_number"),
+    "answers_entered": (_ANSWER_SETS, "version_number"),
+    "request_started": (_CYCLES, "cycle_number"),
+}
+
+
+class _Rows:
+    """The field changes of one change set that say what was done (values only of fields that are not sensitive)."""
+
+    def __init__(self, rows: Sequence[Any]) -> None:
+        self.rows = rows
+
+    def find(self, entity_type: str, field: str | None = None, action: str | None = None) -> Any:
+        """The first row of the entity (with that field and action, when given), or None."""
+        for row in self.rows:
+            if row.entity_type == entity_type and field in (None, row.field) and action in (None, row.action):
+                return row
+        return None
+
+    def value(self, entity_type: str, field: str) -> Any:
+        row = self.find(entity_type, field)
+        return None if row is None else row.new_value
+
+
+def _edited(rows: _Rows) -> tuple[str, str]:
+    """``(group, what)`` of an admin edit without a related answer set, reply or email: by the record it is about, the
+    main one first (deleting an airport also closes its request and rejects its answers)."""
+    if rows.find(_AIRPORTS):
+        if rows.find(_AIRPORTS, "icao_code", "added"):
+            return "airports", "airport_added"
+        if rows.find(_AIRPORTS, "deleted_at"):
+            return "airports", "airport_deleted" if rows.value(_AIRPORTS, "deleted_at") else "airport_restored"
+        return "airports", "airport_changed"
+    if rows.find(_RECIPIENTS):
+        if rows.find(_RECIPIENTS, action="added"):
+            return "airports", "contact_added"
+        return "airports", "contact_deleted" if rows.value(_RECIPIENTS, "deleted_at") else "contact_changed"
+    if rows.find(_EMAILS):
+        status = rows.value(_EMAILS, "status")
+        if status == "queued":
+            return "emails", "email_approved" if rows.find(_EMAILS, "approved_at") else "email_resent"
+        return "emails", {"discarded": "email_discarded", "sent": "email_marked_sent"}.get(status, "email_changed")
+    if rows.find(_CYCLES):
+        return "emails", "request_cancelled"
+    if rows.find(_ATTACHMENTS):
+        return "review", "file_assigned"
+    if rows.find(_MAILING, "pause_code"):
+        return "airports", "mailing_paused" if rows.value(_MAILING, "pause_code") else "mailing_resumed"
+    if rows.find(_MAILING):
+        return "airports", "mailing_changed"
+    return "airports", "vendors_changed" if rows.find(_VENDORS) else "changed"
+
+
+def _done(change_set: CoreChangeSet, rows: _Rows) -> tuple[str, str]:
+    """``(group, what)`` of one change set of a person."""
+    if change_set.source == "review_confirmed":
+        return "review", "answers_confirmed"
+    if change_set.source == "review_rejected":
+        return "review", "answers_rejected"
+    if change_set.source == "excel_import":
+        return "airports", "import_cancelled" if rows.value(_IMPORTS, "status") == "cancelled" else "airports_imported"
+    if change_set.source == "restore":
+        return "airports", "restored"
+    if change_set.related_type == "answer_set":
+        if rows.find(_ZOHO):
+            return "replies", "reply_matched"
+        return "review", "answers_entered" if rows.find(_ANSWER_SETS, "version_number") else "answers_corrected"
+    if change_set.related_type == "bank_validation":
+        return "review", "bank_checked"
+    if change_set.related_type == "inbound_email":
+        if rows.value(_REPLIES, "match_status") == "ignored":
+            return "replies", "reply_ignored"
+        return "replies", "reply_matched" if rows.find(_REPLIES, "matched_airport_id") else "reply_read_again"
+    if change_set.related_type == "email":
+        if rows.find(_CYCLES, action="added"):
+            return "emails", "request_started"
+        return "emails", "reminder_sent" if rows.find(_CYCLES, "reminders_sent") else "followup_drafted"
+    return _edited(rows)
+
+
+def _reason(change_set: CoreChangeSet, what: str, rows: _Rows) -> str | None:
+    if what == "answers_rejected":
+        return rows.value(_ANSWER_SETS, "review_note")
+    return None if what == "answers_entered" else change_set.reason  # there the fixed text of its confirmation box
+
+
+def _target(change_set: CoreChangeSet, what: str, rows: _Rows, file_sets: Mapping[str, str]) -> RelatedRef | None:
+    """The record a row opens: the related one, else the one the change is about, else the airport. ``file_sets``: the
+    answers each file belongs to, as a file moved within its answers records only the question."""
+    answer_set_id = None
+    if what == "bank_checked":
+        row = rows.find(_ANSWER_SETS)
+        answer_set_id = None if row is None else row.entity_id
+    elif what == "file_assigned":
+        answer_set_id = rows.value(_ATTACHMENTS, "answer_set_id") or file_sets.get(rows.find(_ATTACHMENTS).entity_id)
+    elif change_set.related_type is not None:
+        return RelatedRef(type=change_set.related_type, id=change_set.related_id)
+    elif what.startswith("email_"):
+        return RelatedRef(type="email", id=rows.find(_EMAILS).entity_id)
+    if answer_set_id is not None:
+        return RelatedRef(type="answer_set", id=answer_set_id)
+    if change_set.timeline_type is None:
+        return None
+    return RelatedRef(type=change_set.timeline_type, id=change_set.timeline_id)
+
+
+def _file_sets(session: Session, file_ids: set[str]) -> dict[str, str]:
+    """The answer set of each file that has one."""
+    if not file_ids:
+        return {}
+    file = OnboardingAttachment
+    found = session.execute(
+        select(file.id, file.answer_set_id).where(file.id.in_(file_ids), file.answer_set_id.is_not(None))
+    )
+    return {file_id: answer_set_id for file_id, answer_set_id in found}
+
+
+def my_work(session: Session, filters: HistoryFilters, timezone: str) -> MyWork:
+    """§15.1a (B127): the change sets of ``filters.actor_user_id``, newest first, sorted into ``MY_WORK_GROUPS`` with
+    what was done and the record to open. Views and exports are left out (as in the list), and so are settings and
+    access (module ``core``)."""
+    conditions = _conditions(filters, timezone)
+    change_sets = session.scalars(
+        select(CoreChangeSet).where(*conditions).order_by(CoreChangeSet.occurred_at.desc(), CoreChangeSet.id)
+    ).all()
+    # Not every answer of a set nor every row of an import: only what tells the actions apart.
+    field = CoreFieldChange
+    telling = and_(
+        or_(
+            field.entity_type != _ANSWER_SETS,
+            field.field.in_(("version_number", "review_note")),
+            field.field.like("bank_status.%"),
+        ),
+        or_(CoreChangeSet.source != "excel_import", field.entity_type == _IMPORTS),
+    )
+    rows: dict[str, list[Any]] = {}
+    for row in session.execute(
+        select(field.change_set_id, field.entity_type, field.entity_id, field.field, field.action, field.new_value)
+        .join(CoreChangeSet, CoreChangeSet.id == field.change_set_id)
+        .where(*conditions, telling)
+        .order_by(field.id)
+    ):
+        rows.setdefault(row.change_set_id, []).append(row)
+    airport_ids = {cs.timeline_id for cs in change_sets if cs.timeline_type == "airport"}
+    airports = airport_refs(session, airport_ids)
+    file_ids = {row.entity_id for own in rows.values() for row in own if row.entity_type == _ATTACHMENTS}
+    file_sets = _file_sets(session, file_ids)
+    groups: dict[str, list[MyWorkItem]] = {key: [] for key in MY_WORK_GROUPS}
+    for change_set in change_sets:
+        own = _Rows(rows.get(change_set.id, []))
+        group, what = _done(change_set, own)
+        groups[group].append(
+            MyWorkItem(
+                id=change_set.id,
+                occurred_at=change_set.occurred_at,
+                what=what,
+                number=own.value(*_NUMBERS[what]) if what in _NUMBERS else None,
+                reason=_reason(change_set, what, own),
+                airport=airports.get(change_set.timeline_id),
+                target=_target(change_set, what, own, file_sets),
+            )
+        )
+    return MyWork(
+        groups=[MyWorkGroup(key=key, total=len(items), items=items[:MY_WORK_LIMIT]) for key, items in groups.items()]
+    )
 
 
 # --- §15.3 ---------------------------------------------------------------------------------------------------------
@@ -560,14 +744,7 @@ def list_bank_access(
         .limit(limit)
     ).all()
     airport_ids = {change_set.timeline_id for change_set, _, _ in rows if change_set.timeline_type == "airport"}
-    airports = (
-        {
-            airport.id: AirportRef(id=airport.id, icao_code=airport.icao_code, name=airport.name)
-            for airport in session.scalars(select(OnboardingAirport).where(OnboardingAirport.id.in_(airport_ids)))
-        }
-        if airport_ids
-        else {}
-    )
+    airports = airport_refs(session, airport_ids)
     items = []
     for change_set, row, what in rows:
         row_count = None

@@ -71,6 +71,32 @@ class ChangeSetDetail(ChangeSetItem):
     field_changes: list[FieldChange]
 
 
+# --- §15.1a (B127) ----------------------------------------------------------------------------------------------------
+
+
+class MyWorkItem(CamelModel):
+    """One thing the person did: ``what`` is a code ("answers_confirmed"), ``number`` the version confirmed or the
+    request started."""
+
+    id: str  # the change set
+    occurred_at: DateTimeZ
+    what: str
+    number: int | None
+    reason: str | None
+    airport: AirportRef | None
+    target: RelatedRef | None  # answer_set, email, inbound_email, import or airport
+
+
+class MyWorkGroup(CamelModel):
+    key: Literal["review", "emails", "replies", "airports"]
+    total: int
+    items: list[MyWorkItem]  # the newest 100
+
+
+class MyWork(CamelModel):
+    groups: list[MyWorkGroup]
+
+
 # --- §15.4 ------------------------------------------------------------------------------------------------------------
 
 
