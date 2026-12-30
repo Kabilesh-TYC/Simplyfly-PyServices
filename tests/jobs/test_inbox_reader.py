@@ -521,14 +521,6 @@ def test_logs_never_carry_addresses_or_bodies(
 # --- B33: every error of one message except an outage skips that message -----------------------------------------
 
 
-def broken_from() -> bytes:
-    """A probe whose ``From: a@[`` makes the standard address parser raise ``AttributeError``."""
-    return (
-        b"From: a@[\r\nTo: desk+onb-0123456789abcdef0123@example.com\r\nSubject: probe\r\n"
-        b"Message-ID: <probe@example.org>\r\n\r\n1.4 PPR mandatory: Yes\r\n"
-    )
-
-
 def assert_skipped_and_next_stored(db_session: Session, run, caplog, error: str) -> None:
     assert run.status == "succeeded" and run.summary["foldersFailed"] == 0
     assert (run.summary["messagesFailed"], run.summary["messagesStored"]) == (1, 1)
@@ -540,9 +532,18 @@ def assert_skipped_and_next_stored(db_session: Session, run, caplog, error: str)
 
 
 def test_b33_a_from_header_that_breaks_the_parser_is_skipped(
-    db_session: Session, imap: FakeImap, run_inbox: Callable, caplog
+    db_session: Session, imap: FakeImap, run_inbox: Callable, caplog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    imap.add(ALL_MAIL, broken_from())
+    """The address parser failing on one message. Raised here: ``From: a@[`` did it until Python 3.13.14."""
+    parse = inbox_reader.sender
+
+    def broken(message):
+        if message["Subject"] == "probe":
+            raise AttributeError("broken address")
+        return parse(message)
+
+    monkeypatch.setattr(inbox_reader, "sender", broken)
+    imap.add(ALL_MAIL, tagged(subject="probe"))
     imap.add(ALL_MAIL, tagged(subject="after"))
     caplog.set_level(logging.WARNING)
     assert_skipped_and_next_stored(db_session, run_inbox(), caplog, "AttributeError")
