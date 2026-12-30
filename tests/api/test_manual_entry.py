@@ -190,6 +190,18 @@ def test_page(client: TestClient, link: Callable, data: Data, db_session: Sessio
     assert "Account ending 7890 — kept (changing bank details needs bank access)" in html  # no bank.reveal
 
 
+def test_page_starts_from_the_confirmed_answers(
+    client: TestClient, link: Callable, data: Data, db_session: Session
+) -> None:
+    """B126 is for the airport's own form: a form of theirs waiting for review is not shown here."""
+    airport = data.airport()
+    current_set(db_session, airport)
+    waiting = submission(accounts=[bank(account_number="9999000011112222")])
+    make_set(db_session, airport, waiting, channel="hosted_form")
+    html = client.get(link(airport)).text
+    assert "Account ending 7890" in html and "2222" not in html and "waiting for our review" not in html
+
+
 def test_page_with_bank_access(
     client: TestClient, link: Callable, admin: str, data: Data, db_session: Session, grant: Callable
 ) -> None:

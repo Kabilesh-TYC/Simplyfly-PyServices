@@ -932,6 +932,7 @@
         payload.bankMismatchAcks = acknowledgements();
       } else {
         payload.submittedByEmail = text(document.getElementById("submitted-by"));
+        payload.prefilledFrom = form.getAttribute("data-prefilled-from"); // B126: whose accounts "Keep" keeps
       }
       payload.affirmed = affirm.checked;
       show("Sending…", false);

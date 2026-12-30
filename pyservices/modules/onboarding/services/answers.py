@@ -1091,15 +1091,14 @@ def checked_bank(bank_accounts: Sequence[Any] | None) -> list[BankEntry]:
     return entries
 
 
-def _keep_current_source(
-    session: Session, entry: BankEntry, current_answer_set_id: str | None
-) -> OnboardingAnswerBankAccount:
-    """§11.1 ``keepCurrent``: the current set's live account with the same purpose / position (422 if none)."""
+def _keep_current_source(session: Session, entry: BankEntry, answer_set_id: str | None) -> OnboardingAnswerBankAccount:
+    """§11.1 ``keepCurrent``: the live account of that set (the current one, or the form shown: B126) with the same
+    purpose / position (422 if none)."""
     account = None
-    if current_answer_set_id is not None:
+    if answer_set_id is not None:
         account = session.scalar(
             select(OnboardingAnswerBankAccount).where(
-                OnboardingAnswerBankAccount.answer_set_id == current_answer_set_id,
+                OnboardingAnswerBankAccount.answer_set_id == answer_set_id,
                 OnboardingAnswerBankAccount.purpose == entry.purpose,
                 OnboardingAnswerBankAccount.position == entry.position,
                 OnboardingAnswerBankAccount.removed_at.is_(None),

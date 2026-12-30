@@ -203,7 +203,15 @@ def test_data(client: TestClient, form: Callable, data: Data, db_session: Sessio
     assert response.status_code == 200, response.text
     assert_headers(response)
     body = response.json()
-    assert set(body) == {"airport", "questionnaireVersion", "questions", "prefill", "bankAccounts", "expiresAt"}
+    assert set(body) == {
+        "airport",
+        "questionnaireVersion",
+        "questions",
+        "prefill",
+        "bankAccounts",
+        "prefilledFrom",
+        "expiresAt",
+    }
     assert body["airport"] == {"name": "Data Test Airport", "icaoCode": "VAPD"}
     assert body["questionnaireVersion"] == "v3"
     assert body["questions"] == build_meta().model_dump(by_alias=True)["questions"]
@@ -603,3 +611,202 @@ def test_only_the_form_is_outside_the_api_prefix(db_app: FastAPI) -> None:
     """The access-gate test covers /api/v1/onboarding only, so nothing else may be mounted at the root."""
     outside = {path for path in db_app.openapi()["paths"] if not path.startswith("/api/v1/")}
     assert outside == {"/f/{token}", "/f/{token}/data", "/f/{token}/files"}
+
+
+# --- B126: the form opens with the answers still waiting for review ---------------------------------------------------
+
+KEEP = {"purpose": "bank_aai_ans", "position": 1, "keepCurrent": True}
+WAITING_NUMBER = "9999000011112222"  # the account sent with the form that waits; the current set's ends in 7890
+
+
+@pytest.fixture
+def waiting(data: Data, db_session: Session) -> Callable[..., OnboardingAnswerSet]:
+    """The airport's form waiting for review: PPR Yes, a new account with its cheque, and a slot format document."""
+
+    def make(airport: OnboardingAirport, number: str = WAITING_NUMBER) -> OnboardingAnswerSet:
+        content = submission(answers={"ppr_mandatory": True}, accounts=[bank(account_number=number)])
+        answer_set = make_set(db_session, airport, content, channel="hosted_form")
+        data.attachment(answer_set, question_key="bank_aai_ans", bank_position=1)
+        data.attachment(answer_set, question_key="slot_format")
+        data.commit()
+        return answer_set
+
+    return make
+
+
+def number_of(db_session: Session, answer_set: OnboardingAnswerSet) -> str:
+    [account] = service.live_accounts_of(db_session, answer_set.id)
+    return crypto.get_crypto().decrypt_text(account.account_number_enc)
+
+
+def files_of(db_session: Session, answer_set: OnboardingAnswerSet) -> set[tuple[str, int | None]]:
+    query = select(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == answer_set.id)
+    return {(row.question_key, row.bank_position) for row in db_session.scalars(query)}
+
+
+def send(client: TestClient, db_session: Session, email: OnboardingEmail, token: str, **body) -> OnboardingAnswerSet:
+    """Submits the form and returns the new set."""
+    known = set(db_session.scalars(select(OnboardingAnswerSet.id)))
+    response = client.post(f"{BASE}/public/forms/{token}", json={"affirmed": True} | body)
+    assert response.status_code == 201, response.text
+    db_session.expire_all()
+    [new] = db_session.scalars(select(OnboardingAnswerSet).where(OnboardingAnswerSet.id.not_in(known)))
+    assert new.email_id == email.id
+    return new
+
+
+def test_form_shows_the_answers_waiting_for_review(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    airport = data.airport(icao_code="VAWA")
+    current = current_set(db_session, airport)
+    _, token = form(airport)
+    url = f"{BASE}/public/forms/{token}"
+    page, body = client.get(url).text, client.get(f"{url}/data").json()
+    assert "waiting for our review" not in page and "Account ending 7890" in page
+    assert body["prefilledFrom"] == current.id and f'data-prefilled-from="{current.id}"' in page
+
+    sent = waiting(airport)
+    page, body = client.get(url).text, client.get(f"{url}/data").json()
+    assert "These are the answers sent on 7 Oct 2026, 12:00 pm. They are waiting for our review." in page
+    assert f'data-prefilled-from="{sent.id}"' in page and body["prefilledFrom"] == sent.id
+    assert "Account ending 2222 — keep / replace" in page and "7890" not in page
+    assert WAITING_NUMBER not in page and WAITING_NUMBER not in json.dumps(body)  # never a bank value
+    assert {item["questionKey"]: item["value"] for item in body["prefill"]["answers"]}["ppr_mandatory"] is True
+
+    # Rejected by staff: the confirmed answers again.
+    sent.status, sent.review_note, sent.reviewed_at = "rejected", "Not right.", NOW
+    db_session.commit()
+    page = client.get(url).text
+    assert "waiting for our review" not in page and "Account ending 7890" in page
+
+
+def test_form_does_not_show_an_email_reply_waiting(
+    client: TestClient, form: Callable, data: Data, db_session: Session
+) -> None:
+    """A form does not replace a reply, so a reply waiting for review is not shown."""
+    airport = data.airport(icao_code="VAWB")
+    current = current_set(db_session, airport)
+    make_set(db_session, airport, submission(accounts=[bank(account_number=WAITING_NUMBER)]))
+    _, token = form(airport)
+    page = client.get(f"{BASE}/public/forms/{token}").text
+    assert f'data-prefilled-from="{current.id}"' in page and "Account ending 7890" in page
+
+
+def test_correction_keeps_the_waiting_account_and_files(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    airport = data.airport(icao_code="VAWC")
+    current_set(db_session, airport)
+    email, token = form(airport)
+    sent = waiting(airport)
+    answers = [{"questionKey": "slot_format", "value": True}, {"questionKey": "ppr_mandatory", "value": True}]
+    new = send(client, db_session, email, token, answers=answers, bankAccounts=[KEEP], prefilledFrom=sent.id)
+    assert number_of(db_session, new) == WAITING_NUMBER
+    assert files_of(db_session, new) == {("bank_aai_ans", 1), ("slot_format", None)}
+    assert db_session.get(OnboardingAnswer, new.id).ppr_mandatory is True
+    old = db_session.get(OnboardingAnswerSet, sent.id)
+    assert (old.status, old.review_note, files_of(db_session, old)) == ("rejected", service.REPLACED_NOTE, set())
+    kept = db_session.scalars(
+        select(CoreFile).join(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == new.id)
+    )
+    assert all(file.delete_after is None for file in kept)  # not deleted with the replaced form
+
+
+def test_replaced_or_removed_account_leaves_its_cheque(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable, blob_store: LocalBlobStore
+) -> None:
+    airport = data.airport(icao_code="VAWD")
+    current_set(db_session, airport)
+    email, token = form(airport)
+    sent = waiting(airport)
+    other = {"purpose": "bank_aai_ans", "position": 1, "accountHolder": "Test Airport Two"}
+    replaced = send(client, db_session, email, token, bankAccounts=[other], prefilledFrom=sent.id)
+    assert files_of(db_session, replaced) == set()  # the old account's cheque does not prove the new one
+    removed = send(client, db_session, email, token, bankAccounts=[], prefilledFrom=replaced.id)
+    assert service.live_accounts_of(db_session, removed.id) == []
+
+    # Kept with a new cheque: only the new one.
+    sent = waiting(airport)
+    file_id = upload(client, token).json()["fileId"]
+    files = [{"fileId": file_id, "questionKey": "bank_aai_ans", "position": 1}]
+    new = send(client, db_session, email, token, bankAccounts=[KEEP], files=files, prefilledFrom=sent.id)
+    rows = db_session.scalars(select(OnboardingAttachment).where(OnboardingAttachment.answer_set_id == new.id)).all()
+    assert [row.file_id for row in rows] == [file_id]
+
+
+def test_keep_means_the_account_the_page_showed(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    airport = data.airport(icao_code="VAWE")
+    current = current_set(db_session, airport)
+    email, token = form(airport)
+    first = waiting(airport)
+    colleague = send(
+        client,
+        db_session,
+        email,
+        token,
+        bankAccounts=[
+            {"purpose": "bank_aai_ans", "position": 1, "accountNumber": "5555666677778888", "ifsc": "ABCD0123456"}
+        ],
+        prefilledFrom=first.id,
+    )
+    # A page opened before the colleague's form: its own account and cheque, not the colleague's.
+    new = send(client, db_session, email, token, bankAccounts=[KEEP], prefilledFrom=first.id)
+    assert number_of(db_session, new) == WAITING_NUMBER and files_of(db_session, new) == {("bank_aai_ans", 1)}
+    assert db_session.get(OnboardingAnswerSet, colleague.id).status == "rejected"
+    # A page that showed the confirmed answers, or an older page that does not say: the current account.
+    for body in ({"prefilledFrom": current.id}, {}):
+        new = send(client, db_session, email, token, bankAccounts=[KEEP], **body)
+        assert number_of(db_session, new) == "1234567890"
+
+
+def test_files_follow_when_the_shown_form_was_replaced_or_rejected(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    """The page's account and files, wherever they went while it was open."""
+    airport = data.airport(icao_code="VAWJ")
+    current_set(db_session, airport)
+    email, token = form(airport)
+    first = waiting(airport)
+    body = {"answers": [{"questionKey": "slot_format", "value": True}], "bankAccounts": [KEEP]}
+    both = {("bank_aai_ans", 1), ("slot_format", None)}
+    # A colleague's form kept the same account, so its files moved there; an older page still gets them.
+    colleague = send(client, db_session, email, token, **body, prefilledFrom=first.id)
+    assert files_of(db_session, colleague) == both
+    new = send(client, db_session, email, token, **body, prefilledFrom=first.id)
+    assert files_of(db_session, new) == both and files_of(db_session, colleague) == set()
+    # Staff rejected the form while the page was open.
+    new.status, new.review_note, new.reviewed_at = "rejected", "Not right.", NOW
+    db_session.commit()
+    last = send(client, db_session, email, token, **body, prefilledFrom=new.id)
+    assert files_of(db_session, last) == both
+
+
+def test_keep_after_the_shown_form_was_confirmed(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    """The current account, with any correction made since; a confirmed version keeps its files."""
+    airport = data.airport(icao_code="VAWF")
+    email, token = form(airport)
+    sent = waiting(airport)
+    sent.status, sent.version_number, sent.reviewed_at = "confirmed", 1, NOW
+    later = make_set(db_session, airport, submission(accounts=[bank(account_number="4444333322221111")]))
+    later.status, later.version_number, later.reviewed_at = "confirmed", 2, NOW
+    db_session.get(OnboardingAirport, airport.id).current_answer_set_id = later.id
+    db_session.commit()
+    new = send(client, db_session, email, token, bankAccounts=[KEEP], prefilledFrom=sent.id)
+    assert number_of(db_session, new) == "4444333322221111"
+    assert files_of(db_session, sent) == {("bank_aai_ans", 1), ("slot_format", None)}
+
+
+def test_prefilled_from_another_airport_refused(
+    client: TestClient, form: Callable, data: Data, db_session: Session, waiting: Callable
+) -> None:
+    airport = data.airport(icao_code="VAWG")
+    _, token = form(airport)
+    other = waiting(data.airport(icao_code="VAWH"))
+    body = {"affirmed": True, "bankAccounts": [KEEP], "prefilledFrom": other.id}
+    error = assert_error(client.post(f"{BASE}/public/forms/{token}", json=body), 422, "validation_failed")
+    assert [detail["field"] for detail in error["details"]] == ["prefilledFrom"]

@@ -7,6 +7,7 @@ expired link is 410 ``link_expired``; a deleted airport 404. Bank values are nev
 """
 
 import re
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,6 +16,7 @@ from typing import Any
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
+from pyservices.core import clock
 from pyservices.core.crypto import token_hash
 from pyservices.core.exceptions import FileTooLarge, NotFound
 from pyservices.core.history import Actor, ChangeRecorder
@@ -57,6 +59,7 @@ from pyservices.modules.onboarding.services.answers import (
     plain_values,
     reject_answer_set,
 )
+from pyservices.modules.onboarding.services.mailing import load_settings
 
 MODULE = "onboarding"
 ATTACHMENTS = "onboarding_attachments"
@@ -142,11 +145,21 @@ def account_ending(number: str | None) -> str | None:
     return normalized[-4:] if len(normalized) >= 8 else None
 
 
-def _prefill(session: Session, airport: OnboardingAirport) -> tuple[Prefill, list[PublicBankAccount]]:
-    """The current set's answers and contacts, and its live accounts by ending only."""
-    current_id = airport.current_answer_set_id
-    answers_row = session.get(OnboardingAnswer, current_id) if current_id is not None else None
-    answer_set = session.get(OnboardingAnswerSet, current_id) if current_id is not None else None
+def _shown_set(session: Session, form: FormContext) -> OnboardingAnswerSet | None:
+    """The set the form is filled from: the airport's own form still waiting for review (B126, the newest), as a new
+    one replaces it whole; else the current set. A person's entry (B89) always starts from the current set."""
+    if form.email is not None:
+        waiting = session.scalars(_waiting_forms(form.airport.id)).all()
+        if waiting:
+            return waiting[-1]
+    current_id = form.airport.current_answer_set_id
+    return session.get(OnboardingAnswerSet, current_id) if current_id is not None else None
+
+
+def _prefill(session: Session, answer_set: OnboardingAnswerSet | None) -> tuple[Prefill, list[PublicBankAccount]]:
+    """The set's answers and contacts, and its live accounts by ending only."""
+    set_id = answer_set.id if answer_set is not None else None
+    answers_row = session.get(OnboardingAnswer, set_id) if set_id is not None else None
     field_meta = (answer_set.field_meta or {}) if answer_set is not None else {}
     answers = []
     for key in ANSWER_KEYS:
@@ -169,9 +182,9 @@ def _prefill(session: Session, airport: OnboardingAirport) -> tuple[Prefill, lis
                 email=row.email,
                 phone=row.phone,
             )
-            for row in contacts_of(session, current_id)
+            for row in contacts_of(session, set_id)
         ]
-        if current_id is not None
+        if set_id is not None
         else []
     )
     accounts = (
@@ -181,30 +194,28 @@ def _prefill(session: Session, airport: OnboardingAirport) -> tuple[Prefill, lis
                 position=account.position,
                 account_ending=account_ending(plain_values(account)["account_number"]),
             )
-            for account in live_accounts_of(session, current_id)
+            for account in live_accounts_of(session, set_id)
         ]
-        if current_id is not None
+        if set_id is not None
         else []
     )
     return Prefill(answers=answers, contacts=contacts), accounts
 
 
-def _current_documents(session: Session, form: FormContext) -> dict[str, list[str]]:
-    """B121: per document question, the names of the files a submission without a new one keeps: those of the airport's
-    form still waiting for review (a newer form takes them over), else the current set's, its own or kept."""
-    current_id = form.airport.current_answer_set_id
+def _current_documents(
+    session: Session, airport: OnboardingAirport, shown: OnboardingAnswerSet | None
+) -> dict[str, list[str]]:
+    """B121: per document question, the names of the files a submission without a new one keeps: those of the set shown
+    (a form still waiting for review: a newer one takes them over), else the current set's, its own or kept."""
+    current_id = airport.current_answer_set_id
     current = session.get(OnboardingAnswerSet, current_id) if current_id is not None else None
     kept = answer_service.kept_documents(session, current) if current is not None else []
-    waiting = _waiting_forms(form.airport.id) if form.email is not None else None
     names = {}
     for key in answer_service.DOCUMENT_ANSWERS:
-        files = [
-            file
-            for answer_set in (session.scalars(waiting) if waiting is not None else ())
-            for file in answer_service.question_files(session, answer_set.id, key)
-        ]
-        if not files and current is not None:
-            files = answer_service.question_files(session, current.id, key)
+        files: list[OnboardingAttachment] = []
+        for answer_set in (shown, current):
+            if answer_set is not None and not files:
+                files = answer_service.question_files(session, answer_set.id, key)
         if not files:
             files = [file for file in kept if file.question_key == key]
         names[key] = [session.get(CoreFile, file.file_id).original_filename for file in files]
@@ -226,7 +237,8 @@ def _waiting_forms(airport_id: str) -> Select[tuple[OnboardingAnswerSet]]:
 
 def form_data(session: Session, form: FormContext) -> PublicFormData:
     """§21.2."""
-    prefill, accounts = _prefill(session, form.airport)
+    shown = _shown_set(session, form)
+    prefill, accounts = _prefill(session, shown)
     meta = build_meta()
     return PublicFormData(
         airport=PublicAirport(name=form.airport.name, icao_code=form.airport.icao_code),
@@ -234,6 +246,7 @@ def form_data(session: Session, form: FormContext) -> PublicFormData:
         questions=meta.questions,
         prefill=prefill,
         bank_accounts=accounts,
+        prefilled_from=shown.id if shown is not None else None,
         expires_at=form.expires_at,
     )
 
@@ -250,11 +263,17 @@ def _answer_role(answer_key: str, question: Any) -> str:
 
 def page_context(session: Session, form: FormContext) -> dict[str, Any]:
     """§21.1: what ``templates/public/form.html.j2`` renders — the airport, each section's intro, the questions of
-    ``questions.CURRENT`` (labels verbatim) with their inputs (§4.6), the current answers and contacts, the current
-    accounts by ending only, and the file inputs. B78: each yes/no's role (``_answer_role``), the inputs of each
-    contact category (``CONTACT_FIELDS``) and whether a question's files go per account."""
-    prefill, accounts = _prefill(session, form.airport)
-    documents = _current_documents(session, form)
+    ``questions.CURRENT`` (labels verbatim) with their inputs (§4.6), the answers and contacts of the set it is filled
+    from (``_shown_set``) and when that was sent if it waits for review, its accounts by ending only, and the file
+    inputs. B78: each yes/no's role (``_answer_role``), the inputs of each contact category (``CONTACT_FIELDS``) and
+    whether a question's files go per account."""
+    shown = _shown_set(session, form)
+    waiting_since = None
+    if shown is not None and shown.status == "needs_review":
+        local = clock.to_zone(shown.submitted_at, load_settings(session)["mailing.timezone"])
+        waiting_since = f"{local.day} {local:%b %Y}, {local:%I:%M} {'am' if local.hour < 12 else 'pm'}"
+    prefill, accounts = _prefill(session, shown)
+    documents = _current_documents(session, form.airport, shown)
     meta = build_meta()
     answer_keys = {item.key: item for item in meta.answer_keys}
     values = {item.question_key: item.value for item in prefill.answers}
@@ -302,6 +321,8 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
         "max_contacts": answer_service.MAX_CONTACTS,
         "max_files": MAX_FILES,
         "expires_at": form.expires_at,
+        "prefilled_from": shown.id if shown is not None else None,
+        "waiting_since": waiting_since,
         "manual": None,  # B89: the person's entry (services/manual_entry.py)
     }
 
@@ -391,12 +412,64 @@ def _checked_files(
     return result
 
 
+def _kept_from(session: Session, airport: OnboardingAirport, prefilled_from: uuid.UUID | None) -> str | None:
+    """B126: the set ``keepCurrent`` copies from: the form the page showed while it is not confirmed (waiting, or
+    replaced or rejected since), so the account kept is the one shown; else the current set, with any correction made
+    to it. 422 for a set of another airport."""
+    if prefilled_from is not None:
+        shown = session.get(OnboardingAnswerSet, str(prefilled_from))
+        if shown is None or shown.airport_id != airport.id:
+            raise _invalid("prefilledFrom", "not answers of this airport")
+        if shown.channel == "hosted_form" and shown.status != "confirmed":
+            return shown.id
+    return airport.current_answer_set_id
+
+
+def _kept_cheques(session: Session, set_ids: Sequence[str], value: BankValue) -> list[OnboardingAttachment]:
+    """B126: the cheque of a kept account: of the first of these forms that has one for the same account there (another
+    form may have taken it over with the account; the same HMAC, as ``earlier_attachments``)."""
+    source = value.copy_of
+    for set_id in set_ids:
+        same = source.answer_set_id == set_id or any(
+            account.account_hmac is not None and account.account_hmac == source.account_hmac
+            for account in live_accounts_of(session, set_id)
+            if (account.purpose, account.position) == (value.purpose, value.position)
+        )
+        files = answer_service.question_files(session, set_id, value.purpose) if same else []
+        cheques = [file for file in files if file.bank_position == value.position]
+        if cheques:
+            return cheques
+    return []
+
+
+def _take_over(
+    session: Session,
+    recorder: ChangeRecorder,
+    attachments: Sequence[OnboardingAttachment],
+    answer_set_id: str,
+    icao: str,
+) -> None:
+    """Files of a form that was replaced go to the set that replaces it, and are kept."""
+    for attachment in attachments:
+        recorder.changed(
+            ATTACHMENTS,
+            attachment.id,
+            f"{icao}: attachment",
+            "answer_set_id",
+            attachment.answer_set_id,
+            answer_set_id,
+        )
+        attachment.answer_set_id = answer_set_id
+        bump(attachment)
+        session.get(CoreFile, attachment.file_id).delete_after = None
+
+
 def _submission(
-    session: Session, body: FormSubmission, current_answer_set_id: str | None, meta: Mapping[str, str] = FORM_META
+    session: Session, body: FormSubmission, kept_from: str | None, meta: Mapping[str, str] = FORM_META
 ) -> Submission:
-    """The body as a submission (§11.1 rules, 422 with the field's path); ``keepCurrent`` copies the current set's
-    account at that position. Every part sent gets ``meta``: ``form`` / ``high``, or ``admin`` / ``high`` for a
-    person's entry (B89)."""
+    """The body as a submission (§11.1 rules, 422 with the field's path); ``keepCurrent`` copies the
+    account at that position of the set ``kept_from``. Every part sent gets ``meta``: ``form`` / ``high``, or
+    ``admin`` / ``high`` for a person's entry (B89)."""
     contacts = checked_contacts(body.contacts)
     entries = checked_bank(body.bank_accounts)
     submission = Submission()
@@ -410,7 +483,7 @@ def _submission(
             submission.field_meta[f"contacts.{category}"] = dict(meta)
     for entry in entries:
         if entry.keep_current:
-            source = answer_service._keep_current_source(session, entry, current_answer_set_id)
+            source = answer_service._keep_current_source(session, entry, kept_from)
             submission.bank_accounts.append(BankValue(entry.purpose, entry.position, copy_of=source))
         else:
             submission.bank_accounts.append(BankValue(entry.purpose, entry.position, **entry.sent))
@@ -432,8 +505,9 @@ def submit(
     ``reject_answer_set`` (note ``replaced by a newer submission``, reviewer NULL); (2) the new set through
     ``create_answer_set`` (``hosted_form`` / ``form``, this email and its cycle, the request JSON as raw payload);
     (3) the files as ``form_upload`` attachments of the set, ``delete_after = NULL``; a replaced set's document goes to
-    the new set when that says Yes and brings none (B121). Lock order (§3.6): the airport,
-    the cycle, the email, then the answer sets. 422 ``affirmed`` without the sender's confirmation (B91)."""
+    the new set when that says Yes and brings none (B121), and the cheques of the accounts kept from it (B126). Lock
+    order (§3.6): the airport, the cycle, the email, then the answer sets. 422 ``affirmed`` without the sender's
+    confirmation (B91)."""
     form = find_form(session, token, now)
     if body.affirmed is not True:
         raise _invalid("affirmed", "confirm that these answers are correct and complete")
@@ -445,7 +519,8 @@ def submit(
     )
     email = session.get(OnboardingEmail, form.email.id, with_for_update=True, populate_existing=True)
     form = FormContext(email, airport)
-    submission = _submission(session, body, airport.current_answer_set_id)
+    kept_from = _kept_from(session, airport, body.prefilled_from)
+    submission = _submission(session, body, kept_from)
     accounts = {(value.purpose, value.position) for value in submission.bank_accounts}
     uploads = _checked_files(session, form, body.files or [], accounts)
 
@@ -491,19 +566,21 @@ def submit(
             )
         )
         file.delete_after = None
+    # The forms this one continues: the one the page showed, then those it replaces.
+    continued = [answer_set.id for answer_set in reversed(earlier)]
+    if kept_from != airport.current_answer_set_id:
+        continued = list(dict.fromkeys([kept_from, *continued]))
     sent = {question_key for _, question_key, _ in uploads}
     for question_key, answer_key in answer_service.DOCUMENT_ANSWERS.items():  # B121
         if question_key in sent or submission.answers.get(answer_key) is not True:
             continue
-        for attachment in [
-            file for old in earlier for file in answer_service.question_files(session, old.id, question_key)
-        ]:
-            label = f"{airport.icao_code}: attachment"
-            recorder.changed(
-                ATTACHMENTS, attachment.id, label, "answer_set_id", attachment.answer_set_id, answer_set_id
-            )
-            attachment.answer_set_id = answer_set_id
-            bump(attachment)
-            session.get(CoreFile, attachment.file_id).delete_after = None
+        found = (answer_service.question_files(session, set_id, question_key) for set_id in continued)
+        _take_over(session, recorder, next(filter(None, found), []), answer_set_id, airport.icao_code)
+    if kept_from != airport.current_answer_set_id:  # B126; the current set keeps its cheques (``earlier_attachments``)
+        new_cheques = {(question_key, position) for _, question_key, position in uploads}
+        for value in submission.bank_accounts:
+            if value.copy_of is not None and (value.purpose, value.position) not in new_cheques:
+                cheques = _kept_cheques(session, continued, value)
+                _take_over(session, recorder, cheques, answer_set_id, airport.icao_code)
     session.flush()
     return FormReceived(reference=answer_set_id[:8].upper(), received_at=now)

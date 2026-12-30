@@ -994,7 +994,8 @@ body:not(.past-title):not(.has-status) .footer-bar {
   padding-top: 0;
 }
 
-.manual-note {
+.manual-note,
+.waiting-note {
   margin: 6px 0 0;
   padding: 8px 12px;
   border-radius: 8px;

@@ -98,12 +98,13 @@
     {% if manual.reply %}<p class="muted reply-line">From the reply{% if manual.reply.from %} of {{ manual.reply.from }}{% endif %}, received {{ manual.reply.received }}{% if manual.reply.subject %}: “{{ manual.reply.subject }}”{% endif %}</p>{% endif %}
     {% if manual.request %}<p class="muted reply-line">For the {{ "revalidation" if manual.request.revalidation else "first" }} request of {{ manual.request.started }} (cycle {{ manual.request.number }}), answered outside email and the forms</p>{% endif %}
     {% else %}
+    {% if waiting_since %}<p class="waiting-note">These are the answers sent on {{ waiting_since }}. They are waiting for our review.</p>{% endif %}
     <p class="muted">Every question is optional; leave out what does not apply.</p>
     {% endif %}
     {#- B79: how many questions have an answer, kept up to date by form.js #}
     <div class="progress-line"><div class="progress" aria-hidden="true"><span class="progress-bar" data-progress></span></div><span class="answered" data-answered></span></div>
   </section>
-  <form id="onboarding-form" novalidate data-max-files="{{ max_files }}"{% if manual %} data-manual data-parent-origin="{{ manual.parent_origin }}"{% endif %}>
+  <form id="onboarding-form" novalidate data-max-files="{{ max_files }}"{% if prefilled_from %} data-prefilled-from="{{ prefilled_from }}"{% endif %}{% if manual %} data-manual data-parent-origin="{{ manual.parent_origin }}"{% endif %}>
   {% if manual and manual.files %}
     <section class="card reply-files">
       <h2>Files from the reply</h2>

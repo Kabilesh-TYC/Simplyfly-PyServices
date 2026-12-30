@@ -47,6 +47,7 @@ class PublicFormData(CamelModel):
     questions: list[MetaQuestion]
     prefill: Prefill
     bank_accounts: list[PublicBankAccount]
+    prefilled_from: str | None  # B126: the answer set shown, sent back with the submission
     expires_at: DateTimeZ
 
 
@@ -68,6 +69,7 @@ class FormSubmission(RequestModel):
     bank_accounts: list[BankInput] | None = None
     files: Annotated[list[FileReference], Field(max_length=MAX_FILES)] | None = None
     submitted_by_email: EmailAddress | None = None
+    prefilled_from: uuid.UUID | None = None  # B126: the answer set the page was filled from (``keepCurrent``)
     affirmed: bool = False
 
     @model_validator(mode="after")
