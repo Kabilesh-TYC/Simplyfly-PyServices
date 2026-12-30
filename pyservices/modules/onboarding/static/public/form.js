@@ -240,17 +240,20 @@
   }
 
   // --- Answered count (B79): a question counts once anything in it is answered (shown parts only); a saved account
-  // counts, whatever is chosen for it
+  // counts unless it is to be removed (B128)
 
   function some(nodes, test) {
     return Array.prototype.some.call(nodes, test);
   }
 
-  var CHOSEN = ".yes-no input:checked, input[data-type=flag]:checked, .account[data-existing]";
+  var CHOSEN = ".yes-no input:checked, input[data-type=flag]:checked, .choices input:checked:not([data-drop])";
 
   function answered(question) {
     return (
       question.querySelector(CHOSEN) !== null ||
+      some(form.querySelectorAll("[data-reply-file]"), function (select) {
+        return select.value.split(":")[0] === question.getAttribute("data-question");
+      }) ||
       some(question.querySelectorAll("textarea"), function (box) {
         return text(box) !== null;
       }) ||
@@ -263,9 +266,15 @@
     );
   }
 
+  function unanswered() {
+    return Array.prototype.filter.call(form.querySelectorAll("fieldset.question"), function (question) {
+      return !answered(question);
+    });
+  }
+
   function progress() {
     var questions = form.querySelectorAll("fieldset.question");
-    var done = Array.prototype.filter.call(questions, answered).length;
+    var done = questions.length - unanswered().length;
     var line = done + " of " + questions.length + " questions answered";
     var width = (questions.length ? Math.round((done / questions.length) * 100) : 0) + "%";
     document.querySelectorAll("[data-answered]").forEach(function (node) {
@@ -886,6 +895,21 @@
     return shown;
   }
 
+  // B128: the confirmation names the questions without an answer; the answers can still be sent
+  function showUnanswered(open) {
+    var box = dialog.querySelector("[data-unanswered]");
+    var list = box.querySelector("ul");
+    box.classList.toggle("hidden", open.length === 0);
+    box.querySelector("p").textContent =
+      open.length === 1 ? "1 question is not answered:" : open.length + " questions are not answered:";
+    list.textContent = "";
+    open.forEach(function (question) {
+      var item = document.createElement("li");
+      item.textContent = question.querySelector("legend").textContent;
+      list.appendChild(item);
+    });
+  }
+
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
     clearErrors();
@@ -898,6 +922,13 @@
       }
       return;
     }
+    var open = unanswered();
+    if (open.length === form.querySelectorAll("fieldset.question").length) {
+      show("Please answer at least one question.", true);
+      return;
+    }
+    show("", false);
+    showUnanswered(open);
     affirm.checked = false;
     confirmButton.disabled = true;
     dialog.showModal();

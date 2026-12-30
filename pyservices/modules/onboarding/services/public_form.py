@@ -72,6 +72,7 @@ UPLOAD_TYPES = ("application/pdf", "image/png", "image/jpeg")
 MAX_FILES = 20
 UPLOAD_LIMIT = 5 * 1024 * 1024
 MSG_INVALID = "The request is invalid."
+MSG_BLANK = "Please answer at least one question."
 MSG_EXPIRED = "This link has expired."
 AIRPORT = Actor(type="airport")  # B3: no name, email or user id
 STORAGE = questions.CURRENT.QUESTION_STORAGE
@@ -106,6 +107,18 @@ class FormContext:
 
 def _invalid(field: str, message: str) -> HttpError:
     return HttpError(422, "validation_failed", MSG_INVALID, [{"field": field, "message": message}])
+
+
+def require_an_answer(submission: Submission, files: Sequence[Any]) -> None:
+    """B128: 422 when nothing at all is answered: no answer, contact or account (one without a value does not count),
+    and no file for a question."""
+    answered = (
+        any(value is not None for value in submission.answers.values())
+        or any(submission.contacts.values())
+        or any(account != BankValue(account.purpose, account.position) for account in submission.bank_accounts)
+    )
+    if not answered and not files:
+        raise HttpError(422, "validation_failed", MSG_BLANK, [{"field": "answers", "message": MSG_BLANK}])
 
 
 def link_expired() -> HttpError:
@@ -507,7 +520,7 @@ def submit(
     (3) the files as ``form_upload`` attachments of the set, ``delete_after = NULL``; a replaced set's document goes to
     the new set when that says Yes and brings none (B121), and the cheques of the accounts kept from it (B126). Lock
     order (§3.6): the airport, the cycle, the email, then the answer sets. 422 ``affirmed`` without the sender's
-    confirmation (B91)."""
+    confirmation (B91) or with nothing answered (B128)."""
     form = find_form(session, token, now)
     if body.affirmed is not True:
         raise _invalid("affirmed", "confirm that these answers are correct and complete")
@@ -523,6 +536,7 @@ def submit(
     submission = _submission(session, body, kept_from)
     accounts = {(value.purpose, value.position) for value in submission.bank_accounts}
     uploads = _checked_files(session, form, body.files or [], accounts)
+    require_an_answer(submission, uploads)
 
     answer_set_id = new_id()  # before the recorder (related)
     recorder = ChangeRecorder(

@@ -456,6 +456,27 @@ def test_affirmation_required(client: TestClient, form: Callable, db_session: Se
     assert client.post(f"{BASE}/public/forms/{token}", json=body | {"affirmed": True}).status_code == 201
 
 
+def test_nothing_answered_refused(client: TestClient, form: Callable, db_session: Session) -> None:
+    """B128: one answer is enough (a No too); a form with nothing in it is refused."""
+    _, token = form()
+    path = f"{BASE}/public/forms/{token}"
+    assert "data-unanswered" in client.get(path).text
+    blank = {"affirmed": True, "answers": [{"questionKey": "ppr_mandatory", "value": None}], "contacts": {"aocc": []}}
+    empty_account = {"affirmed": True, "bankAccounts": [{"purpose": "bank_aai_ans", "position": 1, "ifsc": None}]}
+    for sent in ({"affirmed": True}, blank, empty_account):
+        response = assert_error(client.post(path, json=sent), 422, "validation_failed")
+        assert response["message"] == "Please answer at least one question."
+    assert db_session.scalars(select(OnboardingAnswerSet)).all() == []
+    answer = {"affirmed": True, "answers": [{"questionKey": "ppr_mandatory", "value": False}]}
+    assert client.post(path, json=answer).status_code == 201
+
+
+def test_a_file_alone_is_an_answer(client: TestClient, form: Callable, blob_store: LocalBlobStore) -> None:
+    _, token = form()
+    file = {"fileId": upload(client, token).json()["fileId"], "questionKey": "slot_format"}
+    assert client.post(f"{BASE}/public/forms/{token}", json={"affirmed": True, "files": [file]}).status_code == 201
+
+
 def test_earlier_cheque_not_shown_for_a_changed_account(
     client: TestClient, form: Callable, data: Data, db_session: Session, blob_store: LocalBlobStore
 ) -> None:
@@ -723,7 +744,8 @@ def test_replaced_or_removed_account_leaves_its_cheque(
     other = {"purpose": "bank_aai_ans", "position": 1, "accountHolder": "Test Airport Two"}
     replaced = send(client, db_session, email, token, bankAccounts=[other], prefilledFrom=sent.id)
     assert files_of(db_session, replaced) == set()  # the old account's cheque does not prove the new one
-    removed = send(client, db_session, email, token, bankAccounts=[], prefilledFrom=replaced.id)
+    answers = [{"questionKey": "ppr_mandatory", "value": True}]  # a blank form is refused (B128)
+    removed = send(client, db_session, email, token, bankAccounts=[], answers=answers, prefilledFrom=replaced.id)
     assert service.live_accounts_of(db_session, removed.id) == []
 
     # Kept with a new cheque: only the new one.

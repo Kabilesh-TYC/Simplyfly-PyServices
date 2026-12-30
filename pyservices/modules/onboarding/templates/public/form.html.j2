@@ -230,6 +230,8 @@
         are sent only after it is ticked (the server refuses them without it) #}
     <dialog id="affirm-dialog" class="affirm-dialog" aria-labelledby="affirm-title">
       <h2 id="affirm-title">{% if manual %}Save and confirm the answers{% else %}Submit your answers{% endif %}</h2>
+      {#- B128: the questions without an answer, filled by form.js #}
+      <div class="unanswered hidden" data-unanswered><p></p><ul></ul></div>
       <label class="affirm"><input type="checkbox" id="affirm"> {% if manual %}I confirm these are the airport's answers as they sent them, and I have checked them.{% else %}I confirm these answers are correct and complete to the best of my knowledge.{% endif %}</label>
       <div class="affirm-actions">
         <button type="button" class="cancel" data-affirm-cancel>Cancel</button>

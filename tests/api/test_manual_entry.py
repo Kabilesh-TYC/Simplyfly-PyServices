@@ -343,6 +343,10 @@ def test_submit_rules(client: TestClient, link: Callable, data: Data, db_session
     response = client.post(path, json=payload(contacts={"aocc": [{"email": "not an email"}]}))
     assert_error(response, 422, "validation_failed")
 
+    blank = client.post(link(data.airport()), json=payload(answers=[], contacts={}))
+    response = assert_error(blank, 422, "validation_failed")
+    assert response["message"] == "Please answer at least one question."  # B128
+
     newer_set(db_session, airport)  # someone else's answers became current
     assert_error(client.post(path, json=payload()), 409, "stale")
 

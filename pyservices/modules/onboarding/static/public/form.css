@@ -1091,6 +1091,33 @@ body:not(.past-title):not(.has-status) .footer-bar {
   line-height: 1.45;
 }
 
+/* B128: the questions without an answer; a long list scrolls inside the card */
+.unanswered {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  background: #fffbeb;
+  line-height: 1.45;
+}
+
+.unanswered.hidden {
+  display: none;
+}
+
+.unanswered p {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.unanswered ul {
+  max-height: 180px;
+  margin: 0;
+  padding-left: 18px;
+  overflow-y: auto;
+  font-size: 0.9rem;
+}
+
 .affirm-actions {
   display: flex;
   justify-content: flex-end;

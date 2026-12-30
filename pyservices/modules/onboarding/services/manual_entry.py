@@ -66,6 +66,7 @@ from pyservices.modules.onboarding.services.public_form import (
     is_upload_of,
     link_expired,
     page_context,
+    require_an_answer,
 )
 
 MODULE = "onboarding"
@@ -432,8 +433,8 @@ def submit(
     """§21b.4, one transaction and one ``admin_edit`` change set (the person, the affirmation as its reason). Lock
     order (§3.6): the airport, the link, the open cycle and the reply's pending sets' cycles, the reply, the sets.
 
-    1. 422 without the affirmation; 409 ``wrong_state`` when the reply was moved to another airport,
-       ``request_closed`` when the cycle the entry answers no longer awaits an answer (B90).
+    1. 422 without the affirmation or with nothing answered (B128); 409 ``wrong_state`` when the reply was moved to
+       another airport, ``request_closed`` when the cycle the entry answers no longer awaits an answer (B90).
     2. The reply's answer sets waiting for review are rejected (``replaced by a manual entry``); the reply becomes
        ``answer_set_created`` (so the inbox reader does not parse it again) and ``reply`` when it was ``other`` /
        ``auto_reply``.
@@ -491,6 +492,7 @@ def submit(
     accounts = {(value.purpose, value.position) for value in submission.bank_accounts}
     uploads = _checked_files(session, form, body.files or [], accounts)
     moved = _checked_reply_files(session, entry, body.reply_files or [], accounts, access.bank)
+    require_an_answer(submission, uploads + [item for item in moved if item[1] is not None])
     acks = {(item.purpose, item.position): item.reason for item in body.bank_mismatch_acks or []}
     for index, item in enumerate(body.bank_mismatch_acks or []):
         if (item.purpose, item.position) not in accounts:
