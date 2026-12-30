@@ -61,7 +61,14 @@ STATIC = {
 Files = Annotated[FileService, Depends(get_file_service)]
 
 
-EMPTY_PAGE = {"airport": None, "sections": [], "max_contacts": 0, "max_files": 0, "expires_at": None, "manual": None}
+EMPTY_PAGE = {
+    "airport": None,
+    "sections": [],
+    "limits": {},
+    "max_files": 0,
+    "expires_at": None,
+    "manual": None,
+}
 # B89: a person's entry is shown in a frame of the admin app; its own pages say what to do there.
 MANUAL_STATES = {
     "not_found": ("manual_not_found", 404),

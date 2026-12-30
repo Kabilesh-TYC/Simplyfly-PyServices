@@ -20,7 +20,10 @@
   var affirm = document.getElementById("affirm");
   var confirmButton = dialog.querySelector("[data-affirm-confirm]");
   var statusLine = document.getElementById("form-status");
-  var UPLOAD_TYPES = ["application/pdf", "image/png", "image/jpeg"];
+  // By name: a computer without Office gives a Word or Excel file no type. The server checks the content (B129).
+  var UPLOAD_NAMES = /\.(pdf|png|jpe?g|docx?|xlsx?)$/i;
+  var CHEQUE_NAMES = /\.(pdf|png|jpe?g)$/i;
+  var PREVIEW_NAMES = CHEQUE_NAMES;
   var UPLOAD_LIMIT = 5 * 1024 * 1024;
   var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   var PHONE_RE = /^\+?[0-9 ()\-]{6,19}$/; // §3.1
@@ -88,18 +91,23 @@
       account.querySelector(".replace-only").classList.toggle("hidden", choice !== "replace");
       account.querySelector(".account-body").classList.toggle("hidden", choice === "remove");
     });
-    form.querySelectorAll(".list[data-max]").forEach(function (list) {
-      var rows = list.querySelector(".rows").children;
-      var last = rows[rows.length - 1];
-      var full = rows.length >= parseInt(list.getAttribute("data-max"), 10);
-      list.querySelector("[data-add]").disabled = full || (last !== undefined && !filled(last));
+    form.querySelectorAll("[data-max]").forEach(function (list) {
+      var rows = list.querySelector(":scope > .rows").children;
+      list.querySelector(":scope > [data-add]").disabled = rows.length >= parseInt(list.getAttribute("data-max"), 10);
     });
-    // An added account's bin only once it has something in it; a contact input's bin only while it has a value
+    // The bin of an account, person or organisation: once it has something in it, or beside others. A contact input's bin:
+    // while it has a value; an empty contact beside others shows its last input's, which takes the row away (B129).
     form.querySelectorAll("[data-remove]").forEach(function (button) {
-      button.classList.toggle("invisible", !hasData(button.closest(".account")));
+      var row = button.closest(".account, .person, .organization");
+      button.classList.toggle("invisible", !hasData(row) && row.parentElement.children.length === 1);
     });
-    form.querySelectorAll("[data-clear]").forEach(function (button) {
-      button.classList.toggle("hidden", button.previousElementSibling.value === "");
+    form.querySelectorAll(".contact").forEach(function (row) {
+      var buttons = row.querySelectorAll("[data-clear]");
+      var spare = row.parentElement.children.length > 1 && fields(row) === null;
+      buttons.forEach(function (button, index) {
+        var empty = button.previousElementSibling.value === "";
+        button.classList.toggle("hidden", empty && !(spare && index === buttons.length - 1));
+      });
     });
     progress();
   }
@@ -297,29 +305,16 @@
   // Takes a row out of its list; the list's last row is replaced by an empty one.
   function dropRow(row) {
     var rows = row.parentElement;
-    var owner = rows.closest(".list");
+    var template = rows.parentElement.querySelector(":scope > template");
     row.remove();
     if (rows.children.length === 0) {
-      rows.appendChild(owner.querySelector("template").content.cloneNode(true));
+      rows.appendChild(template.content.cloneNode(true));
     }
   }
 
   function hasData(row) {
     return Array.prototype.some.call(row.querySelectorAll("input[data-field], input[type=file]"), function (input) {
       return input.type === "file" ? input.files.length > 0 : text(input) !== null;
-    });
-  }
-
-  // A row may be followed by another once it has something in it: a contact its email or phone (§11.1), an account
-  // any value (an existing account always).
-  function filled(row) {
-    if (row.hasAttribute("data-existing")) {
-      return true;
-    }
-    var names = row.classList.contains("contact") ? ["email", "phone"] : null;
-    return Array.prototype.some.call(row.querySelectorAll("input[data-field]"), function (input) {
-      var name = input.getAttribute("data-field");
-      return input.type !== "hidden" && (names === null || names.indexOf(name) !== -1) && text(input) !== null;
     });
   }
 
@@ -347,14 +342,16 @@
     }
     var add = event.target.closest("[data-add]");
     if (add) {
-      var list = add.closest(".list");
-      list.querySelector(".rows").appendChild(list.querySelector("template").content.cloneNode(true));
+      var list = add.parentElement;
+      var added = list.querySelector(":scope > template").content.cloneNode(true).firstElementChild;
+      list.querySelector(":scope > .rows").appendChild(added);
+      added.querySelector("input").focus();
       refresh();
       return;
     }
     var remove = event.target.closest("[data-remove]");
     if (remove) {
-      dropRow(remove.closest(".account"));
+      dropRow(remove.closest(".account, .person, .organization"));
       refresh();
       return;
     }
@@ -471,7 +468,7 @@
   function filesChosen(input, incoming) {
     var refused = null;
     incoming = incoming.filter(function (file) {
-      var problem = problemOf(file);
+      var problem = problemOf(file, input);
       refused = refused || problem;
       return problem === null;
     });
@@ -524,7 +521,7 @@
     (picked.get(input) || []).forEach(function (file, index) {
       var item = document.createElement("li");
       var icon = document.createElement("span");
-      icon.className = file.type === "application/pdf" ? "file-icon pdf" : "file-icon image";
+      icon.className = /^image\//.test(file.type) ? "file-icon image" : "file-icon other";
       icon.setAttribute("aria-hidden", "true");
       var name = document.createElement("span");
       name.className = "file-name";
@@ -538,7 +535,7 @@
       remove.setAttribute("data-file-remove", String(index));
       remove.setAttribute("aria-label", "Remove " + file.name);
       item.append(icon, name, bytes);
-      if (manual) {
+      if (manual && PREVIEW_NAMES.test(file.name)) {
         var look = document.createElement("button");
         look.type = "button";
         look.className = "preview";
@@ -622,9 +619,10 @@
 
   // --- Checks -------------------------------------------------------------------------------------------------------
 
-  function problemOf(file) {
-    if (UPLOAD_TYPES.indexOf(file.type) === -1) {
-      return file.name + ": only PDF, PNG or JPEG files.";
+  function problemOf(file, input) {
+    var cheque = input.hasAttribute("data-account-file");
+    if (!(cheque ? CHEQUE_NAMES : UPLOAD_NAMES).test(file.name)) {
+      return file.name + ": only " + (cheque ? "" : "Word, Excel, ") + "PDF, PNG or JPEG files.";
     }
     if (file.size > UPLOAD_LIMIT) {
       return file.name + ": larger than 5 MB.";
@@ -634,7 +632,7 @@
 
   function fileProblem(input) {
     for (var i = 0; i < input.files.length; i += 1) {
-      var problem = problemOf(input.files[i]);
+      var problem = problemOf(input.files[i], input);
       if (problem) {
         return problem;
       }
@@ -665,11 +663,16 @@
       if (hidden(list)) {
         return;
       }
-      var needs = list.getAttribute("data-fields").split(" ");
-      list.querySelectorAll(".contact").forEach(function (row) {
-        if (fields(row) !== null && !filled(row)) {
-          var first = row.querySelector('input[data-field="email"], input[data-field="phone"]');
-          fail(first, needs.length === 1 ? "Required for this contact." : "Add an email ID or a phone number.");
+      // B129: a named person or organisation needs an email or a phone (§11.1), and an organisation with several needs
+      // the name that keeps them together
+      list.querySelectorAll(".person, .organization").forEach(function (card) {
+        var name = card.querySelector("[data-field]");
+        var lines = Array.prototype.filter.call(card.querySelectorAll(".contact"), fields).length;
+        var first = card.querySelector('[data-field="email"]');
+        if (text(name) !== null && lines === 0 && first.closest(".invalid") === null) {
+          fail(first, "Add an email ID or a phone number.");
+        } else if (text(name) === null && lines > 1 && card.classList.contains("organization")) {
+          fail(name, "Enter the organization's name.");
         }
       });
     });
@@ -716,7 +719,7 @@
       var value = text(input);
       if (value !== null) {
         values[input.getAttribute("data-field")] = input.type === "tel" ? fullPhone(input, value) : value;
-        any = true;
+        any = any || input.type !== "hidden"; // a saved value of an input not shown is no contact on its own
       }
     });
     return any ? values : null;
@@ -750,6 +753,12 @@
         list.querySelectorAll(".contact").forEach(function (row) {
           var values = fields(row);
           if (values) {
+            [".person", ".organization"].forEach(function (card) {
+              var name = row.closest(card) && row.closest(card).querySelector("[data-field]");
+              if (name && text(name) !== null) {
+                values[name.getAttribute("data-field")] = text(name);
+              }
+            });
             targets["contacts." + category + "." + items.length] = row;
             items.push(values);
           }

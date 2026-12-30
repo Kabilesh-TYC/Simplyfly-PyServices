@@ -13,16 +13,53 @@
   "email": ("Email ID", "email", "email", 254, "name@example.com"),
   "phone": ("Phone number", "tel", "phone", 20, "98765 43210"),
 } -%}
-{% macro contact_row(fields, contact=None) -%}
+{#- `above`: the saved values shown above the row (its organisation's, its person's name; B129), sent with it -#}
+{% macro contact_row(fields, contact=None, above=()) -%}
 <div class="row contact cols-{{ fields | length }}">
   {%- for name in fields %}
   {%- set label, kind, attr, size, hint = FIELD[name] %}
   <label class="field"><span class="field-label">{{ label }}</span><span class="input-wrap"><input type="{{ kind }}" data-field="{{ name }}" maxlength="{{ size }}"{% if hint %} placeholder="{{ hint }}"{% endif %} value="{{ (contact[attr] or '') if contact else '' }}"><button type="button" class="clear" data-clear aria-label="Clear {{ label }}"></button></span></label>
   {%- endfor %}
   {#- A saved value of a field this category does not show is sent back unchanged (B78). #}
-  {%- if contact %}{% for name, spec in FIELD.items() if name not in fields and contact[spec[2]] %}
+  {%- if contact %}{% for name, spec in FIELD.items() if name not in fields and contact[spec[2]] and name not in above %}
   <input type="hidden" data-field="{{ name }}" value="{{ contact[spec[2]] }}">
   {%- endfor %}{% endif %}
+</div>
+{%- endmacro %}
+{% macro list_head(fields) -%}
+<div class="list-head cols-{{ fields | length }}{% if fields | length == 1 %} hidden{% endif %}" aria-hidden="true">{% for name in fields %}<span>{{ FIELD[name][0] }}</span>{% endfor %}</div>
+{%- endmacro %}
+{#- B129: a person, named once, with a line per email and phone below; an organisation, named once, with its people -#}
+{% macro person_card(limits, person=None, above=("contactPerson",)) -%}
+{%- set fields = ("email", "phone") %}
+<div class="person">
+  <div class="card-head">
+    <label class="field"><span>Contact person <em>optional</em></span><input type="text" data-field="contactPerson" maxlength="150" value="{{ (person.name or '') if person else '' }}"></label>
+    <button type="button" class="remove" data-remove aria-label="Remove this person"></button>
+  </div>
+  {{ list_head(fields) }}
+  <div data-max="{{ limits.lines }}">
+    <div class="rows">
+      {% if person %}{% for contact in person.contacts %}{{ contact_row(fields, contact, above) }}{% endfor %}{% else %}{{ contact_row(fields) }}{% endif %}
+    </div>
+    <template>{{ contact_row(fields) }}</template>
+    <button type="button" class="add" data-add>+ Add email / phone</button>
+  </div>
+</div>
+{%- endmacro %}
+{% macro organization_card(limits, organization=None) -%}
+<div class="organization">
+  <div class="card-head">
+    <label class="field"><span>Organization name</span><input type="text" data-field="organizationName" maxlength="200" value="{{ (organization.name or '') if organization else '' }}"></label>
+    <button type="button" class="remove" data-remove aria-label="Remove this organization"></button>
+  </div>
+  <div data-max="{{ limits.people }}">
+    <div class="rows">
+      {% if organization %}{% for person in organization.people %}{{ person_card(limits, person, ("organizationName", "contactPerson")) }}{% endfor %}{% else %}{{ person_card(limits) }}{% endif %}
+    </div>
+    <template>{{ person_card(limits) }}</template>
+    <button type="button" class="add add-card" data-add>+ Add person</button>
+  </div>
 </div>
 {%- endmacro %}
 {% macro account_fields(fee_description) -%}
@@ -38,14 +75,14 @@
 {#- A file input as a drop box (B79): the browser's input, visually hidden, inside a label that opens it and takes
     dropped files; form.js lists the chosen files below with a remove button each. -#}
 {% macro drop_box(question_key, multiple) -%}
-<label class="dropzone"><input type="file" class="sr-only" accept="application/pdf,image/png,image/jpeg" data-files="{{ question_key }}"{% if multiple %} multiple{% else %} data-account-file{% endif %}><span class="dz-icon" aria-hidden="true"></span><span class="dz-text">{% if multiple %}<strong>Choose files</strong> or drag them here{% else %}<strong>Choose a file</strong> or drag it here{% endif %}</span></label><ul class="file-list"></ul>
+<label class="dropzone"><input type="file" class="sr-only" accept=".pdf,.png,.jpg,.jpeg{% if multiple %},.doc,.docx,.xls,.xlsx{% endif %}" data-files="{{ question_key }}"{% if multiple %} multiple{% else %} data-account-file{% endif %}><span class="dz-icon" aria-hidden="true"></span><span class="dz-text">{% if multiple %}<strong>Choose files</strong> or drag them here{% else %}<strong>Choose a file</strong> or drag it here{% endif %}</span></label><ul class="file-list"></ul>
 {%- endmacro %}
 {#- B89: the reason a name mismatch is accepted (shown for a flagged account, or after the server asks) -#}
 {% macro ack_box(shown) -%}
 <label class="field wide ack{% if not shown %} hidden{% endif %}"><span>Reason the account holder's name is accepted (it does not match)</span><textarea data-ack maxlength="500" rows="2"></textarea></label>
 {%- endmacro %}
 {% macro cheque(question_key) -%}
-<div class="field wide file"><span>Cancelled cheque</span>{{ drop_box(question_key, multiple=false) }}<span class="file-hint">One PDF, PNG or JPEG, up to 5 MB</span></div>
+<div class="field wide file"><span>Cancelled cheque <span class="optional">Optional</span></span>{{ drop_box(question_key, multiple=false) }}<span class="file-hint">You can submit without it. One PDF, PNG or JPEG, up to 5 MB</span></div>
 {%- endmacro %}
 <!doctype html>
 <html lang="en">
@@ -150,19 +187,33 @@
         {% if question.categories or (question.attachments and not question.bank_purpose) %}
         <div class="part{% if question.categories | length > 1 %} multi{% endif %}"{% if part %} data-reveal-of="{{ part }}"{% if saved %} data-saved{% endif %}{% endif %}{% if flag %} data-none-of="{{ flag.key }}"{% endif %}>
           {% for category in question.categories %}
-          <div class="list" data-category="{{ category.key }}" data-max="{{ max_contacts }}" data-fields="{{ category.fields | join(' ') }}">
+          <div class="list" data-category="{{ category.key }}" data-max="{{ category.max }}">
             {% if question.categories | length > 1 %}<h3>{{ category.label }}</h3>{% endif %}
-            <div class="list-head cols-{{ category.fields | length }}{% if category.fields | length == 1 %} hidden{% endif %}" aria-hidden="true">{% for name in category.fields %}<span>{{ FIELD[name][0] }}</span>{% endfor %}</div>
+            {% if category.kind == "organizations" %}
+            <div class="rows">
+              {% for organization in category.organizations %}{{ organization_card(limits, organization) }}{% else %}{{ organization_card(limits) }}{% endfor %}
+            </div>
+            <template>{{ organization_card(limits) }}</template>
+            <button type="button" class="add add-card" data-add>+ Add organization</button>
+            {% elif category.kind == "people" %}
+            <div class="rows">
+              {% for person in category.people %}{{ person_card(limits, person) }}{% else %}{{ person_card(limits) }}{% endfor %}
+            </div>
+            <template>{{ person_card(limits) }}</template>
+            <button type="button" class="add add-card" data-add>+ Add person</button>
+            {% else %}
+            {{ list_head(category.fields) }}
             <div class="rows">
               {% for contact in category.contacts %}{{ contact_row(category.fields, contact) }}{% endfor %}
               {% if not category.contacts %}{{ contact_row(category.fields) }}{% endif %}
             </div>
             <template>{{ contact_row(category.fields) }}</template>
-            <button type="button" class="add" data-add>+ Add {{ "organization" if category.fields | length > 2 else "another" }}</button>
+            <button type="button" class="add" data-add>+ Add {{ "contact" if category.fields | length > 1 else "another" }}</button>
+            {% endif %}
           </div>
           {% endfor %}
           {% if question.attachments and not question.bank_purpose %}
-          <div class="field wide file"><span>Attachments <em>PDF, PNG or JPEG, up to 5 MB each · up to {{ max_files }} files in all</em></span>{% if question.documents %}<span class="file-hint">Current document{{ "s" if question.documents | length > 1 }}: {{ question.documents | join(", ") }}. {{ "They are" if question.documents | length > 1 else "It is" }} kept unless you attach another.</span>{% endif %}{{ drop_box(question.key, multiple=true) }}</div>
+          <div class="field wide file"><span>Attachments <em>PDF, Word, Excel, PNG or JPEG, up to 5 MB each · up to {{ max_files }} files in all</em></span>{% if question.documents %}<span class="file-hint">Current document{{ "s" if question.documents | length > 1 }}: {{ question.documents | join(", ") }}. {{ "They are" if question.documents | length > 1 else "It is" }} kept unless you attach another.</span>{% endif %}{{ drop_box(question.key, multiple=true) }}</div>
           {% endif %}
         </div>
         {% endif %}
@@ -208,7 +259,7 @@
               <div class="account-body">{{ account_fields(question.fee_description) }}{% if question.attachments %}{{ cheque(question.key) }}{% endif %}{% if manual %}{{ ack_box(false) }}{% endif %}</div>
             </div>
           </template>
-          <button type="button" class="add{% if locked %} hidden{% endif %}" data-add>+ Add account</button>
+          <button type="button" class="add add-card{% if locked %} hidden{% endif %}" data-add>+ Add account</button>
         </div>
         {% endif %}
       </fieldset>

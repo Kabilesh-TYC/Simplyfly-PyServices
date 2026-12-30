@@ -311,7 +311,7 @@ def manual_page_context(
                 "value": value,
                 # a bank question's file without an account (assigned in review before B78) keeps its question
                 "value_label": labels.get(value) or (f"{STORAGE_NUMBERS.get(key, '')} Cheque".strip() if key else ""),
-                "previewable": file.scan_status != "infected",
+                "previewable": file.scan_status != "infected" and file.content_type in INLINE_TYPES,
             }
         )
     flagged = set()

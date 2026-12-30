@@ -280,7 +280,8 @@ def test_mapping_invalid_values_are_left_empty_and_low() -> None:
     assert "not-an-address" not in text and "Dummy" not in text  # codes only
 
 
-def test_mapping_limits_and_unknown_fields() -> None:
+def test_mapping_limits_and_unknown_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service.answer_service, "MAX_CONTACTS", 10)
     extra = {f"gha_{n}_email": f"gha{n}@example.com" for n in range(3, 13)}  # 2 + 10 = 12 GHAs
     extra |= {f"bank_aai_ans_{n}_account_number": f"99999999{n:02d}" for n in range(2, 5)}  # 4 accounts for 4.1
     mapped = service.map_fields(fields(**extra, favourite_colour="blue", bank_aai_ans_fee_description="x", ref="z"))

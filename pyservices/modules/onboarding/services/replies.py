@@ -22,7 +22,7 @@ from pyservices.core.history import Actor, ChangeRecorder
 from pyservices.core.http import HttpError, Page
 from pyservices.core.locking import bump, check_and_bump
 from pyservices.core.models.core import CoreAiCall, CoreChangeSet, CoreFieldChange, CoreFile
-from pyservices.core.storage import FileService
+from pyservices.core.storage import PDF_OR_IMAGE, FileService
 from pyservices.core.templates import html_to_text
 from pyservices.modules.onboarding import questions
 from pyservices.modules.onboarding.models import (
@@ -60,7 +60,7 @@ INBOUND_EMAILS = "onboarding_inbound_emails"
 STORAGE = questions.CURRENT.QUESTION_STORAGE
 BANK_QUESTIONS = frozenset(key for key, storage in STORAGE.items() if storage.bank_purpose is not None)
 ATTACHMENT_QUESTIONS = frozenset(key for key, storage in STORAGE.items() if storage.attachments)
-INLINE_TYPES = ("application/pdf", "image/png", "image/jpeg")
+INLINE_TYPES = PDF_OR_IMAGE
 MATCH_STATUSES = ("matched", "unmatched", "ambiguous", "ignored")
 PROCESSING_STATUSES = ("received", "parsed", "answer_set_created", "failed", "ignored")
 KINDS = ("reply", "auto_reply", "bounce", "other")

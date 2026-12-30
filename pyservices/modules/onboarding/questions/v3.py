@@ -350,7 +350,7 @@ BANKING_NOTE = (
 
 QUESTIONNAIRE_VERSION = "v3"
 
-MAX_CONTACTS_PER_CATEGORY = 10
+MAX_CONTACTS_PER_CATEGORY = 160  # B129: 10 organisations, 4 people each, 4 lines (an email, a phone) each
 
 
 @dataclass(frozen=True)

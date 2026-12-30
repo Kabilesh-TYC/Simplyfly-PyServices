@@ -45,7 +45,7 @@ from pyservices.core.ids import new_id
 from pyservices.core.inbox import OVER_SIZE, InboxSource, InboxUnavailable, NewMessage, get_inbox_source
 from pyservices.core.jobs import JobContext
 from pyservices.core.mail_accounts import MailAccount, MailChoice, current_choice
-from pyservices.core.storage import SIZE_LIMITS, FileService, get_blob_store, sniff_content_type
+from pyservices.core.storage import SIZE_LIMITS, FileService, attachment_type, get_blob_store
 from pyservices.modules.onboarding.jobs import matching, parsing
 from pyservices.modules.onboarding.models import (
     OnboardingAttachment,
@@ -63,7 +63,6 @@ MAX_MESSAGES = 500  # per folder per run
 MAX_MESSAGE_BYTES = SIZE_LIMITS["raw_email"]  # 25 MiB
 MAX_ATTACHMENT_BYTES = SIZE_LIMITS["attachment"]  # 5 MiB
 MAX_ATTACHMENTS = 20
-ATTACHMENT_TYPES = ("application/pdf", "image/png", "image/jpeg")
 RETENTION = timedelta(days=180)
 PROCESS_BATCH = 50
 TOO_LARGE = "too large"
@@ -489,8 +488,8 @@ class InboxReader:
 
         stored: list[tuple[AttachmentPart, str]] = []
         for part in parts:
-            content_type = sniff_content_type(part.data, part.filename)
-            if content_type not in ATTACHMENT_TYPES:
+            content_type = attachment_type(part.data, part.filename)
+            if content_type is None:
                 skipped.append({"filename": part.filename, "sizeBytes": len(part.data), "reason": "type"})
             elif len(part.data) > MAX_ATTACHMENT_BYTES:
                 skipped.append({"filename": part.filename, "sizeBytes": len(part.data), "reason": "size"})

@@ -24,7 +24,7 @@ from pyservices.core.http import HttpError
 from pyservices.core.ids import new_id
 from pyservices.core.locking import bump
 from pyservices.core.models.core import CoreFile
-from pyservices.core.storage import FileService, sniff_content_type
+from pyservices.core.storage import PDF_OR_IMAGE, FileService, attachment_type
 from pyservices.modules.onboarding import options, questions
 from pyservices.modules.onboarding.models import (
     OnboardingAirport,
@@ -68,7 +68,6 @@ LIVE_STATUSES = ("sent", "unknown")
 FORM_META = {"source": "form", "confidence": "high"}
 REPLACED_NOTE = "replaced by a newer submission"
 UPLOAD_RETENTION = timedelta(days=1)  # §21.3: form uploads are deleted after 1 day unless submitted
-UPLOAD_TYPES = ("application/pdf", "image/png", "image/jpeg")
 MAX_FILES = 20
 UPLOAD_LIMIT = 5 * 1024 * 1024
 MSG_INVALID = "The request is invalid."
@@ -76,7 +75,6 @@ MSG_BLANK = "Please answer at least one question."
 MSG_EXPIRED = "This link has expired."
 AIRPORT = Actor(type="airport")  # B3: no name, email or user id
 STORAGE = questions.CURRENT.QUESTION_STORAGE
-ORGANIZATION_FIELDS = ("organizationName", "contactPerson", "email", "phone")
 # B78: the inputs the page shows per contact category (§11.1: slot requests need an email, follow-ups a phone).
 CONTACT_FIELDS = {
     "slot_request": ("email",),
@@ -85,6 +83,9 @@ CONTACT_FIELDS = {
     "atc": ("email", "phone"),
     "satco": ("email", "phone"),
 }
+# B129: what the page lets an airport add; more that is already saved stays shown (the server's limit: MAX_CONTACTS).
+PAGE_LIMITS = {"organizations": 10, "people": 4, "lines": 4, "contacts": 10}
+PEOPLE_CATEGORIES = ("aocc",)  # people without an organisation's name; the other CONTACT_FIELDS: plain lines
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,30 @@ def _answer_role(answer_key: str, question: Any) -> str:
     return "reveal" if answer_key == question.key else "none"
 
 
+def _people(contacts: Sequence[Contact]) -> list[dict[str, Any]]:
+    """B129: the contacts by person, those under exactly the same name together (and those without one)."""
+    people: dict[str | None, list[Contact]] = {}
+    for contact in contacts:
+        people.setdefault(contact.contact_person, []).append(contact)
+    return [{"name": name, "contacts": own} for name, own in people.items()]
+
+
+def _category_context(category: str, contacts: Sequence[Contact]) -> dict[str, Any]:
+    """A contact category's list on the page. B129: one with organisations shows each once with its people, those
+    saved under exactly the same name together; a contact without an organisation's name stands alone."""
+    own = [contact for contact in contacts if contact.category == category]
+    context = {"key": category, "label": options.label("contact_categories", category), "contacts": own}
+    if category in PEOPLE_CATEGORIES:
+        return context | {"kind": "people", "max": PAGE_LIMITS["people"], "people": _people(own)}
+    if category in CONTACT_FIELDS:
+        return context | {"kind": "contacts", "max": PAGE_LIMITS["contacts"], "fields": CONTACT_FIELDS[category]}
+    organizations: dict[str | int, list[Contact]] = {}
+    for index, contact in enumerate(own):
+        organizations.setdefault(contact.organization_name or index, []).append(contact)
+    cards = [{"name": group[0].organization_name, "people": _people(group)} for group in organizations.values()]
+    return context | {"kind": "organizations", "max": PAGE_LIMITS["organizations"], "organizations": cards}
+
+
 def page_context(session: Session, form: FormContext) -> dict[str, Any]:
     """§21.1: what ``templates/public/form.html.j2`` renders — the airport, each section's intro, the questions of
     ``questions.CURRENT`` (labels verbatim) with their inputs (§4.6), the answers and contacts of the set it is filled
@@ -311,13 +336,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
                         for key in question.answer_keys
                     ],
                     "categories": [
-                        {
-                            "key": category,
-                            "label": options.label("contact_categories", category),
-                            "fields": CONTACT_FIELDS.get(category, ORGANIZATION_FIELDS),
-                            "contacts": [c for c in prefill.contacts if c.category == category],
-                        }
-                        for category in question.contact_categories
+                        _category_context(category, prefill.contacts) for category in question.contact_categories
                     ],
                     "bank_purpose": question.bank_purpose,
                     "max_accounts": question.max_accounts,
@@ -331,7 +350,7 @@ def page_context(session: Session, form: FormContext) -> dict[str, Any]:
     return {
         "airport": {"name": form.airport.name, "icao_code": form.airport.icao_code},
         "sections": sections,
-        "max_contacts": answer_service.MAX_CONTACTS,
+        "limits": PAGE_LIMITS,
         "max_files": MAX_FILES,
         "expires_at": form.expires_at,
         "prefilled_from": shown.id if shown is not None else None,
@@ -361,15 +380,15 @@ def is_upload_of(file: CoreFile, email_id: str) -> bool:
 def save_upload(
     session: Session, form: FormContext, files: FileService, filename: str, data: bytes, now: datetime
 ) -> str:
-    """§21.3: PDF / PNG / JPEG by content (422), at most 5 MiB (413), at most 20 files per email (422); stored under
-    ``form-uploads/<email_id>`` (an entry's: ``<entry_id>``, B89) and deleted after 1 day unless a submission uses
-    it."""
+    """§21.3: PDF, Word, Excel, PNG or JPEG by content, no macros (422, B129), at most 5 MiB (413), at most 20 files per
+    email (422); stored under ``form-uploads/<email_id>`` (an entry's: ``<entry_id>``, B89) and deleted after 1 day
+    unless a submission uses it."""
     link = OnboardingEmail if form.email is not None else OnboardingManualEntry
     session.get(link, form.upload_id, with_for_update=True, populate_existing=True)  # one upload at a time
     if len(data) > UPLOAD_LIMIT:
         raise FileTooLarge("the file is larger than 5 MiB")
-    if sniff_content_type(data, filename) not in UPLOAD_TYPES:
-        raise _invalid("file", "only PDF, PNG or JPEG files")
+    if attachment_type(data, filename) is None:
+        raise _invalid("file", "only PDF, Word, Excel, PNG or JPEG files, without macros or a password")
     used = session.scalar(
         select(func.count())
         .select_from(CoreFile)
@@ -414,6 +433,8 @@ def _checked_files(
         storage = STORAGE.get(reference.question_key)
         if storage is None or not storage.attachments:
             raise _invalid(f"files.{index}.questionKey", "this question takes no attachments")
+        if storage.bank_purpose is not None and file.content_type not in PDF_OR_IMAGE:
+            raise _invalid(f"files.{index}.fileId", "a cancelled cheque must be a PDF, PNG or JPEG file")
         position = reference.position
         if position is not None:
             if storage.bank_purpose is None:

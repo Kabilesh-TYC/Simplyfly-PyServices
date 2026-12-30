@@ -35,7 +35,7 @@ from pyservices.core.http import Page
 from pyservices.core.ids import new_id
 from pyservices.core.locking import check_and_bump
 from pyservices.core.models.core import CoreFile
-from pyservices.core.storage import SIZE_LIMITS, FileService, sniff_content_type
+from pyservices.core.storage import PDF_OR_IMAGE, SIZE_LIMITS, FileService, attachment_type
 from pyservices.modules.onboarding import questions
 from pyservices.modules.onboarding.jobs.parsing import carry_over, found_questions
 from pyservices.modules.onboarding.models import (
@@ -68,7 +68,6 @@ MAX_FILES = 20
 MAX_FIELDS = 500
 MAX_FIELD_CHARS = 5000  # one text value; longer → treated as invalid (a Zoho multi-line field holds less)
 RETENTION = timedelta(days=180)  # H4: the payload and unused files of a delivery
-UPLOAD_TYPES = ("application/pdf", "image/png", "image/jpeg")
 ATTACHMENT_LIMIT = SIZE_LIMITS["attachment"]
 
 STATUSES = ("answer_set_created", "unmatched", "no_answers", "failed")  # ck_ozs_status
@@ -343,8 +342,9 @@ def submitted_by(fields: Mapping[str, str]) -> str | None:
 def _store_files(
     session: Session, files: FileService, submission_id: str, delivery: Delivery, now: datetime
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """PDF / PNG / JPEG by content, at most 5 MiB each (others are refused with a warning, never stored); stored
-    encrypted under ``zoho-submissions/<id>`` and deleted after 180 days unless an answer set takes them."""
+    """PDF, Word, Excel, PNG or JPEG by content (a cheque: no Word or Excel, B129), at most 5 MiB each (others are
+    refused with a warning, never stored); stored encrypted under ``zoho-submissions/<id>`` and deleted after 180 days
+    unless an answer set takes them."""
     stored: list[dict[str, Any]] = []
     warnings: list[str] = []
     for received in delivery.files:
@@ -353,7 +353,9 @@ def _store_files(
         if len(received.data) > ATTACHMENT_LIMIT:
             warnings.append("file_too_large")
             continue
-        if sniff_content_type(received.data, received.filename) not in UPLOAD_TYPES:
+        question = file_question(received.field)
+        content_type = attachment_type(received.data, received.filename)
+        if content_type is None or (question in answer_service.BANK_PURPOSES and content_type not in PDF_OR_IMAGE):
             warnings.append("file_type_refused")
             continue
         row = files.save(
@@ -364,7 +366,6 @@ def _store_files(
             key_folder=f"zoho-submissions/{submission_id}",
             delete_after=now + RETENTION,
         )
-        question = file_question(received.field)
         if question is None:
             warnings.append("file_question_unknown")
         stored.append({"fileId": row.id, "questionKey": question, "bankPosition": file_bank_position(received.field)})

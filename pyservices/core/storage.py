@@ -56,7 +56,11 @@ FILENAME_MAX = 255  # core_files.original_filename
 STORAGE_KEY_MAX = 500  # core_files.storage_key
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLS, DOC = "application/vnd.ms-excel", "application/msword"
 EML = "message/rfc822"
+PDF_OR_IMAGE = ("application/pdf", "image/png", "image/jpeg")  # what a browser shows safely; the rest is downloaded
+ATTACHMENT_TYPES = (*PDF_OR_IMAGE, DOCX, DOC, XLSX, XLS)  # B129
 _SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
 _FILENAME_DROP_RE = re.compile(r"[/\\\x00-\x1f\x7f]")  # path separators and control characters
 
@@ -176,20 +180,57 @@ def sniff_content_type(data: bytes, filename: str) -> str:
         return "image/png"
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
-    if data.startswith(b"PK\x03\x04") and _is_xlsx(data):
-        return XLSX
+    if data.startswith(b"PK\x03\x04") and (office := _office_type(_zip_names(data))) is not None:
+        return office
+    if data.startswith(_OLE) and (office := _old_office_type(data, filename)) is not None:
+        return office
     if filename.lower().endswith(".eml"):
         return EML
     return "application/octet-stream"
 
 
-def _is_xlsx(data: bytes) -> bool:
+def attachment_type(data: bytes, filename: str) -> str | None:
+    """The content type of a file taken from an airport (``ATTACHMENT_TYPES``, by content), or None for any other type
+    and for a Word or Excel file with macros or a password (B129: staff open these files, and nothing scans them)."""
+    content_type = sniff_content_type(data, filename)
+    return content_type if content_type in ATTACHMENT_TYPES and not _has_macros(data) else None
+
+
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # Word and Excel 97-2003 (.doc, .xls)
+
+
+def _zip_names(data: bytes) -> list[str]:
+    """The names in a zip file (its directory only, nothing is unpacked); none for a broken one."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = archive.namelist()
+            return archive.namelist()
     except (zipfile.BadZipFile, ValueError, OSError):
-        return False
-    return "[Content_Types].xml" in names and any(name.startswith("xl/") for name in names)
+        return []
+
+
+def _office_type(names: list[str]) -> str | None:
+    if "[Content_Types].xml" not in names:
+        return None
+    for folder, content_type in (("xl/", XLSX), ("word/", DOCX)):
+        if any(name.startswith(folder) for name in names):
+            return content_type
+    return None
+
+
+def _old_office_type(data: bytes, filename: str) -> str | None:
+    """By the names of its streams; one file can hold the other as an object, then the filename decides."""
+    word = "WordDocument".encode("utf-16-le") in data
+    excel = any(f"{name}\0".encode("utf-16-le") in data for name in ("Workbook", "Book"))
+    if word and excel:
+        return XLS if filename.lower().endswith(".xls") else DOC
+    return DOC if word else XLS if excel else None
+
+
+def _has_macros(data: bytes) -> bool:
+    if data.startswith(_OLE):
+        return "_VBA_PROJECT".encode("utf-16-le") in data
+    names = _zip_names(data) if data.startswith(b"PK\x03\x04") else []
+    return any(name.lower().endswith("vbaproject.bin") or name.startswith("xl/macrosheets/") for name in names)
 
 
 def _clean_filename(filename: str) -> str:

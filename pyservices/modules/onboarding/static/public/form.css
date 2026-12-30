@@ -474,6 +474,17 @@ body {
   margin: 6px;
 }
 
+/* B129: said beside the cheque's label, so nobody thinks the form needs one */
+.optional {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
 .file-hint {
   color: var(--muted);
   font-size: 0.75rem;
@@ -601,10 +612,6 @@ body {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.cols-4 {
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
-}
-
 .list-head {
   padding: 0 2px 2px;
   font-size: 0.72rem;
@@ -626,6 +633,37 @@ body {
 
 .contact .field-error {
   grid-column: 1 / -1;
+  margin: 0;
+}
+
+/* B129: a person's name with a line per email and phone below, and an organisation's with its people, in cards like an
+   account's; a person inside an organisation is white */
+.organization,
+.person {
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.organization .person {
+  background: #fff;
+}
+
+.card-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.card-head .field {
+  flex: 1;
+  margin: 0;
+}
+
+.card-head .field-error {
+  align-self: center;
   margin: 0;
 }
 
@@ -701,20 +739,33 @@ body {
   cursor: pointer;
 }
 
-/* "+ Add": a small outlined button, shown only when it can be used (the last row has something in it and the list
-   is not full; form.js disables it otherwise) */
+/* "+ Add", shown until the list is full (form.js disables it then): a small button under the lines it adds to; for a
+   card (a person, an organisation, an account) as wide as the card, in the place of the next one */
 .add {
-  padding: 4px 14px;
-  border: 1px solid var(--blue);
-  border-radius: 999px;
-  background: #fff;
+  padding: 5px 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 7px;
+  background: var(--blue-soft);
   color: var(--blue);
   font-size: 0.8rem;
   font-weight: 600;
 }
 
+.add-card {
+  width: 100%;
+  padding: 8px 12px;
+  border-color: var(--input);
+  background: #fff;
+}
+
 .add:hover {
-  background: var(--blue-soft);
+  border-color: var(--blue);
+  background: #dbeafe;
+}
+
+.add:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.3);
+  outline-offset: 1px;
 }
 
 .add:disabled {

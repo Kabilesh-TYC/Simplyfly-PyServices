@@ -3,8 +3,11 @@ no bank value), the data, uploads and the submission (earlier form sets rejected
 change set without personal data, the reference). No login anywhere. Fake values and example.com addresses only."""
 
 import html
+import io
 import json
 import logging
+import re
+import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -30,6 +33,7 @@ from pyservices.modules.onboarding.models import (
 )
 from pyservices.modules.onboarding.routers.platform import build_meta
 from pyservices.modules.onboarding.services import public_form as service
+from pyservices.modules.onboarding.services.answers import ContactValue
 
 from .answer_data import bank, make_set, submission
 from .conftest import PDF
@@ -156,13 +160,96 @@ def test_page(client: TestClient, form: Callable, data: Data, db_session: Sessio
         'data-none-of="atc_satco_not_applicable"',
         'data-files="bank_aai_ans" data-account-file',
         'value="remove" data-drop',
-        'data-category="slot_request" data-max="10" data-fields="email"',
-        'data-category="gha" data-max="10" data-fields="organizationName contactPerson email phone"',
+        'data-category="slot_request" data-max="10"',
+        'data-category="aocc" data-max="4"',
+        'data-category="gha" data-max="10"',
+        "+ Add organization",
+        "+ Add person",
+        "+ Add email / phone",
+        'Cancelled cheque <span class="optional">Optional</span>',
     ):
         assert marker in page, marker
     assert 'data-answer="gha_none_available" data-type="yes_no"' not in page
     # The saved organisation name of an AOCC contact (no such input for AOCC) is sent back unchanged.
     assert '<input type="hidden" data-field="organizationName" value="AOCC">' in page
+
+
+def cards_of(page: str, category: str, card: str) -> list[str]:
+    """The page's HTML of each saved ``card`` (``organization``, ``person``) of a category."""
+    part = page[page.index(f'data-category="{category}"') :]
+    part = part[: part.index(f'<template><div class="{card}">')]  # the empty card its "+ Add" adds
+    return part.split(f'<div class="{card}">')[1:]
+
+
+def name_of(card: str, field: str) -> str:
+    return re.search(rf'data-field="{field}" maxlength="\d+" value="([^"]*)"', card)[1]
+
+
+def test_contacts_by_organisation_and_person(
+    client: TestClient, form: Callable, data: Data, db_session: Session
+) -> None:
+    """B129: an organisation's people, and a person's emails and phones, are shown under the name, typed once."""
+    airport = data.airport()
+    content = submission()
+    rows = [("ABC", "Ravi"), (None, None), ("XYZ", None), ("ABC", "Asha"), ("ABC", "Ravi"), (None, None)]
+    content.contacts["gha"] = [
+        ContactValue(organization_name=organization, contact_person=person, email=f"gha{index}@example.com")
+        for index, (organization, person) in enumerate(rows)
+    ]
+    content.contacts["aocc"] = [
+        ContactValue(contact_person=person, email=f"aocc{index}@example.com")
+        for index, person in enumerate(("Duty manager", None, "Duty manager"))
+    ]
+    current_set(db_session, airport, content)
+    _, token = form(airport)
+    page = client.get(f"{BASE}/public/forms/{token}").text
+    shown = []
+    for card in cards_of(page, "gha", "organization"):
+        people = card[: card.index('<template><div class="person">')].split('<div class="person">')[1:]
+        shown.append(
+            (
+                name_of(card, "organizationName"),
+                [(name_of(person, "contactPerson"), re.findall(r"gha(\d)@", person)) for person in people],
+            )
+        )
+    assert shown == [
+        ("ABC", [("Ravi", ["0", "4"]), ("Asha", ["3"])]),
+        ("", [("", ["1"])]),
+        ("XYZ", [("", ["2"])]),
+        ("", [("", ["5"])]),
+    ]
+    people = cards_of(page, "aocc", "person")
+    assert [(name_of(card, "contactPerson"), re.findall(r"aocc(\d)@", card)) for card in people] == [
+        ("Duty manager", ["0", "2"]),
+        ("", ["1"]),
+    ]
+
+
+def test_contact_limit(client: TestClient, form: Callable) -> None:
+    """B129: 10 organisations with 4 people of 4 lines each."""
+    _, token = form()
+    many = [{"organizationName": f"Org {n // 16}", "email": f"c{n}@example.com"} for n in range(161)]
+    path = f"{BASE}/public/forms/{token}"
+    assert_error(client.post(path, json={"affirmed": True, "contacts": {"gha": many}}), 422, "validation_failed")
+    assert client.post(path, json={"affirmed": True, "contacts": {"gha": many[:160]}}).status_code == 201
+
+
+def test_word_file_for_the_slot_format_not_for_a_cheque(client: TestClient, form: Callable) -> None:
+    """B129."""
+    _, token = form()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "x")
+        archive.writestr("word/document.xml", "x")
+    file_id = upload(client, token, buffer.getvalue(), "slots.docx").json()["fileId"]
+    account = {"purpose": "bank_aai_ans", "position": 1, "accountHolder": "Test Airport"}
+    body = {"affirmed": True, "bankAccounts": [account]}
+    cheque = {"fileId": file_id, "questionKey": "bank_aai_ans", "position": 1}
+    path = f"{BASE}/public/forms/{token}"
+    response = assert_error(client.post(path, json=body | {"files": [cheque]}), 422, "validation_failed")
+    assert response["details"][0]["field"] == "files.0.fileId"
+    slots = {"fileId": file_id, "questionKey": "slot_format"}
+    assert client.post(path, json=body | {"files": [slots]}).status_code == 201
 
 
 def test_full_strength_token_only(client: TestClient, form: Callable, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,7 +331,8 @@ def test_files(
     assert (file.content_type, file.purpose, file.delete_after) == ("image/png", "attachment", NOW + timedelta(days=1))
     assert crypto.decrypt_bytes(blob_store.get(file.storage_key)) == PNG
     body = assert_error(upload(client, token, b"plain text", "notes.pdf"), 422, "validation_failed")
-    assert body["details"] == [{"field": "file", "message": "only PDF, PNG or JPEG files"}]
+    message = "only PDF, Word, Excel, PNG or JPEG files, without macros or a password"
+    assert body["details"] == [{"field": "file", "message": message}]
     assert_error(upload(client, token, PDF + b"x" * (5 * 1024 * 1024)), 413, "file_too_large")
     for _ in range(19):
         assert upload(client, token).status_code == 201

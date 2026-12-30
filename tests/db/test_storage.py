@@ -18,10 +18,12 @@ from pyservices.core.ids import new_id
 from pyservices.core.models.core import CoreFile
 from pyservices.core.storage import (
     DELETED_BLOBS,
+    DOCX,
     NEW_BLOBS,
     FileService,
     LocalBlobStore,
     S3BlobStore,
+    attachment_type,
     get_blob_store,
     sniff_content_type,
 )
@@ -133,6 +135,9 @@ def test_atomic_write_leaves_no_temporary_file(store: LocalBlobStore, tmp_path: 
     assert [path.name for path in (tmp_path / "a" / "b").iterdir()] == ["c"]
 
 
+OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
 def _zip(*names: str) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -152,7 +157,12 @@ def _zip(*names: str) -> bytes:
             "a.zip",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ),
-        (_zip("[Content_Types].xml", "word/document.xml"), "a.xlsx", "application/octet-stream"),
+        (_zip("[Content_Types].xml", "word/document.xml"), "a.xlsx", DOCX),
+        (_zip("[Content_Types].xml", "ppt/presentation.xml"), "a.docx", "application/octet-stream"),
+        (OLE + "WordDocument".encode("utf-16-le"), "a.bin", "application/msword"),
+        (OLE + "Workbook\0".encode("utf-16-le"), "a.doc", "application/vnd.ms-excel"),
+        (OLE + "WordDocument Workbook\0".encode("utf-16-le"), "a.xls", "application/vnd.ms-excel"),
+        (OLE + b"another program's file", "a.doc", "application/octet-stream"),
         (b"PK\x03\x04 broken zip", "a.xlsx", "application/octet-stream"),
         (b"plain text", "a.pdf", "application/octet-stream"),
         (b"From: a\r\n", "reply.eml", "message/rfc822"),
@@ -160,6 +170,28 @@ def _zip(*names: str) -> bytes:
 )
 def test_sniffing(data: bytes, filename: str, expected: str):
     assert sniff_content_type(data, filename) == expected
+
+
+@pytest.mark.parametrize(
+    ("data", "accepted"),
+    [
+        (b"%PDF-1.4 ...", True),
+        (_zip("[Content_Types].xml", "word/document.xml"), True),
+        (_zip("[Content_Types].xml", "xl/workbook.xml"), True),
+        (OLE + "WordDocument".encode("utf-16-le"), True),
+        (_zip("[Content_Types].xml", "word/document.xml", "word/vbaProject.bin"), False),
+        (_zip("[Content_Types].xml", "xl/workbook.xml", "xl/vbaProject.bin"), False),
+        (_zip("[Content_Types].xml", "xl/workbook.xml", "xl/macrosheets/sheet1.xml"), False),
+        (OLE + "WordDocument _VBA_PROJECT".encode("utf-16-le"), False),
+        (OLE + "EncryptedPackage".encode("utf-16-le"), False),  # a password
+        (_zip("setup.exe"), False),
+        (b"MZ\x90\x00", False),
+        (b"<html><script></script></html>", False),
+    ],
+)
+def test_attachment_types(data: bytes, accepted: bool):
+    """B129: Word and Excel too, by content whatever the name; never with macros, never a program, zip or web page."""
+    assert (attachment_type(data, "slots.docx") is not None) == accepted
 
 
 def test_form_upload_key_layout(files: FileService):

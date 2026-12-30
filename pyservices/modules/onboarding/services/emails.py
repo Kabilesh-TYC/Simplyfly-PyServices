@@ -122,7 +122,7 @@ FOLLOWUP_PROBLEM_TEXT = {
     "not_answered": "we did not receive an answer",
     "invalid_format": "the answer is not in the expected format",
     "unclear": "the answer was unclear, please confirm it",
-    "file_missing": "the file was missing or not in an accepted format (PDF, PNG or JPEG)",
+    "file_missing": "the file was missing or not in an accepted format (PDF, Word, Excel, PNG or JPEG)",
 }
 APPROVAL_KINDS = (NOTICE_KIND, FOLLOWUP_KIND)  # drafted in awaiting_approval, no cycle, an answer set (ck_oe_*)
 OPEN_CYCLE_STATUSES = status.OPEN_CYCLE_STATUSES

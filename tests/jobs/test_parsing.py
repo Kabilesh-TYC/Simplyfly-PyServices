@@ -443,7 +443,8 @@ def test_b20_slot_request_with_three_emails() -> None:
     assert emails(result, "slot_request") == ["a@example.com", "b@example.com", "c@example.com"]
 
 
-def test_b20_contact_limit_and_rule() -> None:
+def test_b20_contact_limit_and_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyservices.modules.onboarding.services.answers.MAX_CONTACTS", 10)
     lines = "\n".join(f"Agency {n}, gha{n}@example.com" for n in range(12))
     result = parse(f"3.1 Ground Handling Agencies:\n{lines}\n")
     assert len(result.submission.contacts["gha"]) == 10

@@ -73,7 +73,7 @@ TEXT_ANSWER_MAX = 500  # landing_parking_restrictions
 CONTACT_CATEGORIES: tuple[str, ...] = tuple(
     category for storage in questions.CURRENT.QUESTION_STORAGE.values() for category in storage.contact_categories
 )
-MAX_CONTACTS = questions.CURRENT.MAX_CONTACTS_PER_CATEGORY  # 10 per category
+MAX_CONTACTS = questions.CURRENT.MAX_CONTACTS_PER_CATEGORY  # 160 per category (B129)
 ORGANIZATION_MAX = 200
 CONTACT_PERSON_MAX = 150
 BANK_PURPOSES: tuple[str, ...] = tuple(
